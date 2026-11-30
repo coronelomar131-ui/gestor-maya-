@@ -97,6 +97,8 @@
 .rec-color { flex-direction: column; min-height: 88px; font-size: 14.5px; }
 .rec-color i { width: 40px; height: 40px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.45); }
 .rec-libre { display: flex; gap: 8px; }
+.rec-rango { align-items: center; }
+.rec-ventana .rec-rango input[type=text] { flex: 1 1 0; width: 0; text-align: center; padding-left: 6px; padding-right: 6px; }
 .rec-ventana input[type=text], .rec-ventana input[type=search], .rec-ventana textarea {
   width: 100%; min-width: 0; box-sizing: border-box; min-height: 50px; padding: 12px 14px; border-radius: 12px; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--m-panel-borde); color: var(--m-niebla); font: 500 16px var(--m-f-texto);
 }
@@ -210,7 +212,8 @@
 .et-50x30 .et-estado { margin-top: auto; align-self: flex-start; display: flex; align-items: center; gap: 1.2mm; padding: 0.5mm 1.5mm; }
 .et-50x30 .et-estado small { font-size: 5.5pt; }
 .et-50x30 .et-estado b { font-size: 14pt; }
-.et-50x30 .et-qr { width: 17mm; height: 17mm; flex: none; align-self: flex-end; }
+/* El QR lleva SKU e id (41 cuadros con margen): a 18.5 mm cada cuadro mide 0.45 mm, más de 3 puntos a 203 dpi */
+.et-50x30 .et-qr { width: 18.5mm; height: 18.5mm; flex: none; align-self: flex-end; }
 
 .et-4x6 { display: flex; flex-direction: column; gap: 3mm; padding: 6mm 5mm; }
 .et-4x6 .et-sku { font-size: 43pt; text-align: center; }

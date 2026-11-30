@@ -1,0 +1,53 @@
+/* Ficha pública de una pieza (diseno/ficha-publica.js): quien escanea el QR sin cuenta. Pensada para el teléfono. */
+/* Queda debajo de la pantalla de carga (9999) y encima del inicio de sesión */
+.fp { position: fixed; inset: 0; z-index: 8000; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; align-items: center; gap: 16px;
+  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  background: linear-gradient(160deg, #07101f 0%, #0f2c49 60%, #081526 100%); color: #f0f4f8; font-family: 'Barlow', Arial, sans-serif; }
+.fp > * { width: 100%; max-width: 520px; flex: none; }
+.fp-marca { display: flex; align-items: center; justify-content: center; gap: 10px; font: 700 22px/1.1 'Barlow Semi Condensed', 'Barlow', sans-serif; }
+.fp-marca img { width: 44px; height: 44px; object-fit: contain; }
+.fp-cuerpo { display: flex; flex-direction: column; gap: 14px; }
+.fp-cuerpo > * { margin: 0; }
+.fp-sku { text-align: center; font: 700 clamp(40px, 13vw, 60px)/1 'Barlow Semi Condensed', 'Barlow', sans-serif; letter-spacing: 0.01em; overflow-wrap: anywhere; user-select: all; }
+.fp-desc { text-align: center; font-size: 18px; line-height: 1.35; color: #d5deea; overflow-wrap: anywhere; }
+.fp-disponible { align-self: center; padding: 7px 16px; border-radius: 99px; font-weight: 700; font-size: 15px; text-align: center; }
+.fp-disponible.si { background: rgba(49, 196, 120, 0.18); border: 1px solid rgba(49, 196, 120, 0.6); color: #8ff0be; }
+.fp-disponible.no { background: rgba(245, 185, 66, 0.16); border: 1px solid rgba(245, 185, 66, 0.6); color: #ffd98a; }
+.fp-sin-foto { padding: 28px 16px; text-align: center; color: #a9bacd; border: 1px dashed rgba(255, 255, 255, 0.2); border-radius: 16px; }
+
+/* Fotos */
+.fp-galeria { position: relative; border-radius: 16px; overflow: hidden; background: #03070e; }
+.fp-pista { display: flex; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; scrollbar-width: none; overscroll-behavior-x: contain; }
+.fp-pista::-webkit-scrollbar { display: none; }
+.fp-foto { flex: 0 0 100%; min-width: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; scroll-snap-align: center; scroll-snap-stop: always; margin: 0; padding: 0; border: 0; background: none; color: inherit; }
+button.fp-foto { cursor: zoom-in; }
+.fp-foto img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.fp-galeria .fp-foto { aspect-ratio: 4 / 3; }
+.fp-falla { font-size: 14px; color: #a9bacd; padding: 16px; }
+.fp-cuenta { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); padding: 4px 12px; border-radius: 99px; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 13px; font-weight: 600; pointer-events: none; white-space: nowrap; }
+.fp-flecha { position: absolute; top: 50%; transform: translateY(-50%); width: 44px; height: 44px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.55); color: #fff; font-size: 28px; line-height: 1; cursor: pointer; }
+.fp-flecha.antes { left: 8px; }
+.fp-flecha.despues { right: 8px; }
+
+.fp-visor { position: fixed; inset: 0; z-index: 8100; background: #000; font-family: 'Barlow', Arial, sans-serif; }
+.fp-visor .fp-pista { height: 100%; }
+.fp-visor .fp-foto { height: 100%; }
+.fp-visor .fp-cuenta { bottom: max(16px, env(safe-area-inset-bottom, 0px)); }
+.fp-cerrar { position: absolute; top: max(12px, env(safe-area-inset-top, 0px)); right: 12px; min-height: 44px; padding: 0 18px; border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 99px; background: rgba(0, 0, 0, 0.7); color: #fff; font: 600 16px 'Barlow', Arial, sans-serif; cursor: pointer; }
+
+/* Datos */
+.fp-datos { display: grid; border-radius: 16px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); }
+.fp-datos > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); column-gap: 12px; padding: 12px 16px; }
+.fp-datos > div + div { border-top: 1px solid rgba(255, 255, 255, 0.1); }
+.fp-datos dt { grid-column: 1; grid-row: 1; color: #a9bacd; font-size: 14px; line-height: 1.6; }
+.fp-datos dd { grid-column: 2; margin: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.fp-datos dt + dd ~ dd { margin-top: 2px; }
+
+.fp-mensaje { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 28px 16px; text-align: center; }
+.fp-mensaje h1 { margin: 0; font: 700 30px/1.15 'Barlow Semi Condensed', 'Barlow', sans-serif; }
+.fp-mensaje p { margin: 0; font-size: 17px; line-height: 1.45; color: #d5deea; }
+.fp-otra, .fp-entrar { min-height: 48px; padding: 0 20px; border-radius: 12px; font: 600 16px 'Barlow', Arial, sans-serif; cursor: pointer; }
+.fp-otra { border: 0; background: #3BBCD4; color: #04121f; }
+.fp-pie { margin-top: auto; padding-top: 8px; }
+.fp-entrar { width: 100%; background: transparent; color: #cfe9f2; border: 1px solid rgba(59, 188, 212, 0.55); }
+.fp button:focus-visible, .fp-visor button:focus-visible { outline: 3px solid #5dd0e8; outline-offset: -3px; }

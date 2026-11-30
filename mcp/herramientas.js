@@ -296,7 +296,7 @@ function crearServidor(usuario) {
         tipo: z.string().optional().describe('Código del tipo, p. ej. PUE. OTR si no está en la lista'),
         nombre_otra: z.string().optional().describe('Solo con OTR: cómo se llama la pieza'),
         lado: z.string().optional().describe('Si el tipo lo lleva, p. ej. "Delantero izquierdo". En moldura, tolva, interior o suspensión puede ser "Sin lado"'),
-        marca: z.string().optional(), modelo: z.string().optional(), anio: z.string().optional().describe('2018 o 2015-2019'),
+        marca: z.string().optional(), modelo: z.string().optional(), anio: z.string().optional().describe('Un año (2018 o 18) o un rango (2011 al 2016, 11 al 16)'),
         color: z.string().optional(),
         estado: z.string().optional().describe('A, B o C, SOLO como lo dijo la persona; nunca lo supongas'),
         ubicacion: z.string().optional().describe('Solo si la dicen'),

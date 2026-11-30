@@ -6,7 +6,7 @@
   const TIPOS = [
     T('PUE', 'Puerta', 'f', 'cuatro', 'Carrocería'),
     T('COF', 'Cofre', 'm', '', 'Carrocería'),
-    T('CAJ', 'Tapa de cajuela', 'f', '', 'Carrocería'),
+    T('CAJ', 'Tapa cajuela', 'f', '', 'Carrocería'),
     T('SAL', 'Salpicadera', 'f', 'cuatro', 'Carrocería'),
     T('COS', 'Costado', 'm', 'izqder', 'Carrocería'),
     T('EST', 'Estribo', 'm', 'izqder', 'Carrocería'),
@@ -60,7 +60,7 @@
   const sinAcentos = s => limpio(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   // Acepta prefijo ("PUE"), nombre ("puerta") o plural ("puertas"); lo que no reconoce devuelve null
   const tipoDe = v => {
-    const q = sinAcentos(v);
+    const q = sinAcentos(v).replace(/^tapa de cajuela/, 'tapa cajuela');
     return q ? TIPOS.find(t => t.prefijo.toLowerCase() === q || [t.nombre, t.nombre + 's', t.nombre + 'es'].some(n => sinAcentos(n) === q)) || null : null;
   };
   const estadoDe = v => ESTADOS.find(e => e.clave === limpio(v).toUpperCase()) || null;
@@ -69,17 +69,26 @@
   const idNumero = n => String(n).padStart(6, '0');
   const skuDe = (prefijo, n) => prefijo + '-' + String(n).padStart(5, '0');
 
+  // Años del carro: "2018", "18", "2011 al 2016", "11 al 16", "2011-16"… → { desde, hasta }. Si no se entiende, null
+  function leerAnios(v, hoy = new Date().getFullYear()) {
+    const m = /^(?:del? )?(\d{4}|\d{2})(?: ?(?:-|–|\/|al|a) ?(\d{4}|\d{2}))?$/i.exec(limpio(v));
+    if (!m) return null;
+    const completo = s => (s.length === 4 ? Number(s) : Number(s) + (Number(s) <= (hoy + 2) % 100 ? 2000 : 1900));
+    const desde = completo(m[1]), hasta = m[2] ? completo(m[2]) : desde;
+    return desde >= 1950 && hasta >= desde && hasta <= hoy + 2 ? { desde, hasta } : null;
+  }
+
   const enGenero = (lado, genero) => (genero === 'f' ? lado.replace(/ero\b/g, 'era').replace(/(Izquierd|Derech|izquierd|derech)o\b/g, '$1a') : lado);
   // d: { prefijo, otra, lado, marca, modelo, anio, color }
   function descripcionDe(d) {
     const t = tipoDe(d.prefijo) || tipoDe('OTR');
     const nombre = t.prefijo === 'OTR' ? limpio(d.otra) || t.nombre : t.nombre;
     const lado = d.lado ? (d.lado === 'Par (ambos lados)' ? '(par)' : enGenero(limpio(d.lado).toLowerCase(), t.genero)) : '';
-    const base = [nombre, lado, limpio(d.marca), limpio(d.modelo), limpio(d.anio)].filter(Boolean).join(' ');
+    const base = [nombre, lado, limpio(d.marca), limpio(d.modelo), limpio(d.anio).replace(/^(\d{4}) ?- ?(\d{4})$/, '$1 al $2')].filter(Boolean).join(' ');
     return base + (limpio(d.color) ? ', color ' + limpio(d.color).toLowerCase() : '');
   }
 
-  const api = { TIPOS, LADOS, COLORES, ESTADOS, ETAPAS, tipoDe, estadoDe, idNumero, skuDe, descripcionDe };
+  const api = { TIPOS, LADOS, COLORES, ESTADOS, ETAPAS, tipoDe, estadoDe, leerAnios, idNumero, skuDe, descripcionDe };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.mayaPiezas = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -15,15 +15,18 @@ export const TAMANOS = [
 export const tamanoDe = id => TAMANOS.find(t => t.id === id) || TAMANOS[0];
 
 const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-export const enlaceDe = (sku, origen) => origen + '/?pieza=' + encodeURIComponent(sku);
+// "k" (el id de la pieza, aleatorio) deja ver sus datos públicos sin cuenta: api/pieza.js. Con solo el SKU se pide sesión
+const ID_PUBLICO = /^(?!__)[A-Za-z0-9_-]{20,64}$/; // el mismo formato que revisa api/pieza.js
+export const enlaceDe = (sku, origen, k) => origen + '/?pieza=' + encodeURIComponent(sku) + (k ? '&k=' + encodeURIComponent(k) : '');
 
 export function datosEtiqueta(p, P) {
   const t = P.tipoDe(p.tipoPieza);
   const a = (Array.isArray(p.aplicaciones) && p.aplicaciones[0]) || {};
-  const anios = a.anioDesde && a.anioHasta && a.anioDesde !== a.anioHasta ? a.anioDesde + '-' + a.anioHasta : (a.anioDesde || a.anioHasta || '');
+  const anios = a.anioDesde && a.anioHasta && a.anioDesde !== a.anioHasta ? a.anioDesde + ' al ' + a.anioHasta : (a.anioDesde || a.anioHasta || '');
   const fecha = new Date(p.recibidoEn || Date.now());
   return {
     sku: p.sku || p.codigo || '',
+    k: p.sku && ID_PUBLICO.test(p.id || '') ? p.id : '',
     pieza: p.tipoPieza === 'OTR' ? (p.nombreOtra || 'Otra pieza') : (t ? t.nombre : ''),
     descripcion: p.descripcion || '',
     carro: [a.marca || p.marca, a.modelo, anios].filter(Boolean).join(' '),
@@ -161,7 +164,7 @@ export function abrirImpresion(piezas, { alConfirmar } = {}) {
     aviso.hidden = !(listoQr && fallo);
     if (fallo) aviso.textContent = 'No se pudo cargar el código QR (revisa el internet). La etiqueta sale sin QR; el SKU se lee igual. Cierra y vuelve a abrir para intentar otra vez.';
     if (!listoQr) { vista.innerHTML = '<p class="rec-suave">Preparando la etiqueta…</p>'; return quitarHoja(); }
-    const paginas = htmlPaginas(lista.map(p => { const d = datosEtiqueta(p, P); return htmlEtiqueta(d, tamano, svgQr(enlaceDe(d.sku, location.origin))); }), tamano);
+    const paginas = htmlPaginas(lista.map(p => { const d = datosEtiqueta(p, P); return htmlEtiqueta(d, tamano, svgQr(enlaceDe(d.sku, location.origin, d.k))); }), tamano);
     ponerHoja(paginas, tamano);
     vista.innerHTML = '<div class="rec-etq-hojas">' + paginas + '</div>';
     escalar();

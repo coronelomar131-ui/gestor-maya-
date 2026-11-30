@@ -903,6 +903,7 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <link rel="stylesheet" href="/diseno/respaldos.css">
 <link rel="stylesheet" href="/diseno/cancelar.css">
 <link rel="stylesheet" href="/diseno/recibir.css">
+<link rel="stylesheet" href="/diseno/ficha-publica.css">
 <link rel="stylesheet" href="/diseno/movil.css">
 <script defer src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -912,6 +913,7 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <script src="/diseno/plazos.js"></script>
 <script src="/diseno/roles.js"></script>
 <script src="/diseno/piezas.js"></script>
+<script src="/diseno/ficha-publica.js"></script>
 <script src="/diseno/sat.js"></script>
 <script src="/diseno/alertas.js"></script>
 <script>
@@ -2698,7 +2700,9 @@ onAuthStateChanged(auth, async (user) => {
     restaurarBotonEntrar();
     if (typeof window.comprasCerrar === 'function') window.comprasCerrar();
     hideLoading();
-    document.getElementById('login-screen').style.display = 'flex';
+    // Quien escanea el QR de una pieza sin cuenta ve su ficha pública, no el inicio de sesión (diseno/ficha-publica.js)
+    const publica = window.mayaFichaPublica && window.mayaFichaPublica.sinSesion();
+    document.getElementById('login-screen').style.display = publica ? 'none' : 'flex';
     document.getElementById('app').style.display = 'none';
   }
 });

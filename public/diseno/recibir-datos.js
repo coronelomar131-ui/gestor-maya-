@@ -62,8 +62,9 @@ export const descripcionBorrador = (b, P) => P.descripcionDe({ prefijo: b.tipo, 
 
 // El documento de "productos". "compatibilidad" usa el mismo texto que arma el inventario
 export function armarProducto(b, { sku, numero, uid, nombre, ahora, compatibilidadDe }, P) {
-  const anio = Number(b.anio) || null;
-  const aplicaciones = b.marca || b.modelo || anio ? [{ marca: texto(b.marca), modelo: texto(b.modelo), anioDesde: anio, anioHasta: anio }] : [];
+  // b.anio: un año (2018) o un rango ("2011-2016")
+  const anios = P.leerAnios(b.anio);
+  const aplicaciones = b.marca || b.modelo || anios ? [{ marca: texto(b.marca), modelo: texto(b.modelo), anioDesde: anios ? anios.desde : null, anioHasta: anios ? anios.hasta : null }] : [];
   const p = {
     codigo: sku, sku, numeroSku: numero, descripcion: descripcionBorrador(b, P), tipoPieza: b.tipo, lado: b.lado || '', color: b.color,
     estadoPieza: b.estado, condicion: 'Usado', marca: texto(b.marca), aplicaciones, compatibilidad: compatibilidadDe(aplicaciones),

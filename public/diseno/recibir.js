@@ -6,7 +6,7 @@
 import { icono } from './iconos.js';
 import { textoAplicaciones, aplicacionesDe, comprimirFoto, MAX_FOTOS } from './inventario.js';
 import { abrirImpresion } from './etiquetas.js';
-import { compacto, esPieza, OTROS_NOMBRES, MARCAS, MODELOS, leerAnio, nuevoBorrador, empezado, pasoPendiente, descripcionBorrador, armarProducto, mayorEn, registrarPieza, motivoError } from './recibir-datos.js';
+import { compacto, esPieza, OTROS_NOMBRES, MARCAS, MODELOS, nuevoBorrador, empezado, pasoPendiente, descripcionBorrador, armarProducto, mayorEn, registrarPieza, motivoError } from './recibir-datos.js';
 
 const URL_FIRESTORE = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 const $ = (s, r = document) => r.querySelector(s);
@@ -16,7 +16,8 @@ const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g,
 const texto = s => String(s == null ? '' : s).trim();
 const avisar = (m, t) => window.toast && window.toast(String(m).replace(/</g, '‹').replace(/>/g, '›'), t);
 
-// ── Enlace del QR: /?pieza=SKU abre la ficha (también si primero hay que iniciar sesión) ──
+// ── Enlace del QR: /?pieza=SKU&k=ID abre la ficha (también si primero hay que iniciar sesión) ──
+// Sin sesión, antes se ve la ficha pública (ficha-publica.js)
 // Se lee al cargar, antes de que otra parte de la app limpie la dirección
 const piezaPedida = (() => { try { return new URLSearchParams(location.search).get('pieza') || ''; } catch (e) { return ''; } })();
 
@@ -69,7 +70,7 @@ const quitarBorrador = u => enBase('readwrite', s => s.delete(u)).catch(() => {}
 const claveCarro = () => 'maya.recibir.carro.' + uid();
 function ultimoCarro() { try { const c = JSON.parse(localStorage.getItem(claveCarro())); return c && (c.marca || c.modelo) ? c : null; } catch (e) { return null; } }
 function recordarCarro(c) { try { localStorage.setItem(claveCarro(), JSON.stringify({ marca: c.marca, modelo: c.modelo, anio: c.anio })); } catch (e) { /* modo privado */ } }
-const nombreCarro = c => [c.marca, c.modelo, c.anio].filter(Boolean).join(' ');
+const nombreCarro = c => [c.marca, c.modelo, String(c.anio || '').replace('-', ' al ')].filter(Boolean).join(' ');
 
 // ══ Estado ══
 let P = null;
@@ -313,9 +314,13 @@ const PANTALLAS = {
   anio() {
     const hoy = new Date().getFullYear();
     const anios = Array.from({ length: hoy + 1 - 1999 }, (x, i) => hoy + 1 - i);
-    const cuerpo = '<p class="rec-de">' + esc([b.marca, b.modelo].filter(Boolean).join(' ')) + '</p><div class="rec-rejilla anios">' +
+    const r = String(b.anio || '').split('-');
+    const caja = (id, nombre, ejemplo, valor) => '<input type="text" id="' + id + '" inputmode="numeric" maxlength="4" placeholder="' + ejemplo + '" aria-label="' + nombre + '" value="' + esc(valor || '') + '">';
+    const cuerpo = '<p class="rec-de">' + esc([b.marca, b.modelo].filter(Boolean).join(' ')) + '</p>' +
+      '<p class="rec-suave">¿Son varios años? Escribe del primero al último (2011 o 11)</p>' +
+      '<div class="rec-libre rec-rango"><span>Del</span>' + caja('rec-desde', 'Desde el año', '2011', r[1] ? r[0] : '') + '<span>al</span>' + caja('rec-hasta', 'Hasta el año', '2016', r[1]) + '<button type="button" class="btn btn-secondary" data-rec="otro-anio" data-enter>Usar</button></div>' +
+      '<p class="rec-suave">¿Un solo año? Tócalo</p><div class="rec-rejilla anios">' +
       anios.map(a => opcion('anio', a, a, elegida(Number(b.anio) === a))).join('') + '</div>' +
-      '<div class="rec-libre"><input type="text" id="rec-anio" inputmode="numeric" maxlength="4" placeholder="Otro año (ej. 1995)" aria-label="Otro año"><button type="button" class="btn btn-secondary" data-rec="otro-anio" data-enter>Usar</button></div>' +
       '<button type="button" class="rec-liga" data-anio="">No sé el año</button>';
     return [cuerpo, ''];
   },
@@ -543,7 +548,7 @@ function alTocarVentana(e) {
     if (d.rec === 'copiar') return navigator.clipboard ? navigator.clipboard.writeText(listo.sku).then(() => avisar('SKU copiado', 'success'), () => avisar('No se pudo copiar', 'error')) : null;
     if (d.rec === 'ver') { const id = listo.id; window.closeModal(v.id); return setTimeout(() => window.mayaInventario && window.mayaInventario.abrir(id), 260); }
     if (d.rec === 'otra-pieza') { pasar(); return nuevaCaptura(); }
-    if (d.rec === 'mismo-auto') { pasar(); const a = aplicacionesDe(listo)[0] || {}; return nuevaCaptura({ marca: a.marca, modelo: a.modelo, anio: a.anioDesde || '' }); }
+    if (d.rec === 'mismo-auto') { pasar(); const a = aplicacionesDe(listo)[0] || {}; return nuevaCaptura({ marca: a.marca, modelo: a.modelo, anio: a.anioHasta && a.anioHasta !== a.anioDesde ? a.anioDesde + '-' + a.anioHasta : a.anioDesde || '' }); }
     return;
   }
   if (!b) return;
@@ -585,8 +590,13 @@ function alTocarVentana(e) {
     pasar(); return irA('anio');
   }
   if (d.anio !== undefined || d.rec === 'otro-anio') {
-    let a = d.anio !== undefined ? (d.anio ? Number(d.anio) : '') : leerAnio($('#rec-anio', v).value);
-    if (d.rec === 'otro-anio' && !a) return avisar('Escribe el año con 4 números, por ejemplo 1995', 'error');
+    let a = d.anio ? Number(d.anio) : '';
+    if (d.rec === 'otro-anio') {
+      const desde = texto($('#rec-desde', v).value), hasta = texto($('#rec-hasta', v).value);
+      const rango = P.leerAnios(desde && hasta ? desde + ' al ' + hasta : desde || hasta);
+      if (!rango) return avisar('Revisa los años: por ejemplo del 2011 al 2016, o del 11 al 16', 'error');
+      a = rango.desde === rango.hasta ? rango.desde : rango.desde + '-' + rango.hasta;
+    }
     b.anio = a; b.carroListo = true; pasar(); return avanzar();
   }
   if (d.color) { b.color = d.color; pasar(); return avanzar(); }
@@ -606,13 +616,15 @@ function quitarParametro() {
   try {
     const u = new URL(location.href);
     u.searchParams.delete('pieza');
+    u.searchParams.delete('k');
     history.replaceState(null, '', u.pathname + u.search + u.hash);
   } catch (e) { /* sin historial */ }
 }
 async function abrirPedida() {
   if (!piezaPedida) return;
   const visible = () => { const a = document.getElementById('app'); return a && getComputedStyle(a).display !== 'none'; };
-  if (!(await esperar(() => visible() && window.mayaInventario, 10 * 60 * 1000))) return;
+  // Sin tope: quien ve la ficha pública puede tardar en iniciar sesión
+  if (!(await esperar(() => visible() && window.mayaInventario, Infinity))) return;
   const q = compacto(piezaPedida);
   const buscar = () => productos().find(p => compacto(p.sku) === q) || productos().find(p => compacto(p.codigo) === q);
   const hallada = q && await esperar(buscar, 20000);

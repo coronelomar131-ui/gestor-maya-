@@ -156,14 +156,8 @@ function ladoDe(v, tipo) {
 }
 
 function aniosDe(v) {
-  const m = /^\s*((?:19|20)\d{2})(?:\s*(?:-|–|\/|a|al)\s*((?:19|20)\d{2}|\d{2}))?\s*$/i.exec(String(v == null ? '' : v));
-  if (!m) return null;
-  const desde = Number(m[1]);
-  let hasta = m[2] ? Number(m[2]) : desde;
-  if (m[2] && m[2].length === 2) hasta = Math.floor(desde / 100) * 100 + hasta + (hasta < desde % 100 ? 100 : 0);
-  const tope = new Date().getFullYear() + 1;
-  if (hasta < desde || desde < 1950 || hasta > tope) return null;
-  return { desde, hasta, texto: desde === hasta ? String(desde) : desde + '-' + hasta };
+  const r = piezas.leerAnios(v);
+  return r && { desde: r.desde, hasta: r.hasta, texto: r.desde === r.hasta ? String(r.desde) : r.desde + '-' + r.hasta };
 }
 
 const SIN_LADO_OPCIONAL = new Set(['INT', 'SUS', 'MOL', 'TOL']);
@@ -190,7 +184,7 @@ function revisarDatos(a) {
   if (!marca) faltan.push('la marca del auto');
   if (!modelo) faltan.push('el modelo');
   const anios = aniosDe(a.anio);
-  if (!anios) faltan.push('el año del auto (ej. 2018 o 2015-2019)');
+  if (!anios) faltan.push('el año del auto (ej. 2018, o 2011 al 2016)');
   const color = colorDe(a.color);
   if (!color) faltan.push('el color (' + piezas.COLORES.join(', ') + ')');
   const estado = piezas.estadoDe(a.estado);
