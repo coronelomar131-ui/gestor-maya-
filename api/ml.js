@@ -1,103 +1,31 @@
-const axios = require('axios');
-const admin = require('firebase-admin');
 const acceso = require('../mcp/acceso');
 const roles = require('../public/diseno/roles.js');
+const ml = require('../mcp/mltoken');
+const conexion = require('../mcp/mlconectar');
+const publicaciones = require('../mcp/mlpublicaciones');
 
-const ML_APP_ID = process.env.ML_APP_ID || '6541042886481524';
-const ML_SECRET_KEY = process.env.ML_SECRET_KEY;
-if (!ML_SECRET_KEY) console.error('⚠️ ML_SECRET_KEY no configurada en variables de entorno');
+if (!process.env.ML_SECRET_KEY) console.error('⚠️ ML_SECRET_KEY no configurada en variables de entorno');
 const FRONTEND_URL = process.env.FRONTEND_URL || 'https://gestor-maya.vercel.app';
 const ML_REDIRECT_URI = process.env.ML_REDIRECT_URI || `${FRONTEND_URL}/callback`;
 
-// Initialize Firebase Admin
-if (!admin.apps.length) {
-  const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
-  admin.initializeApp({
-    credential: admin.credential.cert(serviceAccount),
-    projectId: serviceAccount.project_id || 'mayav3-f9d9b'
-  });
-}
-
-const db = admin.firestore();
-
-// Get or refresh ML token
-async function getValidMLToken(mlUserId) {
-  const tokenDoc = await db.collection('ml_tokens').doc(String(mlUserId)).get();
-  if (!tokenDoc.exists) throw new Error('No ML token found');
-
-  const tokenData = tokenDoc.data();
-  const now = new Date();
-  let expiresAt = tokenData.expires_at;
-  if (expiresAt && typeof expiresAt.toDate === 'function') expiresAt = expiresAt.toDate();
-  else if (!(expiresAt instanceof Date)) expiresAt = new Date(0);
-
-  if (expiresAt > now) return tokenData.access_token;
-
-  console.log('Access token expired, refreshing...');
-  return await refreshMLToken(mlUserId, tokenData.refresh_token);
-}
-
-async function refreshMLToken(mlUserId, refreshToken) {
-  try {
-    const params = new URLSearchParams();
-    params.append('grant_type', 'refresh_token');
-    params.append('client_id', ML_APP_ID);
-    params.append('client_secret', ML_SECRET_KEY);
-    params.append('refresh_token', refreshToken);
-
-    const response = await axios.post('https://api.mercadolibre.com/oauth/token', params, {
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-    });
-
-    const newAccessToken = response.data.access_token;
-    const expiresIn = response.data.expires_in || 21600;
-
-    await db.collection('ml_tokens').doc(String(mlUserId)).update({
-      access_token: newAccessToken,
-      refresh_token: response.data.refresh_token || refreshToken,
-      expires_at: new Date(Date.now() + expiresIn * 1000),
-      updated_at: new Date()
-    });
-
-    console.log('Token refreshed for:', mlUserId);
-    return newAccessToken;
-  } catch (error) {
-    console.error('Error refreshing ML token:', error.response?.data || error.message);
-    throw new Error('Failed to refresh ML token');
-  }
-}
-
-async function saveMLTokens(mlUserId, accessToken, refreshToken, expiresIn = 21600) {
-  if (!mlUserId) throw new Error('mlUserId is empty');
-  await db.collection('ml_tokens').doc(String(mlUserId)).set({
-    access_token: accessToken,
-    refresh_token: refreshToken || null,
-    expires_at: new Date(Date.now() + expiresIn * 1000),
-    created_at: new Date(),
-    updated_at: new Date()
-  }, { merge: true });
-  console.log('ML tokens saved for:', mlUserId);
-}
-
-function tokenErrorResponse(res, error) {
-  if (error.response?.status === 400 || error.response?.status === 401 || error.message === 'No ML token found') {
-    return res.status(401).json({
-      error: 'token_expired',
-      message: 'Token de ML expiró o es inválido, reconecta ML'
-    });
-  }
-  return res.status(500).json({ error: error.response?.data?.message || error.message });
-}
-
 // Qué rol puede cada acción (roles.js). El inventario lo consulta todo el equipo: cada sesión ayuda a refrescar la
-// caché compartida ml_productos. Órdenes y cambios son solo de quien tiene el módulo Mercado Libre.
+// caché compartida ml_productos. Órdenes y cambios son solo de quien tiene el módulo Mercado Libre. Conectar o cambiar
+// de cuenta es solo de Dirección.
 const conModuloML = rol => roles.puedeModulo(rol, 'mercadolibre');
+const delEquipo = rol => roles.PERMISOS_MCP.inventario_consulta.includes(rol);
+const direccion = rol => rol === 'admin';
 const PERMISOS = {
-  inventory: rol => roles.PERMISOS_MCP.inventario_consulta.includes(rol),
+  cuenta: delEquipo,
+  inventory: delEquipo,
   ordenes: conModuloML,
   productos: conModuloML,
-  sync: conModuloML
+  sync: conModuloML,
+  'login-url': direccion,
+  exchange: direccion,
+  'confirmar-cuenta': direccion,
+  'cancelar-cuenta': direccion
 };
+const SOLO_POST = ['sync', 'exchange', 'confirmar-cuenta', 'cancelar-cuenta'];
 
 // Solo se mandan a ML los campos recibidos: cantidad entera >= 0 y precio > 0
 function validarCambio(quantity, price) {
@@ -117,207 +45,106 @@ function validarCambio(quantity, price) {
   return { cambios };
 }
 
+// Solo "token_expired" cuando de verdad hay que reconectar; lo demás se explica tal cual
+function responderError(res, error) {
+  if (error.reconectar) return res.status(401).json({ error: 'token_expired', reconectar: true, message: error.message });
+  if (error.status === 429) return res.status(429).json({ error: 'Mercado Libre está saturado. Espera un par de minutos e inténtalo de nuevo.' });
+  return res.status(error.http || (error.pasajero || error.status ? 502 : 500)).json({ error: error.data?.message || error.message });
+}
+
+// Notificaciones de ML: se contesta rápido, pero no antes de tener el token guardado (si Vercel congela la función a
+// media renovación se pierde el refresh_token, que es de un solo uso)
+async function atenderNotificacion(cuerpo) {
+  let listo;
+  const conToken = new Promise(r => { listo = r; });
+  const trabajo = require('../mcp/mercadolibre').notificacion(cuerpo, { alTenerToken: listo })
+    .then(r => console.log('ML notificación:', JSON.stringify(r)))
+    .catch(e => console.error('ML notificación:', e.message));
+  let reloj;
+  await Promise.race([conToken, trabajo, new Promise(r => { reloj = setTimeout(r, 25000); })]);
+  clearTimeout(reloj);
+}
+
 module.exports = async function handler(req, res) {
   try {
-    // Notificaciones de Mercado Libre (URL de callbacks de la app, tema orders_v2): hay que contestar 200 rápido
+    // Notificaciones de Mercado Libre (URL de callbacks de la app, tema orders_v2)
     if (req.method === 'POST' && req.body && req.body.topic && req.body.resource) {
-      require('../mcp/mercadolibre').notificacion(req.body).then(r => console.log('ML notificación:', JSON.stringify(r))).catch(e => console.error('ML notificación:', e.message));
+      await atenderNotificacion(req.body);
       return res.status(200).json({ ok: true });
     }
     const params = { ...req.query, ...(req.body || {}) };
-    const { action, mlUserId, itemId, quantity, price, code } = params;
+    const { action, mlUserId, itemId, quantity, price, code, state, confirmacion } = params;
 
-    // ── OAuth login URL ──
-    if (action === 'login-url') {
-      const loginUrl = `https://auth.mercadolibre.com.mx/authorization?response_type=code&client_id=${ML_APP_ID}&redirect_uri=${encodeURIComponent(ML_REDIRECT_URI)}`;
-      return res.status(200).json({ loginUrl });
-    }
-
-    // ── Exchange authorization code for tokens ──
-    if (action === 'exchange') {
-      if (!code) return res.status(400).json({ error: 'No authorization code' });
-      try {
-        const p = new URLSearchParams();
-        p.append('grant_type', 'authorization_code');
-        p.append('client_id', ML_APP_ID);
-        p.append('client_secret', ML_SECRET_KEY);
-        p.append('code', code);
-        p.append('redirect_uri', ML_REDIRECT_URI);
-
-        const tokenResponse = await axios.post('https://api.mercadolibre.com/oauth/token', p, {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
-        });
-
-        const mlUserResponse = await axios.get('https://api.mercadolibre.com/users/me', {
-          headers: { 'Authorization': `Bearer ${tokenResponse.data.access_token}` }
-        });
-
-        const newMlUserId = String(mlUserResponse.data.id);
-        await saveMLTokens(
-          newMlUserId,
-          tokenResponse.data.access_token,
-          tokenResponse.data.refresh_token,
-          tokenResponse.data.expires_in || 21600
-        );
-
-        return res.status(200).json({ success: true, mlUserId: newMlUserId });
-      } catch (error) {
-        console.error('ML exchange error:', error.response?.data || error.message);
-        return res.status(400).json({
-          error: 'Token exchange failed: ' + (error.response?.data?.message || error.message),
-          details: error.response?.data
-        });
-      }
-    }
-
-    // ── De aquí en adelante se necesita sesión del gestor y un rol con permiso ──
+    // ── Todo necesita sesión del gestor y un rol con permiso ──
     const usuario = await acceso.porToken(req);
     if (!usuario) return res.status(401).json({ error: 'Inicia sesión de nuevo' });
-    if (Object.prototype.hasOwnProperty.call(PERMISOS, action) && !PERMISOS[action](usuario.rol)) {
-      return res.status(403).json({ error: 'Tu rol no tiene permiso para esto en Mercado Libre' });
+    if (!Object.prototype.hasOwnProperty.call(PERMISOS, action)) return res.status(400).json({ error: 'Invalid action' });
+    if (!PERMISOS[action](usuario.rol)) {
+      return res.status(403).json({ error: PERMISOS[action] === direccion ? 'Solo Dirección puede conectar o cambiar la cuenta de Mercado Libre' : 'Tu rol no tiene permiso para esto en Mercado Libre' });
     }
+    if (SOLO_POST.includes(action) && req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
     // Van dentro de direcciones de ML y de Firestore: solo con su formato
     if (mlUserId && !/^\d{1,20}$/.test(String(mlUserId))) return res.status(400).json({ error: 'Usuario de Mercado Libre no válido' });
 
-    // ── Full inventory with pagination (activos + pausados = todos los vendibles) ──
-    if (action === 'inventory' && mlUserId) {
-      try {
-        const accessToken = await getValidMLToken(mlUserId);
-        const LIMIT = 100;
-        let todos = [];
+    try {
+      // ── Conexión ──
+      if (action === 'cuenta') return res.status(200).json(Object.assign({ success: true }, await conexion.estado()));
+      if (action === 'login-url') return res.status(200).json({ loginUrl: await conexion.urlDeConexion(usuario, ML_REDIRECT_URI) });
+      if (action === 'exchange') return res.status(200).json(await conexion.conectar({ code, state, usuario, redirectUri: ML_REDIRECT_URI }));
+      if (action === 'confirmar-cuenta') return res.status(200).json(await conexion.confirmar({ mlUserId, confirmacion, usuario }));
+      if (action === 'cancelar-cuenta') return res.status(200).json(await conexion.cancelar({ mlUserId, confirmacion, usuario }));
 
-        for (const st of ['active', 'paused']) {
-          let offset = 0;
-          let total = 999;
-          let fetched = 0;
-
-          while (fetched < total && offset < 1000) {
-            const response = await axios.get(
-              `https://api.mercadolibre.com/users/${mlUserId}/items/search`,
-              {
-                headers: { 'Authorization': `Bearer ${accessToken}` },
-                params: { limit: LIMIT, offset: offset, status: st }
-              }
-            );
-
-            const itemIds = response.data.results || [];
-            total = response.data.paging?.total || 0;
-            if (itemIds.length === 0) break;
-            fetched += itemIds.length;
-
-            for (let i = 0; i < itemIds.length; i += 20) {
-              const chunk = itemIds.slice(i, i + 20).join(',');
-              try {
-                const detResponse = await axios.get(
-                  `https://api.mercadolibre.com/items?ids=${chunk}`,
-                  { headers: { 'Authorization': `Bearer ${accessToken}` } }
-                );
-                const items = detResponse.data
-                  .filter(r => r.code === 200)
-                  .map(r => {
-                    const item = r.body;
-                    return {
-                      id: item.id,
-                      title: item.title,
-                      price: item.price,
-                      available_quantity: item.available_quantity,
-                      status: item.status,
-                      thumbnail: item.thumbnail,
-                      permalink: item.permalink,
-                      category_id: item.category_id,
-                      category: item.category_id || 'Sin categoría',
-                      condition: item.condition,
-                      sold_quantity: item.sold_quantity
-                    };
-                  });
-                todos = todos.concat(items);
-              } catch (e) {
-                console.error('Error fetching chunk:', e.message);
-              }
-            }
-            offset += LIMIT;
-          }
+      if (action === 'sync') {
+        if (!/^[A-Za-z]{3}\d{1,20}$/.test(String(itemId))) return res.status(400).json({ error: 'Publicación no válida' });
+        const { cambios, error: invalido } = validarCambio(quantity, price);
+        if (invalido) return res.status(400).json({ error: invalido });
+        const sesion = await ml.tokenActivo();
+        if (mlUserId && String(mlUserId) !== sesion.mlUserId) return res.status(409).json({ error: 'La cuenta de Mercado Libre cambió. Actualiza la página e inténtalo de nuevo.' });
+        try {
+          const data = await ml.pedir(`/items/${itemId}`, sesion, { metodo: 'PUT', cuerpo: cambios });
+          console.log('ML sync:', itemId, JSON.stringify(cambios), 'por', usuario.email);
+          return res.status(200).json({ success: true, data });
+        } catch (error) {
+          console.error('Sync error:', error.message);
+          if (error.reconectar) throw error;
+          const detalle = error.data?.cause?.[0]?.message || error.data?.message || error.message;
+          return res.status(500).json({ error: 'Mercado Libre no aceptó el cambio: ' + detalle });
         }
-
-        console.log(`Inventory total: ${todos.length}`);
-        return res.status(200).json({ success: true, mlUserId, count: todos.length, items: todos });
-      } catch (error) {
-        console.error('Inventory error:', error.response?.data || error.message);
-        return tokenErrorResponse(res, error);
       }
-    }
 
-    // ── Recent orders ──
-    if (action === 'ordenes' && mlUserId) {
-      try {
-        const accessToken = await getValidMLToken(mlUserId);
-        const response = await axios.get(
-          `https://api.mercadolibre.com/orders/search?seller=${mlUserId}&sort=date_desc&limit=20`,
-          { headers: { 'Authorization': `Bearer ${accessToken}` } }
-        );
-        return res.status(200).json({
-          success: true,
-          mlUserId,
-          count: response.data.results?.length || 0,
-          results: response.data.results || []
-        });
-      } catch (error) {
-        console.error('Ordenes error:', error.response?.data || error.message);
-        return tokenErrorResponse(res, error);
-      }
-    }
+      // Siempre la cuenta activa del servidor: el mlUserId que mande una pestaña vieja no se usa
+      const sesion = await ml.tokenActivo();
 
-    // ── Sync product quantity/price to ML ──
-    if (action === 'sync' && mlUserId && itemId) {
-      if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
-      if (!/^[A-Za-z]{3}\d{1,20}$/.test(String(itemId))) return res.status(400).json({ error: 'Publicación no válida' });
-      const { cambios, error: invalido } = validarCambio(quantity, price);
-      if (invalido) return res.status(400).json({ error: invalido });
-      try {
-        const accessToken = await getValidMLToken(mlUserId);
-        const response = await axios.put(
-          `https://api.mercadolibre.com/items/${itemId}`,
-          cambios,
-          { headers: { 'Authorization': `Bearer ${accessToken}` } }
-        );
-        console.log('ML sync:', itemId, JSON.stringify(cambios), 'por', usuario.email);
-        return res.status(200).json({ success: true, data: response.data });
-      } catch (error) {
-        console.error('Sync error:', error.response?.data || error.message);
-        if (error.response?.status === 401 || ['No ML token found', 'Failed to refresh ML token'].includes(error.message)) {
-          return res.status(401).json({ error: 'token_expired', message: 'La conexión con Mercado Libre venció, vuelve a conectarla' });
+      // ── Inventario completo (activas + pausadas = todas las vendibles) ──
+      if (action === 'inventory') {
+        const r = await publicaciones.leerInventario(sesion);
+        const items = r.crudos.map(publicaciones.resumir).filter(p => !p.status || p.status === 'active' || p.status === 'paused');
+        console.log(`Inventory total: ${items.length}${r.incompleta ? ' (incompleta: ' + r.motivos.join('; ') + ')' : ''}`);
+        // Las pantallas anteriores (sin v=2) borrarían lo que falte: a ellas no se les entrega una lista a medias
+        if (r.incompleta && (String(params.v) !== '2' || !items.length)) {
+          return res.status(502).json({ error: 'Mercado Libre no entregó la lista completa; no se cambió nada. Inténtalo en unos minutos (si sigue, actualiza la página).' });
         }
-        const detalle = error.response?.data?.cause?.[0]?.message || error.response?.data?.message || error.message;
-        return res.status(500).json({ error: 'Mercado Libre no aceptó el cambio: ' + detalle });
+        return res.status(200).json({ success: true, mlUserId: sesion.mlUserId, count: items.length, items, incompleta: r.incompleta, esperados: r.esperados });
       }
-    }
 
-    // ── Legacy: productos (kept for compatibility) ──
-    if (action === 'productos' && mlUserId) {
-      try {
-        const accessToken = await getValidMLToken(mlUserId);
-        const response = await axios.get(
-          'https://api.mercadolibre.com/users/me/items/search',
-          { headers: { 'Authorization': `Bearer ${accessToken}` }, params: { limit: 100 } }
-        );
-        const itemIds = response.data.results || [];
-        const productos = [];
-        for (let i = 0; i < itemIds.length; i += 20) {
-          const chunk = itemIds.slice(i, i + 20).join(',');
-          try {
-            const det = await axios.get(`https://api.mercadolibre.com/items?ids=${chunk}`, {
-              headers: { 'Authorization': `Bearer ${accessToken}` }
-            });
-            det.data.filter(r => r.code === 200).forEach(r => productos.push(r.body));
-          } catch (e) { /* skip failed chunk */ }
-        }
-        return res.status(200).json({ success: true, total: productos.length, productos });
-      } catch (error) {
-        return tokenErrorResponse(res, error);
+      // ── Órdenes recientes ──
+      if (action === 'ordenes') {
+        const data = await ml.pedir(`/orders/search?seller=${sesion.mlUserId}&sort=date_desc&limit=20`, sesion);
+        return res.status(200).json({ success: true, mlUserId: sesion.mlUserId, count: data.results?.length || 0, results: data.results || [] });
       }
-    }
 
-    res.status(400).json({ error: 'Invalid action' });
+      // ── Legacy: productos (se conserva por compatibilidad) ──
+      const lista = await ml.pedir('/users/me/items/search?limit=100', sesion);
+      const ids = lista.results || [];
+      const productos = [];
+      for (let i = 0; i < ids.length; i += 20) {
+        productos.push(...(await publicaciones.detalle(ids.slice(i, i + 20), sesion, Date.now() + 15000)).values());
+      }
+      return res.status(200).json({ success: true, total: productos.length, productos });
+    } catch (error) {
+      console.error('ML ' + action + ':', error.message);
+      return responderError(res, error);
+    }
   } catch (error) {
     console.error('Handler error:', error.message);
     res.status(500).json({ error: error.message });

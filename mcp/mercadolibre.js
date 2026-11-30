@@ -1,54 +1,27 @@
 // Ventas de Mercado Libre al gestor, solas.
-// Usa la misma conexión que ya tiene Inventario (tokens en ml_tokens/{mlUserId}, los guarda api/ml.js al conectar ML).
+// Usa la cuenta activa y la renovación de token de mcp/mltoken.js (las mismas que Inventario).
 // Cada orden pagada se registra una sola vez como nota de venta (colección ventas, fuente 'mercadolibre') con el comprador,
 // las piezas, el precio, el número de orden y el envío de Mercado Envíos; al almacén le llega el aviso de nota nueva.
 // Se corre en cada tick de /api/avisos (cada 5 min con cron-job.org), con el botón "Importar ventas" del módulo
 // Mercado Libre, y al instante si en la app de ML se configura la URL de notificaciones (POST /api/ml, tema orders_v2).
 const { fb } = require('./firebase');
 const datos = require('./datos');
+const ml = require('./mltoken');
 
-const API = 'https://api.mercadolibre.com';
 const CONFIG = 'ml_importacion';
 const IVA = 0.16;
-const ML_APP_ID = () => process.env.ML_APP_ID || '6541042886481524';
 
-async function tokens() {
-  const lista = await fb().leerColeccion('ml_tokens');
-  return lista.find(t => t.access_token) || null;
-}
-const msDe = v => (!v ? 0 : v.toMillis ? v.toMillis() : v.toDate ? v.toDate().getTime() : v._seconds ? v._seconds * 1000 : typeof v === 'number' ? v : (Date.parse(v) || 0));
+const msDe = ml.msDe;
 
-// Token vigente; si venció, se renueva con el refresh_token (igual que api/ml.js) y se guarda
-async function tokenValido() {
-  const t = await tokens();
-  if (!t) throw Object.assign(new Error('Mercado Libre no está conectado en el gestor (Inventario → Conectar ML).'), { sinConexion: true });
-  if (msDe(t.expires_at) > Date.now() + 60000) return { token: t.access_token, mlUserId: t.id };
-  const secreto = String(process.env.ML_SECRET_KEY || '').trim();
-  if (!secreto || !t.refresh_token) throw new Error('El token de Mercado Libre venció y no se puede renovar (falta ML_SECRET_KEY o refresh_token). Reconecta ML en Inventario.');
-  const cuerpo = new URLSearchParams({ grant_type: 'refresh_token', client_id: ML_APP_ID(), client_secret: secreto, refresh_token: t.refresh_token });
-  const r = await fetch(API + '/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: cuerpo });
-  if (!r.ok) throw new Error('Mercado Libre no renovó el token (' + r.status + '). Reconecta ML en Inventario.');
-  const j = await r.json();
-  const expiresAt = new Date(Date.now() + (Number(j.expires_in) || 21600) * 1000);
-  await fb().guardar('ml_tokens', String(t.id), Object.assign({}, t, { id: undefined, access_token: j.access_token, refresh_token: j.refresh_token || t.refresh_token, expires_at: expiresAt, updated_at: new Date() }));
-  return { token: j.access_token, mlUserId: t.id };
-}
-
-async function pedirML(ruta, token) {
-  const r = await fetch(API + ruta, { headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' } });
-  if (!r.ok) {
-    const texto = await r.text().catch(() => '');
-    throw new Error('Mercado Libre contestó ' + r.status + ' en ' + ruta.split('?')[0] + (texto ? ': ' + texto.slice(0, 160) : ''));
-  }
-  return r.json();
-}
+// Token vigente de la cuenta activa: { token, mlUserId, desde }
+const tokenValido = () => ml.tokenActivo();
 
 // Órdenes del vendedor desde una fecha (ML pagina de 50 en 50)
-async function ordenesDesde(desdeMs, token, mlUserId) {
+async function ordenesDesde(desdeMs, sesion) {
   const desde = new Date(desdeMs).toISOString();
   const todas = [];
   for (let offset = 0; offset < 500; offset += 50) {
-    const j = await pedirML('/orders/search?seller=' + encodeURIComponent(mlUserId) + '&order.date_created.from=' + encodeURIComponent(desde) + '&sort=date_asc&limit=50&offset=' + offset, token);
+    const j = await ml.pedir('/orders/search?seller=' + encodeURIComponent(sesion.mlUserId) + '&order.date_created.from=' + encodeURIComponent(desde) + '&sort=date_asc&limit=50&offset=' + offset, sesion);
     const lote = j.results || [];
     todas.push(...lote);
     if (lote.length < 50 || todas.length >= (j.paging && j.paging.total || 0)) break;
@@ -89,13 +62,24 @@ function ventaDesdeOrden(o, notaId) {
   };
 }
 
-// Importa lo pagado que falte. Vuelve a mirar 7 días hacia atrás por si una orden se pagó después de creada.
+// Importa lo pagado que falte. Vuelve a mirar 7 días hacia atrás por si una orden se pagó después de creada, pero
+// nunca antes del momento en que se cambió de cuenta.
 async function importar(opciones = {}) {
   const ahora = opciones.ahora || Date.now();
-  const { token, mlUserId } = await tokenValido();
-  const cfg = (await fb().obtener('config', CONFIG)) || {};
-  const desde = opciones.desde || Math.max(msDe(cfg.ultimaOrden) - 7 * 86400000, ahora - 30 * 86400000);
-  const ordenes = await ordenesDesde(desde, token, mlUserId);
+  const sesion = await tokenValido();
+  const { mlUserId } = sesion;
+  const guardada = (await fb().obtener('config', CONFIG)) || {};
+  const otraCuenta = !!guardada.mlUserId && String(guardada.mlUserId) !== mlUserId;
+  let piso = sesion.desde || 0;
+  if (otraCuenta && !piso) {
+    // La marca es de otra cuenta y no se sabe cuándo cambió: se empieza ahora (y se recuerda)
+    piso = ahora;
+    // Si justo ahora se cambió de cuenta, no se importa con la anterior ni se regresa el cambio
+    if (!(await ml.marcarDesde(mlUserId, piso))) return { revisadas: 0, importadas: [], omitidas: 0, desde: new Date(piso).toISOString() };
+  }
+  const cfg = otraCuenta ? { importadas: guardada.importadas, ultimaOrden: new Date(piso) } : guardada;
+  const desde = Math.max(opciones.desde || Math.max(msDe(cfg.ultimaOrden) - 7 * 86400000, ahora - 30 * 86400000), piso);
+  const ordenes = await ordenesDesde(desde, sesion);
   const ventas = await fb().leerColeccion('ventas');
   const yaEstan = new Set(ventas.filter(v => v.mlOrderId).map(v => String(v.mlOrderId)));
   let siguiente = ventas.reduce((m, v) => Math.max(m, parseInt(String(v.notaId || v.notaNumero || '').replace(/\D/g, ''), 10) || 0), 0);
@@ -121,12 +105,22 @@ async function importar(opciones = {}) {
   return { revisadas: ordenes.length, importadas, omitidas: omitidas.length, desde: new Date(desde).toISOString() };
 }
 
-// Notificación de ML (tema orders_v2): { resource: '/orders/123', topic, user_id }. Trae esa orden y la importa si está pagada.
-async function notificacion(cuerpo) {
+// Notificación de ML (tema orders_v2): { resource: '/orders/123', topic, user_id }. Trae esa orden y la importa si está
+// pagada. Las de otra cuenta u otra aplicación no se atienden.
+async function notificacion(cuerpo, { alTenerToken } = {}) {
   const m = /\/orders\/(\d+)/.exec(String(cuerpo && cuerpo.resource || ''));
   if (!m || !/orders/.test(String(cuerpo.topic || ''))) return { ignorada: true };
-  const { token } = await tokenValido();
-  const o = await pedirML('/orders/' + m[1], token);
+  if (cuerpo.application_id && String(cuerpo.application_id) !== ml.appId()) return { ignorada: true, motivo: 'otra aplicación' };
+  if (cuerpo.user_id) {
+    const activa = await ml.cuentaActiva();
+    if (activa && String(cuerpo.user_id) !== activa) return { ignorada: true, motivo: 'otra cuenta' };
+  }
+  const sesion = await tokenValido();
+  if (alTenerToken) alTenerToken();
+  // El aviso llega sin sesión: una orden que no sea nuestra no debe provocar renovaciones (el importador la revisa luego)
+  const o = await ml.pedir('/orders/' + m[1], sesion, { renovar: false });
+  if (o.seller && o.seller.id && String(o.seller.id) !== sesion.mlUserId) return { ignorada: true, motivo: 'otra cuenta' };
+  if (sesion.desde && Date.parse(o.date_created) < sesion.desde) return { ignorada: true, motivo: 'anterior al cambio de cuenta' };
   const ventas = await fb().buscarIgual('ventas', 'mlOrderId', String(o.id));
   if (ventas.length) return { yaEstaba: true, orden: String(o.id) };
   if (o.status !== 'paid') return { pendiente: true, orden: String(o.id), estatus: o.status };

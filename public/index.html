@@ -933,81 +933,16 @@ function escCopia(v) {
 <body>
 <script>
 (function() {
-  // Extract URL parameters safely (avoid readonly issues by extracting values immediately)
-  const urlParams = new URLSearchParams(window.location.search);
-  const mlConnectedParam = urlParams.get('ml_connected');
-  const mlUserIdParam = urlParams.get('mlUserId');
-  const mlCodeParam = urlParams.get('code');
-
-  console.log('ML params detected:', { mlConnected: mlConnectedParam, mlUserId: mlUserIdParam, code: !!mlCodeParam });
-
-  // OAuth callback: ML redirected here with ?code= — exchange it for tokens via our API
-  if (mlCodeParam && !mlConnectedParam) {
-    document.title = 'Conectando Mercado Libre...';
-    fetch('/api/ml?action=exchange&code=' + encodeURIComponent(mlCodeParam))
-      .then(function(r) { return r.json(); })
-      .then(function(d) {
-        if (d.success && d.mlUserId) {
-          localStorage.setItem('ml_user_id', d.mlUserId);
-          window.location.href = '/?ml_connected=true&mlUserId=' + d.mlUserId;
-        } else {
-          console.error('ML exchange failed:', d);
-          alert('Error conectando Mercado Libre: ' + (d.error || 'desconocido'));
-          window.location.href = '/';
-        }
-      })
-      .catch(function(e) {
-        console.error('ML exchange error:', e);
-        alert('Error conectando Mercado Libre: ' + e.message);
-        window.location.href = '/';
-      });
+  // Regreso de Mercado Libre (/callback?code=...&state=...): se guarda y se limpia la dirección. Lo termina
+  // /diseno/mlcuenta.js cuando hay sesión de Dirección. La cuenta activa solo la fija el servidor.
+  const p = new URLSearchParams(window.location.search);
+  const code = p.get('code') || '';
+  const error = p.get('error') || '';
+  const deML = window.location.pathname === '/callback' ? !!(code || error) : /^TG-/.test(code);
+  if (deML) {
+    try { sessionStorage.setItem('ml_oauth', JSON.stringify({ code: code, state: p.get('state') || '', error: error, t: Date.now() })); } catch (e) { console.error(e); }
   }
-
-  if (mlConnectedParam === 'true' && mlUserIdParam) {
-    // Store in sessionStorage for immediate access
-    sessionStorage.setItem('ml_user_id_cache', mlUserIdParam);
-
-    // Clean URL immediately
-    window.history.replaceState({}, '', '/');
-    window.mlConnected = true;
-
-    // Show success message if toast is available
-    if (window.toast) {
-      window.toast('✅ Mercado Libre conectado exitosamente!', 'success');
-    }
-
-    // Wait for Firebase to be ready, then save to Firestore config
-    const saveToFirebase = async () => {
-      if (!window.db || !window.setDoc || !window.doc) {
-        // Firebase not ready, retry in 100ms
-        setTimeout(saveToFirebase, 100);
-        return;
-      }
-
-      try {
-        // Extract value to variable (avoid readonly issues)
-        const mlUserIdValue = mlUserIdParam;
-
-        // Save to global config so ALL users can see the mlUserId
-        await window.setDoc(window.doc(window.db, 'config', 'ml_global'), {
-          mlUserId: mlUserIdValue,
-          activo: true,
-          conectadoEn: new Date()
-        }, { merge: true });
-
-        console.log('✅ config/ml_global actualizado con mlUserId:', mlUserIdValue);
-      } catch (error) {
-        console.error('Error saving to config/ml_global:', error);
-      }
-    };
-
-    saveToFirebase();
-
-    // Load ML products after a brief delay
-    setTimeout(() => {
-      if (window.cargarProductosML) window.cargarProductosML();
-    }, 1000);
-  }
+  if (deML || p.get('ml_connected')) window.history.replaceState({}, '', '/');
 })();
 </script>
 
@@ -5179,7 +5114,7 @@ window.cargarProductosML = async function() {
     // Si no hay caché, hacer fetch directo
     let data;
     if (items.length === 0) {
-      const response = await fetch(`/api/ml?action=inventory&mlUserId=${mlUserId}`);
+      const response = await fetch(`/api/ml?action=inventory&v=2&mlUserId=${mlUserId}`);
       data = await response.json();
 
       if (data.error === 'token_expired' || response.status === 401) {
@@ -6457,28 +6392,33 @@ async function sincronizarInventarioMLInterno(silent) {
     }
 
     // Fetch products from ML
-    const response = await fetch(`/api/ml?action=inventory&mlUserId=${mlUserId}`);
+    const response = await fetch(`/api/ml?action=inventory&v=2&mlUserId=${mlUserId}`);
     const data = await response.json();
 
     if (data.error) {
-      if (!silent && statusDiv) statusDiv.innerHTML = `❌ Error: ${escHTML(data.error)}`;
+      if (!silent && statusDiv) statusDiv.innerHTML = `❌ ${escHTML(data.message || data.error)}`;
       return;
     }
+    // Lista incompleta: se guarda lo que llegó y NO se borra nada
+    const incompleta = !!data.incompleta;
 
     // Usar data.results O data.items (compatibilidad)
     const items = data.results || data.items || [];
-
-    if (!items || items.length === 0) {
-      if (!silent && statusDiv) statusDiv.innerHTML = '⚠️ No se recibieron productos de Mercado Libre';
-      return;
-    }
 
     // ⭐ Solo se guarda lo que cambió desde la última vez (antes se reescribían las ~1,700 publicaciones
     // dos veces cada pocos minutos y eso agotaba la cuota diaria de Firebase). La huella de cada
     // publicación se guarda en config/ml_firmas: con 1 lectura se sabe qué cambió.
     let syncedCount = 0, stockBajo = 0, sinStock = 0, pausados = 0, cambiados = 0, borrados = 0;
     const firmasDoc = await getDoc(doc(db, 'config', 'ml_firmas'));
-    let firmasPrevias = firmasDoc.exists() ? (firmasDoc.data().firmas || null) : null;
+    const cuentaCopia = (firmasDoc.exists() && firmasDoc.data().cuenta) || '';
+    const cuenta = String(data.mlUserId || mlUserId);
+    // Copia de otra cuenta: se compara contra lo que de verdad está guardado para no mezclar publicaciones
+    const otraCuenta = !!cuentaCopia && cuentaCopia !== cuenta;
+    if (!items.length && (incompleta || !otraCuenta)) {
+      if (!silent && statusDiv) statusDiv.innerHTML = '⚠️ No se recibieron productos de Mercado Libre';
+      return;
+    }
+    let firmasPrevias = firmasDoc.exists() && !otraCuenta ? (firmasDoc.data().firmas || null) : null;
     if (!firmasPrevias) {
       // Primera vez: se arma la huella con lo que ya está guardado (lecturas, no escrituras)
       firmasPrevias = {};
@@ -6527,7 +6467,7 @@ async function sincronizarInventarioMLInterno(silent) {
     }
 
     // ⭐ Eliminar de la caché productos que ya no existen en ML
-    for (const id of Object.keys(firmasPrevias)) {
+    for (const id of incompleta ? [] : Object.keys(firmasPrevias)) {
       if (!(id in firmasNuevas)) {
         batch.delete(doc(db, 'ml_productos', id));
         ops++;
@@ -6537,8 +6477,8 @@ async function sincronizarInventarioMLInterno(silent) {
     }
 
     if (ops) await batch.commit();
-    if (cambiados || borrados || !firmasDoc.exists()) {
-      await setDoc(doc(db, 'config', 'ml_firmas'), { firmas: firmasNuevas, actualizado: new Date() });
+    if (cambiados || borrados || !firmasDoc.exists() || cuentaCopia !== cuenta) {
+      await setDoc(doc(db, 'config', 'ml_firmas'), { firmas: incompleta ? Object.assign({}, firmasPrevias, firmasNuevas) : firmasNuevas, cuenta, actualizado: new Date() });
     }
 
     // ⭐ Metadata de la sincronización (también sirve de turno compartido entre usuarios)
@@ -6557,6 +6497,7 @@ async function sincronizarInventarioMLInterno(silent) {
     if (!silent) {
       // ⭐ NUEVO: Mostrar resumen con alertas
       let resumen = `✅ ${syncedCount} productos`;
+      if (incompleta) resumen += ' | ⚠️ lista incompleta (no se borró nada)';
       if (stockBajo > 0) resumen += ` | 🟡 ${stockBajo} stock bajo`;
       if (sinStock > 0) resumen += ` | 🔴 ${sinStock} sin stock`;
       if (pausados > 0) resumen += ` | ⚠️ ${pausados} pausados`;
@@ -10678,6 +10619,7 @@ window.previewNotaEntregaPDFById = function(id, sinPrecio, soloActualizar) {
 </div>
 
 <script type="module" src="/diseno/seguridad.js"></script>
+<script type="module" src="/diseno/mlcuenta.js"></script>
 <script type="module" src="/diseno/maya.js"></script>
 <script type="module" src="/diseno/buzon.js"></script>
 <script type="module" src="/diseno/pepito-chat.js"></script>
