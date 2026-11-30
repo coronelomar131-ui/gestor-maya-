@@ -60,6 +60,7 @@ Con la cuenta de Dirección y, si se puede, con un vendedor y alguien de almacé
 - [ ] Crear una nota de entrega de prueba (al terminar las pruebas, cancelarla).
 - [ ] Cambiar la etapa de una venta en Seguimiento.
 - [ ] Inventario: ajustar la existencia de una pieza y regresarla; ver su historial.
+- [ ] Recibir pieza (almacén): recibir una pieza de prueba con foto, ver que salga su SKU e imprimir la etiqueta (después, archivarla).
 - [ ] Mercado Libre: abre, muestra publicaciones y "Sincronizar" no marca error.
 - [ ] Facturación y Cobranza abren (quien factura: registrar y anular un pago de prueba solo si es seguro).
 - [ ] Compras y Finanzas abren.
@@ -229,6 +230,10 @@ service cloud.firestore {
       allow read: if equipo();
       allow write: if inventario();
     }
+    // Números de SKU de las piezas recibidas: se apartan una sola vez; nadie los cambia ni los borra
+    match /skus/{id} {
+      allow read, create: if inventario();
+    }
     // Historial de existencias: se agrega, no se corrige
     match /movimientos/{id} {
       allow read: if equipo();
@@ -330,8 +335,9 @@ service cloud.firestore {
 | entregas | Todos | Todos | Admin, almacen | index.html, edicion.js |
 | envios | Todos | Todos | Todos (así está la pantalla) | index.html |
 | visitasTalleres / Fotos | Todos | Admin, vendedor, almacen, facturacion | Admin (la foto, quien edita) | index.html |
-| productos / Fotos | Todos | Inv. | Admin, almacen | inventario.js, index.html |
-| movimientos | Todos | Inv. (solo agrega) | Nadie | inventario.js |
+| productos / Fotos | Todos | Inv. | Admin, almacen | inventario.js, recibir.js, index.html |
+| skus | Inv. | Inv. (solo crea; no se cambia) | Nadie | recibir.js, Pepito (servidor) |
+| movimientos | Todos | Inv. (solo agrega) | Nadie | inventario.js, recibir.js |
 | proveedores | Todos | Inv. | Admin, almacen | index.html, edicion.js |
 | compras | Inv. (pantalla: admin y almacen) | Inv. | Admin, almacen | compras.js |
 | ml_productos / inventario | Todos / Inv. | Inv. (sincronización) | Inv. | index.html, seguridad.js |
@@ -353,6 +359,13 @@ service cloud.firestore {
 La pantalla de **Respaldos** (Dirección) lee casi todas las colecciones; en Nivel 2 también puede leer las "propias"
 de cada persona. En Nivel 1, esas colecciones del servidor y la configuración las puede leer cualquiera con sesión
 (no se pueden cambiar, salvo los documentos de configuración que usa la pantalla).
+
+**Recibir pieza (colección `skus`):** cada pieza recibida aparta un número en `skus/{número de 6 cifras}` antes de
+existir; ese número no se repite ni se vuelve a usar, aunque la pieza se archive o se borre. En Nivel 1 ya funciona sin
+cambiar nada (aunque ahí alguien con conocimientos técnicos podría cambiar o borrar números). **Si ya tienes pegadas las
+reglas de Nivel 2 sin el bloque `match /skus/{id}`, vuelve a pegarlas completas desde este documento**: mientras tanto
+"Recibir pieza" avisa que Firebase no dio permiso, no guarda nada y deja lo capturado en el teléfono. El respaldo
+también marcaría que no pudo leer "Números de SKU apartados".
 
 **Fotos de piezas (hasta 6 por pieza):** cada foto es un documento de `productosFotos`. La portada es
 `productosFotos/{idDeLaPieza}` (como las de antes) y las demás son `productosFotos/{idDeLaPieza}_{clave}`; la pieza

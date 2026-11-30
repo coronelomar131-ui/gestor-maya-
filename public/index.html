@@ -902,6 +902,7 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <link rel="stylesheet" href="/diseno/edicion.css">
 <link rel="stylesheet" href="/diseno/respaldos.css">
 <link rel="stylesheet" href="/diseno/cancelar.css">
+<link rel="stylesheet" href="/diseno/recibir.css">
 <link rel="stylesheet" href="/diseno/movil.css">
 <script defer src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -910,6 +911,7 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <script src="/diseno/duplicados.js"></script>
 <script src="/diseno/plazos.js"></script>
 <script src="/diseno/roles.js"></script>
+<script src="/diseno/piezas.js"></script>
 <script src="/diseno/sat.js"></script>
 <script src="/diseno/alertas.js"></script>
 <script>
@@ -1744,6 +1746,9 @@ function escCopia(v) {
           </div>
         </div>
       </div>
+
+      <!-- RECIBIR PIEZA (lo arma /diseno/recibir.js) -->
+      <div class="module-view" id="mod-recibir"></div>
 
       <!-- PEPITO (buzón; lo arma /diseno/buzon.js) -->
       <div class="module-view" id="mod-pepito"></div>
@@ -4887,7 +4892,7 @@ window.describirRol = function() {
   const sel = document.getElementById('u-rol'), p = document.getElementById('u-rol-desc');
   if (!sel || !p || !window.mayaRoles) return;
   const r = window.mayaRoles.ROLES[sel.value];
-  const nombres = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
+  const nombres = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
   p.textContent = r ? r.descripcion + (r.modulos === '*' ? ' Módulos: todos.' : ' Módulos: ' + r.modulos.map(m => nombres[m] || m).join(', ') + '.') : '';
 };
 document.addEventListener('change', e => { if (e.target && e.target.id === 'u-rol') window.describirRol(); });
@@ -4915,6 +4920,7 @@ window.showModule = function(name) {
     facturacion: ['admin', 'facturacion'],
     cobranza: ['admin', 'facturacion'],
     ventas: ['admin', 'vendedor', 'facturacion'],
+    recibir: ['admin', 'almacen', 'facturacion'],
     inventario: ['admin', 'almacen'],
     compras: ['admin', 'almacen'],
     clientes: ['admin', 'vendedor', 'facturacion'],
@@ -4956,6 +4962,7 @@ window.showModule = function(name) {
     facturacion: ['Facturación', 'Pendientes de facturar y XML de CONTPAQi'],
     cobranza: ['Cobranza', 'Saldos, vencimientos y pagos'],
     ventas: ['Ventas', 'Registro y control de ventas'],
+    recibir: ['Recibir pieza', 'Foto, SKU y etiqueta de cada pieza que llega'],
     inventario: ['Inventario', 'Control de piezas y refacciones'],
     clientes: ['Clientes', 'Directorio de clientes'],
     cotizaciones: ['Cotizaciones', 'Genera y gestiona cotizaciones'],
@@ -10678,6 +10685,7 @@ window.previewNotaEntregaPDFById = function(id, sinPrecio, soloActualizar) {
 <script type="module" src="/diseno/edicion.js"></script>
 <script type="module" src="/diseno/interaccion.js"></script>
 <script type="module" src="/diseno/inventario.js"></script>
+<script type="module" src="/diseno/recibir.js"></script>
 <script type="module" src="/diseno/permisos.js"></script>
 <script type="module" src="/diseno/respaldos.js"></script>
 <script type="module" src="/diseno/movil.js"></script>

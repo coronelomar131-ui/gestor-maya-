@@ -12,6 +12,7 @@ const acceso = require('../mcp/acceso');
 const documentos = require('../mcp/documentos');
 const voz = require('../mcp/voz');
 const avisos = require('../mcp/avisos');
+const recepcion = require('../mcp/recepcion');
 const { fb } = require('../mcp/firebase');
 
 const wa = require('../mcp/whatsapp');
@@ -23,6 +24,15 @@ const NO = new RegExp('^(no' + FIN + '(?!\\s+s[eé])|cancel|mejor no|ni modo|olv
 const SI = new RegExp('^(s[ií]+' + FIN + '|sim[oó]n|confirm|dale' + FIN + '|va' + FIN + '|ok' + FIN + '|okay|adelante|gu[aá]rd|correcto|perfecto|as[ií] est[aá] bien)', 'i');
 const esNo = t => t.length <= 40 && NO.test(t);
 const esSi = t => t.length <= 40 && !esNo(t) && SI.test(t);
+// Con una pieza pendiente, "no, es gris", "sí pero es C" u "ok, B" son correcciones: ni se cancela ni se guarda.
+// Para guardarla, todo el mensaje tiene que ser un sí ("sí", "sí, así está bien", "dale, guárdala porfa")
+const NO_DE_PIEZA = /^(no+|cancel\S*|mejor no|ni modo|olv[ií]dalo)([\s,.]+(no|gracias|l[ao]|guardes|cancel\S*))*$/i;
+const SI_DE_PIEZA = /^(?:(?:s[ií]+|sip|sim[oó]n|claro|confirm\p{L}*|dale|va|vale|ok|okay|sale|adelante|gu[aá]rd(?:a|ar|e|al[ao]|el[ao])|correcto|perfecto|as[ií]|est[aá]|es|bien|todo|ya|pues|por|favor|porfa\p{L}*|gracias|l[ao]|pieza)(?:[^\p{L}\p{N}]+|$))+$/iu;
+const dePieza = p => recepcion.PROPUESTAS.has(p.herramienta);
+const confirma = (p, t) => esSi(t) && (!dePieza(p) || SI_DE_PIEZA.test(t));
+const cancela = (p, t) => esNo(t) && (!dePieza(p) || NO_DE_PIEZA.test(t));
+// Quien puede recibir piezas suele mandar varias fotos seguidas: se espera un momento y se atienden juntas
+const esperaFotos = () => new Promise(r => setTimeout(r, process.env.PEPITO_ESPERA_FOTOS ? Number(process.env.PEPITO_ESPERA_FOTOS) : 7000));
 
 async function crudo(req) {
   const partes = [];
@@ -126,9 +136,8 @@ module.exports = async (req, res) => {
   }
   await anotar('llegó mensaje de WhatsApp', 'de ...' + String(msg.from).slice(-4) + ' · tipo ' + msg.type);
 
-  // Meta reintenta si tardamos: no procesar dos veces el mismo mensaje
-  if (await fb().obtener('whatsapp_vistos', msg.id)) return res.status(200).json({ ok: true, repetido: true });
-  await fb().guardar('whatsapp_vistos', msg.id, { de: acceso.diez(msg.from), ts: Date.now() });
+  // Meta reintenta si tardamos: no procesar dos veces el mismo mensaje (aunque el reintento llegue al mismo tiempo)
+  if (!(await fb().crear('whatsapp_vistos', msg.id, { de: acceso.diez(msg.from), ts: Date.now() }))) return res.status(200).json({ ok: true, repetido: true });
 
   const usuario = await acceso.porWhatsApp(msg.from);
   if (!usuario) {
@@ -149,6 +158,7 @@ module.exports = async (req, res) => {
     let imagenes = null;
     let pdfs = null; // PDF que manda la persona (no confundir con el módulo documentos, que arma el PDF de la nota)
     let propuestaDirecta = null;
+    let soloFotos = false; // fotos sin ningún texto
     if (msg.type === 'text') {
       t = String(msg.text && msg.text.body || '').trim();
     } else if (msg.type === 'audio' && voz.configurada()) {
@@ -197,11 +207,35 @@ module.exports = async (req, res) => {
         if (!/^image\/(jpeg|png|webp|gif)$/.test(mime)) throw new Error('Formato no soportado: ' + mime);
         if (datos.length > 4.5 * 1024 * 1024) throw new Error('La foto pesa más de 4.5 MB');
         imagenes = [{ mime, base64: datos.toString('base64') }];
-        t = String(media.caption || '').trim() || 'Te mandé esta foto.';
+        const pie = String(media.caption || '').trim();
+        soloFotos = !pie;
+        t = pie || 'Te mandé esta foto.';
         await anotar('foto recibida', mime + ' · ' + Math.round(datos.length / 1024) + ' KB');
+        if (recepcion.puede(usuario)) {
+          // Se conserva un rato por si es de una pieza que va a recibir
+          let guardada = null;
+          let lote = null;
+          try {
+            guardada = await recepcion.guardarTemporal(usuario, { mensajeId: msg.id, bytes: datos, mime, texto: pie, enviada: msg.timestamp });
+            if (guardada.clave) {
+              await esperaFotos();
+              lote = await recepcion.tomarLote(usuario, guardada.clave);
+              // Otra foto más nueva (o un texto) ya se encarga de esta: no se contesta dos veces
+              if (!lote) return res.status(200).json({ ok: true, agrupada: true });
+            }
+          } catch (e) { await anotar('no se pudo guardar la foto para la pieza', e.message); }
+          if (lote) {
+            imagenes = lote.slice(-10).map(pepito.imagenDe);
+            const textos = lote.map(f => f.texto).filter(Boolean);
+            soloFotos = !textos.length;
+            t = textos.join(' · ') || (lote.length > 1 ? 'Te mandé ' + lote.length + ' fotos.' : 'Te mandé esta foto.');
+          } else if (guardada && guardada.grande) {
+            t += ' (Sistema: esta foto pesa demasiado para guardarla en una pieza. Si es de una pieza, pide que la mande como foto, no como archivo.)';
+          }
+        }
       } catch (e) {
         await anotar('no se pudo leer la foto', e.message);
-        texto = 'No pude abrir tu foto. ¿Me la mandas otra vez (que no pese tanto) o me escribes lo que necesitas?';
+        texto = 'No pude abrir tu foto. ¿Me la mandas otra vez como foto, no como archivo (que no pese tanto), o me escribes lo que necesitas?';
       }
     } else {
       texto = msg.type === 'audio' ? 'Todavía no puedo escuchar notas de voz. Escríbeme tu pedido, porfa.' : 'Por ahora entiendo texto, notas de voz, fotos y facturas (XML o PDF).';
@@ -219,12 +253,12 @@ module.exports = async (req, res) => {
           const r = await grupo.mandar(usuario, alGrupo, { canal: 'whatsapp' });
           texto = r.enviado_a.length ? '👥 Listo, se lo mandé al grupo ' + grupo.NOMBRE + ': ' + r.enviado_a.join(', ') + '.' : '👥 Lo guardé en el grupo, pero todavía no hay nadie más en él.';
         } catch (e) { texto = e.noMiembro ? e.message : 'No pude mandarlo al grupo: ' + e.message; }
-      } else if (!imagenes && !pdfs && conv && conv.propuesta && (esSi(corto) || esNo(corto))) {
-        const r = await pepito.resolverPropuesta(usuario, conv.propuesta.id, esSi(corto), 'whatsapp');
+      } else if (!imagenes && !pdfs && conv && conv.propuesta && (confirma(conv.propuesta, corto) || cancela(conv.propuesta, corto))) {
+        const r = await pepito.resolverPropuesta(usuario, conv.propuesta.id, confirma(conv.propuesta, corto), 'whatsapp');
         texto = r.texto + (r.propuesta ? '\n\nResponde *SÍ* para guardarlo o *NO* para cancelar.' : '');
         adjunto = documentos.deCreacion(r.herramienta, r.resultado);
       } else {
-        const r = await pepito.conversar(usuario, (encabezado ? '(nota de voz) ' : imagenes ? '(foto) ' : pdfs ? '(factura PDF) ' : '') + t, 'whatsapp', { imagenes, documentos: pdfs });
+        const r = await pepito.conversar(usuario, (encabezado ? '(nota de voz) ' : imagenes ? '(foto) ' : pdfs ? '(factura PDF) ' : '') + t, 'whatsapp', { imagenes, documentos: pdfs, soloFotos: !!imagenes && soloFotos });
         texto = r.texto + (r.propuesta ? '\n\nResponde *SÍ* para guardarlo o *NO* para cancelar.' : '');
       }
       texto = encabezado + texto;

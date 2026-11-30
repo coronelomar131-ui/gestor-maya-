@@ -23,7 +23,7 @@ service cloud.firestore {
         'usuarios', 'roles', 'config',
         'ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens',
         'papelera', 'pepito_conversacion', 'pepito_uso', 'ordenes', 'recordatorios',
-        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes'
+        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones'
       ]);
     }
 
@@ -70,6 +70,6 @@ service cloud.firestore {
       allow create: if sesion();
     }
 
-    // ml_tokens y mcp_* no tienen ningún permiso: cerrados al navegador
+    // ml_tokens, mcp_*, pepito_fotos y pepito_recepciones no tienen ningún permiso: cerrados al navegador
   }
 }

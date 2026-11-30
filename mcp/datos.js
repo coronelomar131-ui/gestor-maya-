@@ -335,7 +335,10 @@ async function productos(texto, soloBajoStock, limite) {
     .map(p => {
       const stock = Number(p.stock) || 0;
       const minimo = Number(p.stockMin) || 0;
+      // Piezas recibidas (una por SKU): además su estado, color, etapa y ubicación
+      const pieza = p.sku ? { sku: p.sku, estado_pieza: p.estadoPieza || null, color: p.color || null, lado: p.lado || null, etapa: p.etapaPieza || null, ubicacion: p.ubicacion || null } : {};
       return {
+        ...pieza,
         id: p.id,
         codigo: p.codigo || null,
         descripcion: p.descripcion || '',

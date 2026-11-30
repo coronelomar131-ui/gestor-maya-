@@ -17,6 +17,7 @@ const facturacion = require('./facturacion');
 const negocio = require('./negocio');
 const reportePdf = require('./reportepdf');
 const escritura = require('./escritura');
+const recepcion = require('./recepcion');
 const rolesDef = require('../public/diseno/roles.js');
 
 const MODELO = process.env.PEPITO_MODELO || 'claude-sonnet-5-5';
@@ -26,6 +27,8 @@ const MAX_VUELTAS = 8;
 const HISTORIAL = 16;
 const CONVERSACIONES = 'pepito_conversacion';
 const USO = 'pepito_uso';
+// Proponer una de estas (nota, venta, factura, pago) quiere decir que las fotos recién mandadas eran de un papel, no de una pieza
+const DE_PAPEL = new Set(['crear_nota_entrega', 'crear_venta', 'crear_cotizacion', 'crear_compra', 'ligar_factura', 'registrar_pago']);
 // El buzón es para cuando Pepito corre fuera del gestor; aquí no se usa
 const FUERA = new Set(['revisar_buzon', 'responder_buzon']);
 
@@ -40,7 +43,18 @@ function claude() {
 }
 const activo = () => !!process.env.ANTHROPIC_API_KEY;
 
-function sistema(instruccionesMcp, canal) {
+// Solo para quien puede recibir piezas
+function reglasRecepcion(canal) {
+  return [
+    'Recepción de piezas usadas:',
+    '- Es recepción (no nota) si mandan foto de una autoparte, dicen que llegó o que reciba una pieza, o la describen con su estado A/B/C.' + (canal === 'whatsapp' ? ' Excepción a la regla de las fotos: si la foto es de una autoparte, di en una línea qué pieza y color ves y pide en UNA pregunta lo que falte. Si es un papel o una pantalla, sigue la regla de las notas.' : ''),
+    '- Con todo lo obligatorio llama recibir_pieza directo; el resumen y la pregunta los pone el sistema.',
+    '- Si hay una pieza sin confirmar y llegan más fotos suyas o una corrección, vuelve a llamar recibir_pieza con todos los datos y todas sus fotos.',
+    '- Para fotos de una pieza ya guardada ("agrégale esta foto al PUE-00123") usa agregar_fotos_pieza.'
+  ];
+}
+
+function sistema(instruccionesMcp, canal, recibe) {
   return [
     'Eres Pepito Junior, el asistente del equipo de Maya Autopartes (refaccionaria en la Ciudad de México).',
     'Hablas en español de México, breve, claro y amable. ' + (canal === 'whatsapp'
@@ -80,6 +94,7 @@ function sistema(instruccionesMcp, canal) {
     'Si el mensaje empieza con "(factura PDF)", te mandaron el PDF de una factura de CONTPAQi: lee folio, serie, folio fiscal (UUID), fecha, RFC y nombre del receptor, método de pago (PUE/PPD), subtotal, IVA, total, cada concepto con su importe sin IVA y los números de siniestro que aparezcan. ' +
       'Con esos datos llama emparejar_factura, dile a la persona qué notas cubre y si cuadra, y luego propón ligar_factura con esas notas (o venta_directa si no hay nota). No inventes ni redondees importes; lo que no se lea, pregúntalo.',
     ...(canal === 'whatsapp' ? ['Si te piden el PDF de una nota de entrega, nota de venta o cotización que ya existe, búscala para tener su id y usa mandar_pdf: le llega a la persona como archivo en este chat. Lo que acabas de crear y confirmar se adjunta solo, no hace falta mandarlo.', 'Si el mensaje empieza con "(nota de voz)", es la transcripción de un audio: puede traer errores de dictado en nombres o cifras; si algo no cuadra, confírmalo antes de guardar.', 'Si el mensaje empieza con "(foto)", la persona te mandó una imagen: puede ser una nota escrita a mano, una lista de piezas, una cotización, una factura o la pantalla de un pedido. Lee lo que se ve: cliente, piezas, años, cantidades, precios y siniestros. Si te piden una nota (o el texto de la foto lo deja claro), arma la propuesta con lo que leíste y di qué datos tomaste de la foto. Lo que no se lea bien o falte, pregúntalo: nunca adivines precios, cantidades ni clientes. Si no dicen qué hacer con la foto, di en dos líneas qué ves y pregunta si quieren que hagas la nota.'] : []),
+    ...(recibe ? reglasRecepcion(canal) : []),
     '',
     'Reglas del gestor:',
     instruccionesMcp || ''
@@ -250,6 +265,7 @@ async function herramientasDe(usuario, canal) {
   const factura = facturacion.puedeFacturar(usuarioHerr);
   const propias = (wa.configurado() ? [HERRAMIENTA_WHATSAPP].concat(canal === 'whatsapp' && usuario.whatsapp10 ? [HERRAMIENTA_PDF] : []) : []).concat(HERRAMIENTAS_ALARMA, enGrupo ? grupo.HERRAMIENTAS : [], factura ? facturacion.HERRAMIENTAS : []);
   return {
+    recibe: lista.some(t => t.name === 'recibir_pieza'),
     instrucciones: cliente.getInstructions() + (enGrupo ? '\n\nEsta persona está en el grupo "' + grupo.NOMBRE + '" (los mensajes del grupo pasan por ti). ' +
       'Si te pide avisarle o decirle algo al grupo, usa mandar_al_grupo; si pregunta qué se dijo en el grupo, usa ver_grupo. ' +
       'Por WhatsApp también puede escribir directo al grupo empezando su mensaje con "grupo:".' : ''),
@@ -263,7 +279,10 @@ async function herramientasDe(usuario, canal) {
         crear_nota_entrega: () => escritura.crearNotaEntrega(usuarioHerr, args || {}, { soloRevisar: true }),
         corregir_venta: () => (args && args.deshacer_ultima ? null : escritura.corregirVenta(usuarioHerr, args || {}, { soloRevisar: true })),
         convertir_cotizacion: () => negocio.convertirCotizacion(usuarioHerr, args || {}, { soloRevisar: true }),
-        registrar_pago: () => negocio.registrarPago(usuarioHerr, args || {}, { soloRevisar: true })
+        registrar_pago: () => negocio.registrarPago(usuarioHerr, args || {}, { soloRevisar: true }),
+        recibir_pieza: () => recepcion.recibirPieza(usuarioHerr, args || {}, { soloRevisar: true }),
+        agregar_fotos_pieza: () => recepcion.agregarFotos(usuarioHerr, args || {}, { soloRevisar: true }),
+        marcar_pieza: () => recepcion.marcarPieza(usuarioHerr, args || {}, { soloRevisar: true })
       }[nombre];
       if (!fn) return null;
       try { return await fn(); } catch (e) { if (e instanceof escritura.ErrorUsuario) e.esDeUsuario = true; throw e; }
@@ -294,6 +313,7 @@ const AREA_DE = {
   cobranza: 'cobranza', emparejar_factura: 'facturacion', ligar_factura: 'facturacion',
   buscar_productos: 'entregas', buscar_productos_ml: 'entregas', guardar_producto: 'entregas', guardar_entrega: 'entregas',
   cambiar_estatus_venta: 'entregas', guardar_proveedor: 'entregas',
+  ver_pieza: 'entregas', recibir_pieza: 'entregas', agregar_fotos_pieza: 'entregas', marcar_pieza: 'entregas',
   mandar_pdf: 'facturacion', crear_recordatorio: 'direccion', mis_recordatorios: 'direccion', cancelar_recordatorio: 'direccion', mandar_al_grupo: 'entregas', ver_grupo: 'entregas', buscar_clientes: 'direccion', guardar_cliente: 'direccion', crear_cotizacion: 'direccion', eliminar_registro: 'direccion', enviar_whatsapp: 'direccion'
 };
 async function anotarActividad(usuario, eventos, canal) {
@@ -359,9 +379,11 @@ function sumarUso(total, u) {
 
 // Ciclo de herramientas: consultas se ejecutan; escrituras quedan como propuesta y cortan el ciclo
 async function ciclo(cli, h, mensajesClaude, canal) {
-  const system = [{ type: 'text', text: sistema(h.instrucciones, canal), cache_control: { type: 'ephemeral' } }];
+  const system = [{ type: 'text', text: sistema(h.instrucciones, canal, h.recibe), cache_control: { type: 'ephemeral' } }];
   const usados = [];
   let propuesta = null;
+  let directo = null; // resumen que arma el sistema (piezas): se contesta sin otra vuelta a Claude
+  let quedoAlgo = false; // otra cosa pedida en el mismo mensaje que todavía no se puede proponer
   let uso = {};
   for (let vuelta = 0; vuelta < MAX_VUELTAS; vuelta++) {
     const r = await pedir(cli, { system, tools: h.tools, messages: mensajesClaude });
@@ -376,18 +398,25 @@ async function ciclo(cli, h, mensajesClaude, canal) {
       usados.push(t.name);
       if (h.escribe(t.name)) {
         if (propuesta) {
+          if (recepcion.PROPUESTAS.has(propuesta.herramienta)) propuesta.args.hay_mas_pendiente = true;
           resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'No se hizo: solo se propone una cosa a la vez. Primero que confirme la anterior.', is_error: true });
           continue;
         }
         // Ensayo antes del SÍ: si falta algo, no se propone (Pepito lo pide); si algo se ve raro, va en el resumen
         let rev = null;
-        try { rev = await h.revisar(t.name, t.input); } catch (e) {
-          if (e && e.esDeUsuario) { resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'Todavía no se puede proponer: ' + e.message + ' Pídele a la persona lo que falta (todo junto) o corrige el dato y vuelve a proponer.', is_error: true }); continue; }
+        // El candado contra duplicados lo pone el sistema: un id inventado por Claude podría repetirse entre dos piezas
+        const entrada = t.name === 'recibir_pieza' ? Object.assign({}, t.input, { id_recepcion: undefined }) : t.input;
+        try { rev = await h.revisar(t.name, entrada); } catch (e) {
+          if (e && e.esDeUsuario) { quedoAlgo = true; resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'Todavía no se puede proponer: ' + e.message + ' Pídele a la persona lo que falta (todo junto) o corrige el dato y vuelve a proponer.', is_error: true }); continue; }
           console.error('pepito: ensayo de ' + t.name, e && e.message);
+          // Sin el ensayo una pieza no tendría su candado contra duplicados: no se propone
+          if (recepcion.PROPUESTAS.has(t.name)) { resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'No se pudo revisar la pieza ahorita. Dile que lo intente de nuevo en un momento.', is_error: true }); continue; }
         }
         const alertas = (rev && rev.alertas) || [];
-        const args = alertas.length ? Object.assign({}, t.input, { confirmar_alertas: true }) : t.input;
+        const base = (rev && rev.args) || entrada;
+        const args = alertas.length ? Object.assign({}, base, { confirmar_alertas: true }) : base;
         propuesta = { id: 'p' + Date.now().toString(36), herramienta: t.name, titulo: h.titulo(t.name), args, alertas, creada: Date.now() };
+        if (rev && rev.resumen) directo = recepcion.textoPropuesta(t.name, rev.resumen, canal);
         resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'PENDIENTE DE CONFIRMACIÓN. No se ha guardado nada. Ahora explícale a la persona qué se guardará y pídele que confirme.' +
           (rev && rev.dinero ? ' Cálculo del sistema (usa estas cifras en el resumen): ' + JSON.stringify(rev.dinero) + '.' : '') +
           (alertas.length ? ' ⚠️ ALERTAS que debes decirle claramente, antes de pedir el SÍ, porque pueden ser un error de captura: ' + alertas.map((x, i) => (i + 1) + ') ' + x).join(' ') + ' Pregúntale si está bien así o qué corregimos.' : '') });
@@ -397,6 +426,8 @@ async function ciclo(cli, h, mensajesClaude, canal) {
       try { res = await h.llamar(t.name, t.input); } catch (e) { res = { error: true, texto: 'Falló la herramienta: ' + e.message }; }
       resultados.push({ type: 'tool_result', tool_use_id: t.id, content: res.texto.slice(0, 60000) || '(sin resultado)', is_error: res.error || undefined });
     }
+    if (directo && quedoAlgo) propuesta.args.hay_mas_pendiente = true;
+    if (directo) return { texto: directo + (propuesta.args.hay_mas_pendiente ? '\nDespués sigo con lo demás.' : ''), usados, propuesta, uso };
     mensajesClaude.push({ role: 'user', content: resultados });
   }
   return { texto: 'Me tardé demasiado con esa pregunta. ¿Me la puedes pedir más concreta?', usados, propuesta, uso };
@@ -414,7 +445,7 @@ function historialClaude(conv, nuevo, imagenes, documentos) {
   if (lista.length && lista[lista.length - 1].role === 'user') lista[lista.length - 1].content += '\n\n' + nuevo;
   else lista.push({ role: 'user', content: nuevo });
   // Las fotos y los PDF van solo en el mensaje nuevo (no se guardan en la conversación)
-  const bloques = (imagenes || []).map(im => ({ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.base64 } }))
+  const bloques = [].concat(...(imagenes || []).map(im => (im.fotoId ? [{ type: 'text', text: 'Foto ' + im.fotoId + ':' }] : []).concat({ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.base64 } })))
     .concat((documentos || []).map(d => ({ type: 'document', source: { type: 'base64', media_type: d.mime || 'application/pdf', data: d.base64 }, title: d.nombre || 'factura.pdf' })));
   if (bloques.length) {
     const ult = lista[lista.length - 1];
@@ -429,6 +460,7 @@ async function conversar(usuario, texto, canal, opciones) {
   const limpio = String(texto || '').trim().slice(0, 4000);
   if (!limpio) throw new Error('Escribe tu pedido');
   const { id, uso } = await revisarLimite(usuario.uid);
+  const inicio = Date.now();
   // Presencia: Dirección ve en Usuarios cuándo le escribió cada quien a Pepito por WhatsApp
   if (canal === 'whatsapp' && usuario.uid) {
     const marca = { whatsapp: Date.now() };
@@ -439,18 +471,63 @@ async function conversar(usuario, texto, canal, opciones) {
   try {
     // Una factura pendiente de ligar sigue a la mano: si piden ligarla a otra nota, Claude la vuelve a proponer con esas notas
     const contextoFactura = conv.propuesta && conv.propuesta.herramienta === 'ligar_factura' ? ' Datos de esa factura, por si la quieren ligar a otras notas con ligar_factura: ' + JSON.stringify(conv.propuesta.args.cfdi).slice(0, 3000) : '';
-    const nuevo = conv.propuesta ? limpio + '\n\n(Había una propuesta sin confirmar: "' + conv.propuesta.titulo + '". Si esta persona pide otra cosa, esa propuesta se descarta.' + contextoFactura + ')' : limpio;
-    const r = await ciclo(cli, h, historialClaude(conv, nuevo, opciones && opciones.imagenes, opciones && opciones.documentos), canal);
-    conv.mensajes = (conv.mensajes || []).concat(
-      { de: 'persona', texto: limpio, ts: Date.now(), canal },
+    // Ya dijo SÍ y se está guardando: ni está pendiente ni se descarta
+    const guardandose = recepcion.enCurso(conv.propuesta);
+    let nuevo = !conv.propuesta ? limpio
+      : guardandose ? limpio + '\n\n(Sistema: "' + conv.propuesta.titulo + '" ya la confirmó esta persona y se está guardando. No la vuelvas a proponer; si manda más fotos de esa pieza, dile que cuando tenga el SKU escriba "agrégalas al" y el SKU.)'
+        : limpio + '\n\n(Había una propuesta sin confirmar: "' + conv.propuesta.titulo + '". Si esta persona pide otra cosa, esa propuesta se descarta.' + contextoFactura + ')';
+    let imagenes = (opciones && opciones.imagenes) || [];
+    if (h.recibe) {
+      try {
+        // Un texto que llega justo después de unas fotos se atiende junto con ellas
+        // Solo en WhatsApp: el chat del gestor no le quita fotos a un mensaje que está por contestarse allá
+        if (canal === 'whatsapp' && !imagenes.length && !(opciones && opciones.documentos)) imagenes = (await recepcion.tomarSueltas(usuario)).slice(-10).map(imagenDe);
+        const extra = await recepcion.contexto(usuario, guardandose ? null : conv.propuesta);
+        if (extra) nuevo += '\n\n' + extra;
+      } catch (e) { console.error('pepito: fotos pendientes', e.message); }
+    }
+    const r = await ciclo(cli, h, historialClaude(conv, nuevo, imagenes, opciones && opciones.documentos), canal);
+    const fotos = imagenes.map(im => im.fotoId).filter(Boolean);
+    // Si en el mismo mensaje también hablan de una pieza, no se borra nada
+    if (r.propuesta && DE_PAPEL.has(r.propuesta.herramienta) && !r.usados.some(n => recepcion.CON_FOTOS.has(n))) {
+      const previos = [...(conv.mensajes || [])].reverse();
+      const anterior = previos.find(m => m.de === 'persona');
+      const contestado = previos.find(m => m.de === 'pepito');
+      // Las del mensaje anterior solo si no se estaba hablando de una pieza; las de la pieza pendiente, nunca
+      const eraDePieza = ((contestado && contestado.herramientas) || []).some(n => recepcion.CON_FOTOS.has(n));
+      const deLaPieza = new Set((conv.propuesta && recepcion.CON_FOTOS.has(conv.propuesta.herramienta) && conv.propuesta.args.fotos) || []);
+      await recepcion.descartar(usuario, fotos.concat((!eraDePieza && anterior && anterior.fotos) || []).filter(f => !deLaPieza.has(f))).catch(() => {});
+    }
+    // Mientras Claude contestaba pudo llegar otro mensaje (fotos seguidas): se parte de lo último guardado
+    const actual = await conversacion(usuario.uid);
+    const antes = conv.propuesta ? conv.propuesta.id : null;
+    // La persona contestó SÍ o NO a esa pieza mientras Claude pensaba: volver a proponerla la duplicaría
+    const resuelta = !!antes && ((actual.mensajes || []).some(m => m.resuelta === antes && m.ts >= inicio) ||
+      !!(actual.propuesta && actual.propuesta.id === antes && recepcion.enCurso(actual.propuesta)));
+    if (resuelta && recepcion.mismaPieza(conv.propuesta, r.propuesta)) {
+      r.propuesta = null;
+      r.texto = 'Esa pieza ya la habías contestado mientras revisaba tu último mensaje, así que no la propongo otra vez. Si faltan fotos, cuando tengas el SKU escribe "agrégalas al" y el SKU. Si es otra pieza igual, dímelo.';
+    }
+    let pendiente = r.propuesta;
+    let conservada = null;
+    if (!pendiente && actual.propuesta) {
+      if (actual.propuesta.id !== antes || recepcion.enCurso(actual.propuesta)) pendiente = actual.propuesta;
+      // Una foto suelta (p. ej. de un papel) no tira la pieza que está esperando el SÍ
+      else if (opciones && opciones.soloFotos && recepcion.CON_FOTOS.has(actual.propuesta.herramienta)) {
+        pendiente = conservada = actual.propuesta;
+        r.texto += '\n\nSigue pendiente: ' + conservada.titulo + '.';
+      }
+    }
+    actual.mensajes = (actual.mensajes || []).concat(
+      Object.assign({ de: 'persona', texto: limpio, ts: Date.now(), canal }, fotos.length ? { fotos } : {}),
       { de: 'pepito', texto: r.texto, ts: Date.now(), canal, herramientas: r.usados, propuesta: r.propuesta ? r.propuesta.id : null }
     );
-    conv.propuesta = r.propuesta;
-    await guardarConversacion(usuario.uid, conv);
+    actual.propuesta = pendiente;
+    await guardarConversacion(usuario.uid, actual);
     await anotarUso(id, uso, r.uso);
     const vistas = [...new Set(r.usados)];
     await anotarActividad(usuario, vistas.map(nombre => ({ herramienta: nombre, titulo: h.titulo(nombre), accion: r.propuesta && r.propuesta.herramienta === nombre ? 'propuso' : 'consultó' })), canal);
-    return { texto: r.texto, propuesta: r.propuesta, herramientas: r.usados };
+    return { texto: r.texto, propuesta: r.propuesta || conservada, herramientas: r.usados };
   } finally {
     await h.cerrar();
   }
@@ -476,9 +553,12 @@ async function resolverPropuesta(usuario, propuestaId, confirmar, canal) {
   const conv = await conversacion(usuario.uid);
   const p = conv.propuesta;
   if (!p || (propuestaId && p.id !== propuestaId)) throw new Error('Esa propuesta ya no está pendiente.');
+  // Segundo toque (o un "no" tardío) mientras se guarda la primera confirmación
+  if (recepcion.enCurso(p)) return { texto: YA_GUARDANDO, propuesta: null };
   conv.propuesta = null;
   if (!confirmar) {
-    conv.mensajes = (conv.mensajes || []).concat({ de: 'pepito', texto: 'Va, no guardé nada.', ts: Date.now(), canal });
+    if (recepcion.CON_FOTOS.has(p.herramienta)) await recepcion.descartar(usuario, p.args.fotos).catch(() => {});
+    conv.mensajes = (conv.mensajes || []).concat({ de: 'pepito', texto: 'Va, no guardé nada.', ts: Date.now(), canal, resuelta: p.id });
     await guardarConversacion(usuario.uid, conv);
     return { texto: 'Va, no guardé nada.' };
   }
@@ -486,6 +566,7 @@ async function resolverPropuesta(usuario, propuestaId, confirmar, canal) {
   let texto;
   try {
     if (!h.tools.some(t => t.name === p.herramienta)) throw new Error('Tu rol ya no puede usar ' + p.titulo + '.');
+    if (recepcion.PROPUESTAS.has(p.herramienta)) return await resolverPieza(usuario, h, p, canal);
     const res = await h.llamar(p.herramienta, p.args);
     // Nota nueva desde Pepito: avisa al almacén igual que cuando se captura en el gestor
     const nueva = !res.error && documentos.deCreacion(p.herramienta, res.texto);
@@ -524,4 +605,58 @@ async function resolverPropuesta(usuario, propuestaId, confirmar, canal) {
   }
 }
 
-module.exports = { conversar, resolverPropuesta, proponerDirecto, activo, MODELO, herramientasDe, _usarCliente: c => { clienteClaude = c; } };
+const YA_GUARDANDO = 'Ya la estoy guardando; en un momento te llega la respuesta.';
+
+// Piezas: el recibo lo arma el sistema (SKU exacto, sin otra vuelta a Claude, salvo que hayan pedido algo más)
+async function resolverPieza(usuario, h, p, canal) {
+  // Antes de guardar queda marcada "guardando" (en una transacción): ni una foto que llegue en este instante ni un
+  // segundo SÍ la repiten, y si el servidor se corta a medias no se pierde: pasado un minuto se puede volver a confirmar
+  const tomada = await fb().modificar(CONVERSACIONES, usuario.uid, d => (d.propuesta && d.propuesta.id === p.id && !recepcion.enCurso(d.propuesta)
+    ? { propuesta: Object.assign({}, d.propuesta, { guardando: Date.now() }) } : null));
+  if (!tomada) return { texto: YA_GUARDANDO, propuesta: null };
+  const conv = await conversacion(usuario.uid);
+  const limpia = Object.assign({}, p);
+  delete limpia.guardando;
+  let res;
+  try { res = await h.llamar(p.herramienta, p.args); } catch (e) { console.error('pepito: ' + p.herramienta, e); res = { error: true, texto: 'falló la conexión con la base de datos.' }; }
+  let texto;
+  let siguiente = null;
+  if (res.error) {
+    texto = 'No se pudo guardar: ' + res.texto + '\nSigue pendiente.';
+    siguiente = limpia;
+  } else {
+    texto = await recepcion.textoResultado(usuario, p.herramienta, JSON.parse(res.texto), canal, p.creada);
+    await anotarActividad(usuario, [{ herramienta: p.herramienta, titulo: p.titulo, accion: 'guardó' }], canal);
+    const cli = p.args.hay_mas_pendiente ? claude() : null;
+    if (cli) {
+      try {
+        const lim = await revisarLimite(usuario.uid);
+        const aviso = '(Sistema: se guardó "' + p.titulo + '" y la persona ya vio este recibo: ' + res.texto.slice(0, 2000) + '. No lo repitas. Propón ahora lo demás que pidió, con los datos que ya dio.) ' + await recepcion.contexto(usuario, null);
+        const r = await ciclo(cli, h, historialClaude(conv, aviso), canal);
+        texto += '\n\n' + r.texto;
+        siguiente = r.propuesta;
+        await anotarUso(lim.id, lim.uso, r.uso, false);
+      } catch (e) { console.error('pepito: seguir después de la pieza', e.message); }
+    }
+  }
+  const actual = await conversacion(usuario.uid);
+  const mia = !!actual.propuesta && actual.propuesta.id === p.id;
+  // Si mientras tanto pidió otra cosa, esa es la que queda pendiente
+  if (res.error && actual.propuesta && !mia) {
+    texto = 'No se pudo guardar: ' + res.texto + '\nVuelve a pedírmelo.';
+    siguiente = null;
+  }
+  actual.mensajes = (actual.mensajes || []).concat(Object.assign({ de: 'pepito', texto, ts: Date.now(), canal, propuesta: siguiente ? siguiente.id : null },
+    res.error ? {} : { ejecutada: p.herramienta, resultado: res.texto.slice(0, 4000), resuelta: p.id }));
+  actual.propuesta = siguiente || (mia ? null : actual.propuesta || null);
+  await guardarConversacion(usuario.uid, actual);
+  return { texto, resultado: res.error ? null : res.texto, herramienta: p.herramienta, propuesta: siguiente };
+}
+
+// Una foto temporal como la recibe Claude
+function imagenDe(f) {
+  const m = /^data:([^;]+);base64,(.*)$/.exec(f.foto);
+  return { mime: m[1], base64: m[2], fotoId: f.clave };
+}
+
+module.exports = { imagenDe, conversar, resolverPropuesta, proponerDirecto, activo, MODELO, herramientasDe, _usarCliente: c => { clienteClaude = c; } };

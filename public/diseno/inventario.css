@@ -376,3 +376,23 @@ button.inv-gal-hoja.con-foto { cursor: zoom-in; }
   .inv *, .inv-ventana * { animation: none !important; transition: none !important; }
   .inv-item:hover { transform: none; }
 }
+
+/* ── Piezas recibidas: estado A/B/C, avance y etiqueta ── */
+.inv-grado { display: inline-grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; font: 800 20px var(--m-f-titulo); color: #06121f; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35); }
+.inv-grado.g-A { background: var(--m-verde); }
+.inv-grado.g-B { background: var(--m-ambar); }
+.inv-grado.g-C { background: #ff6b6b; }
+.inv-item .inv-foto > .inv-grado { position: absolute; right: 10px; top: 10px; z-index: 2; }
+.inv-grid.inv-lista .inv-item .inv-foto > .inv-grado { width: 22px; height: 22px; font-size: 13px; right: 3px; top: auto; bottom: 3px; border-radius: 6px; }
+.inv-sinprecio { color: var(--m-ambar) !important; }
+.inv-etapa { border: 1px solid var(--m-panel-borde); border-radius: 99px; padding: 0 8px; }
+.inv-pieza { display: grid; gap: 8px; margin: 4px 0 14px; padding: 14px; border-radius: var(--m-r); background: var(--m-relleno); border: 1px solid var(--m-panel-borde); }
+.inv-pieza h4, .inv-pieza p { margin: 0; }
+.inv-pieza-sku { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.inv-pieza-sku strong { font: 800 30px var(--m-f-titulo); letter-spacing: 0.02em; }
+.inv-pieza-estado { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.inv-etapas { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.inv-etapas button { min-height: 46px; padding: 6px 2px; border-radius: 10px; cursor: pointer; background: var(--m-relleno); border: 1px solid var(--m-panel-borde); color: var(--m-texto-2); font: 600 13.5px var(--m-f-texto); }
+.inv-etapas button[aria-pressed="true"] { background: rgba(59, 188, 212, 0.24); border-color: var(--m-faro); color: var(--m-niebla); }
+.inv-etapas button:disabled { cursor: default; opacity: 0.75; }
+@media (max-width: 420px) { .inv-etapas { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

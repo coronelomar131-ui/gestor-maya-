@@ -85,6 +85,14 @@ export const TUTORIALES = {
     ]
   },
 
+  recibir: {
+    titulo: 'Recibir pieza',
+    pasos: [
+      { el: ['#mod-recibir .rec-grande'], titulo: 'Recibe la pieza', texto: 'Toma la foto, elige qué pieza es, el carro, el color y el estado: <b>A</b> es la mejor y <b>C</b> la más dañada. Al guardar sale su SKU.' },
+      { el: '#mod-recibir .rec-pendientes', titulo: 'Etiquetas', texto: 'Aquí quedan las etiquetas que faltan por imprimir, también las de las piezas recibidas por Pepito.' }
+    ]
+  },
+
   inventario: {
     titulo: 'Inventario',
     pasos: [

@@ -10,6 +10,7 @@ export const COLECCIONES = [
   ['cotizaciones', 'Cotizaciones', 'negocio'],
   ['clientes', 'Clientes', 'negocio'],
   ['productos', 'Productos (inventario)', 'negocio'],
+  ['skus', 'Números de SKU apartados', 'negocio'],
   ['movimientos', 'Movimientos de existencias', 'negocio'],
   ['proveedores', 'Proveedores', 'negocio'],
   ['compras', 'Compras', 'negocio'],
@@ -186,8 +187,8 @@ export const HOJAS = [
     fila: n => [txt(n.notaId), aFecha(n.fecha || n.createdAt), txt(n.cliente), txt(n.vendedor), txt(n.etapa || n.estatus), piezas(n, i => (i.cantidad ? i.cantidad + ' x ' : '') + (i.descripcion || '')), txt(n.siniestro), num(n.subtotal), num(n.ivaTotal), num(n.total), cancelada(n) ? 'Sí' : ''] },
   { coleccion: 'clientes', nombre: 'Clientes', columnas: [['Código', 12], ['Razón social', 36], ['RFC', 16], ['Teléfono', 16], ['Email', 28], ['Calle', 24], ['Núm. ext.', 10], ['Núm. int.', 10], ['Colonia', 20], ['Municipio', 20], ['Estado', 16], ['C.P.', 8], ['Días de crédito', 10]],
     fila: c => [txt(c.codigoCliente || c.codigo), txt(c.razonSocial || c.nombre), txt(c.rfc), txt(c.telefono), txt(c.email), txt(c.calle), txt(c.numeroExterior), txt(c.numeroInterior), txt(c.colonia), txt(c.municipio), txt(c.estado), txt(c.codigoPostal), num(c.diasCredito)] },
-  { coleccion: 'productos', nombre: 'Productos', columnas: [['Código', 16], ['Descripción', 44], ['Marca', 16], ['Compatibilidad', 36], ['Precio', 13, '$'], ['Existencia', 11], ['Mínimo', 9], ['Archivada', 10]],
-    fila: p => [txt(p.codigo), txt(p.descripcion), txt(p.marca), txt(p.compatibilidad), num(p.precio), num(p.stock), num(p.stockMin), p.archivado ? 'Sí' : ''] }
+  { coleccion: 'productos', nombre: 'Productos', columnas: [['Código', 16], ['Descripción', 44], ['Marca', 16], ['Compatibilidad', 36], ['Precio', 13, '$'], ['Existencia', 11], ['Mínimo', 9], ['Archivada', 10], ['Estado de pieza', 15], ['Color', 12], ['Avance', 12], ['Ubicación', 16]],
+    fila: p => [txt(p.codigo), txt(p.descripcion), txt(p.marca), txt(p.compatibilidad), num(p.precio), num(p.stock), num(p.stockMin), p.archivado ? 'Sí' : '', txt(p.estadoPieza), txt(p.color), txt(String(p.etapaPieza || '').replace('_', ' ')), txt(p.ubicacion)] }
 ];
 
 export async function leerHojas({ leerPagina, alProgreso = () => {} }) {

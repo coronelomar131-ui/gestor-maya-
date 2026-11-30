@@ -4,6 +4,8 @@ const { z } = require('zod');
 const datos = require('./datos');
 const escritura = require('./escritura');
 const negocio = require('./negocio');
+const recepcion = require('./recepcion');
+const piezas = require('../public/diseno/piezas.js');
 const ROLES = require('../public/diseno/roles.js');
 const buzon = require('./buzon');
 
@@ -99,7 +101,11 @@ function instrucciones(usuario) {
     'Si alguien se equivocó en una venta ya guardada ("me equivoqué", "era 4,000", "el costo era otro", "quita la facia"), no hagas otra venta: busca la venta con buscar_ventas, di cómo está, y usa corregir_venta solo con lo que cambia; muestra antes → después (total y utilidad) y espera el SÍ. ' +
       'Si la corrección también quedó mal, corregir_venta con deshacer_ultima: true la regresa a como estaba. Si la venta ya está facturada y quien habla no es Facturación ni Dirección, explica que se lo pida a Facturación.',
     'Para cambiar o borrar algo, primero búscalo para tener su id. Borrar es definitivo en la app (queda una copia en la colección "papelera" de Firebase); pide confirmación explícita.'
-  ].join('\n');
+  ].concat(recepcion.puede(usuario) ? [
+    'Recepción de piezas usadas: cuando llega una pieza se usa recibir_pieza (no guardar_producto). Obligatorio: tipo de pieza, marca, modelo, año, color, estado A/B/C (A la mejor, C la más dañada) y el lado si el tipo lo lleva. ' +
+      'Si falta algo, pídelo todo junto en UNA pregunta corta sin llamar la herramienta. El estado nunca se inventa ni se deduce de una foto: si la persona no lo dijo, pregúntalo. El tipo y el color sí puedes sugerirlos de la foto, porque se confirman. ' +
+      'El SKU lo pone el sistema al guardar. Para buscar una pieza por SKU usa ver_pieza; para marcarla limpia, con fotos o publicada, marcar_pieza (publicar en Mercado Libre se hace a mano).'
+  ] : []).join('\n');
 }
 
 function crearServidor(usuario) {
@@ -266,6 +272,54 @@ function crearServidor(usuario) {
       },
       annotations: LECTURA
     }, ejecutar(({ texto, solo_bajo_stock, limite }) => datos.productos(texto, solo_bajo_stock, limite)));
+  }
+
+  if (puede('inventario_consulta')) {
+    servidor.registerTool('ver_pieza', {
+      title: 'Ver pieza por SKU',
+      description: 'Una pieza recibida, por su SKU ("PUE-00123", "pue 123" o solo el número): descripción, estado, etapa, ubicación, precio, existencias y cuántas fotos tiene.',
+      inputSchema: { sku: z.string().min(1) },
+      annotations: LECTURA
+    }, ejecutar(a => recepcion.verPieza(a)));
+  }
+
+  // Recibir piezas es solo de quien tiene Inventario en su propio rol (no se presta "fuera de rol")
+  if (recepcion.puede(usuario)) {
+    const FOTOS = z.array(z.string()).max(30).optional().describe('Ids de las fotos pendientes (como f1a2b3c4d, las da el sistema) que son DE ESTA pieza. Nunca fotos de notas, listas, facturas ni de otra pieza');
+    const MAS = z.boolean().optional().describe('true si la persona pidió además otra cosa que se hará después de esta');
+    servidor.registerTool('recibir_pieza', {
+      title: 'Recibir pieza',
+      description: 'Da de entrada UNA pieza usada: le asigna su SKU, la guarda en el inventario con sus fotos y deja su etiqueta en "Etiquetas pendientes". Úsala cuando ya tengas tipo, marca, modelo, año, color, estado A/B/C y lado (si el tipo lo lleva). ' +
+        'Tipos (usa el código): ' + piezas.TIPOS.map(t => t.prefijo + ' ' + t.nombre + (t.lados === 'cuatro' ? ' [delantero/trasero e izquierdo/derecho]' : t.lados === 'izqder' ? ' [izquierdo/derecho/par]' : t.lados === 'delatras' ? ' [delantero/trasero]' : '')).join(', ') + '. ' +
+        'Colores: ' + piezas.COLORES.join(', ') + '.',
+      inputSchema: {
+        tipo: z.string().optional().describe('Código del tipo, p. ej. PUE. OTR si no está en la lista'),
+        nombre_otra: z.string().optional().describe('Solo con OTR: cómo se llama la pieza'),
+        lado: z.string().optional().describe('Si el tipo lo lleva, p. ej. "Delantero izquierdo". En moldura, tolva, interior o suspensión puede ser "Sin lado"'),
+        marca: z.string().optional(), modelo: z.string().optional(), anio: z.string().optional().describe('2018 o 2015-2019'),
+        color: z.string().optional(),
+        estado: z.string().optional().describe('A, B o C, SOLO como lo dijo la persona; nunca lo supongas'),
+        ubicacion: z.string().optional().describe('Solo si la dicen'),
+        detalle: z.string().optional().describe('Daños o notas que diga la persona'),
+        fotos: FOTOS, hay_mas_pendiente: MAS,
+        id_recepcion: z.string().optional().describe('Lo pone el sistema; no lo llenes')
+      },
+      annotations: ESCRITURA
+    }, ejecutar(a => recepcion.recibirPieza(usuario, a)));
+
+    servidor.registerTool('agregar_fotos_pieza', {
+      title: 'Agregar fotos a una pieza',
+      description: 'Agrega a una pieza que ya existe (por su SKU) fotos que la persona mandó por WhatsApp. Máximo ' + recepcion.MAX_FOTOS + ' por pieza.',
+      inputSchema: { sku: z.string().min(1), fotos: FOTOS, hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => recepcion.agregarFotos(usuario, a)));
+
+    servidor.registerTool('marcar_pieza', {
+      title: 'Marcar etapa de una pieza',
+      description: 'Marca el avance de una pieza por su SKU: recibida, limpia, con_fotos o publicada. Solo es una marca en el gestor; no publica nada en Mercado Libre.',
+      inputSchema: { sku: z.string().min(1), etapa: z.enum(piezas.ETAPAS.map(e => e.clave)), hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => recepcion.marcarPieza(usuario, a)));
   }
 
   if (puede('inventario')) {

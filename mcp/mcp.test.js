@@ -120,6 +120,11 @@ function firestoreFalsa(inicial) {
     async incrementar(c, id, campo, k) { const d = col(c).get(id); d[campo] = (Number(d[campo]) || 0) + k; },
     marcaTiempo() { return new Date(); },
     async borrar(c, id) { col(c).delete(id); },
+    // Como create() de Firestore: la revisión y el alta van juntas
+    async crear(c, id, d) { if (col(c).has(id)) return false; col(c).set(id, structuredClone(d)); return true; },
+    async modificar(c, id, fn) { const d = col(c).get(id); const k = d ? fn(structuredClone(d)) : null; if (k) Object.assign(d, structuredClone(k)); return k || null; },
+    async ultimo(c, campo) { const l = [...col(c)].filter(([, d]) => d[campo] !== undefined).sort((a, b) => b[1][campo] - a[1][campo]); return l.length ? Object.assign({ id: l[0][0] }, structuredClone(l[0][1])) : null; },
+    async anteriores(c, campo, v) { return [...col(c)].filter(([, d]) => d[campo] < v).map(([id, d]) => Object.assign({ id }, structuredClone(d))); },
     async tomar(c, id) { const d = col(c).get(id); col(c).delete(id); return d || null; },
     async reservar(c, id, campo, valor) { const d = col(c).get(id) || {}; if (d[campo] === valor) return false; col(c).set(id, Object.assign(d, { [campo]: valor })); return true; },
     async perfil(uid) { return [...col('usuarios').values()].find(u => u.uid === uid) || null; },
@@ -2009,4 +2014,489 @@ test('crear_nota_entrega con anticipo: guarda anticipo y resta, y el PDF los mue
   assert.match(texto, /RESTA/);
   assert.match(texto, /7,920\.00/);
   await c.cerrar();
+});
+
+// ── Recepción de piezas usadas ──
+const ALMACEN = { uid: 'al-1', nombre: 'Beto Almacén', rol: 'almacen', whatsapp10: '5533334444' };
+const PUERTA = { tipo: 'PUE', lado: 'delantera izquierda', marca: 'nissan', modelo: 'versa', anio: '2018', color: 'blanca', estado: 'b' };
+const JPEG = (n = 0, relleno = 40) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0x01, 0xe0, 0x02, 0x80, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]), Buffer.alloc(relleno, n + 1), Buffer.from([0xff, 0xd9])]);
+
+// Webhook real con Meta simulada (texto, fotos y descarga de archivos)
+function webhookDePiezas() {
+  const { Readable } = require('stream');
+  const wa = whatsappFalso();
+  const envio = global.fetch;
+  const medios = new Map();
+  global.fetch = async (url, op) => {
+    if (op && op.body) return envio(url, op);
+    const u = String(url);
+    if (u.startsWith('https://medios/')) { const m = medios.get(u.slice(15)); return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from(m.bytes).buffer }; }
+    const id = u.split('/').pop();
+    return { ok: true, status: 200, json: async () => ({ url: 'https://medios/' + id, mime_type: medios.get(id).mime }) };
+  };
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  process.env.PEPITO_ESPERA_FOTOS = '60';
+  db.cols.usuarios.set('al', Object.assign({}, ALMACEN));
+  const webhook = require('../api/whatsapp');
+  const llega = async msg => {
+    const cuerpo = JSON.stringify({ entry: [{ changes: [{ value: { messages: [Object.assign({ from: '521' + ALMACEN.whatsapp10 }, msg)] } }] }] });
+    const req = Object.assign(Readable.from([Buffer.from(cuerpo)]), { method: 'POST', headers: {}, url: '/api/whatsapp' });
+    const res = { statusCode: 0, status(c) { this.statusCode = c; return this; }, json(o) { this.cuerpo = o; return this; }, send(o) { this.cuerpo = o; return this; } };
+    await webhook(req, res);
+    return res;
+  };
+  let n = 0;
+  return {
+    textos: () => wa.enviados.filter(e => e.type === 'text').map(e => e.text.body),
+    texto: (t, id) => llega({ id: id || 'wamid.t' + (++n), type: 'text', text: { body: t } }),
+    foto: (id, pie, op = {}) => {
+      medios.set('m' + id, { bytes: op.bytes || JPEG(++n), mime: 'image/jpeg' });
+      const tipo = op.archivo ? 'document' : 'image';
+      return llega({ id: 'wamid.' + id, timestamp: String(op.hora || 1000), type: tipo, [tipo]: Object.assign({ id: 'm' + id, mime_type: 'image/jpeg' }, pie ? { caption: pie } : {}) });
+    },
+    cerrar() { wa.cerrar(); delete process.env.PEPITO_ESPERA_FOTOS; }
+  };
+}
+const idsDeFotos = params => (JSON.stringify(params.messages.at(-1).content).match(/Foto (f[0-9a-f]{8}):/g) || []).map(x => x.slice(5, -1));
+const recibeCon = extra => params => herramienta('recibir_pieza', Object.assign({}, PUERTA, { fotos: idsDeFotos(params) }, extra));
+const piezasGuardadas = () => [...db.cols.productos].filter(([, p]) => p.sku);
+const temporales = () => (db.cols.pepito_fotos ? db.cols.pepito_fotos.size : 0);
+const pendienteDe = () => db.cols.pepito_conversacion.get('al-1').propuesta;
+
+test('Recibir pieza: si faltan datos los pide todos juntos, nunca inventa el estado y no aparta número', async () => {
+  const c = await conectar(ALMACEN);
+  const r = await c.llamar('recibir_pieza', { tipo: 'puerta', marca: 'Nissan' });
+  for (const x of [/el lado/, /el modelo/, /el año/, /el color/, /el estado: A/]) assert.match(r.error, x);
+  assert.match((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { estado: 'bueno' }))).error, /el estado/);
+  assert.match((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'OTR' }))).error, /el nombre de la pieza/);
+  assert.equal(db.cols.skus, undefined);
+  assert.equal(piezasGuardadas().length, 0);
+  // Un cofre no lleva lado; "interior" puede quedar sin lado
+  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'COF', lado: undefined }))).sku, 'COF-00001');
+  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'INT', lado: 'sin lado' }))).sku, 'INT-00002');
+  await c.cerrar();
+});
+
+test('Recibir pieza: guarda la pieza con el formato del inventario y se busca y marca por SKU', async () => {
+  db.cols.skus = new Map([['000122', { sku: 'COF-00122', numero: 122, productoId: 'x' }]]);
+  const c = await conectar(ALMACEN);
+  const r = await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { anio: '2015 a 19', detalle: 'rayón abajo' }));
+  assert.equal(r.sku, 'PUE-00123');
+  const p = db.cols.productos.get(r.id);
+  const piezas = require('../public/diseno/piezas.js');
+  assert.deepEqual([p.codigo, p.numeroSku, p.tipoPieza, p.lado, p.color, p.estadoPieza, p.clase, p.condicion], ['PUE-00123', 123, 'PUE', 'Delantero izquierdo', 'Blanco', 'B', 'B', 'Usado']);
+  assert.deepEqual([p.tipo, p.stock, p.stockMin, p.precio, p.etapaPieza, p.etiquetaPendiente, p.origen, p.recibidoPorUid, p.tieneFoto], ['existencia', 1, 0, 0, 'recibida', true, 'pepito', 'al-1', false]);
+  assert.equal(p.descripcion, piezas.descripcionDe({ prefijo: 'PUE', lado: 'Delantero izquierdo', marca: 'Nissan', modelo: 'Versa', anio: '2015-2019', color: 'Blanco' }));
+  assert.deepEqual(p.aplicaciones, [{ marca: 'Nissan', modelo: 'Versa', anioDesde: 2015, anioHasta: 2019 }]);
+  assert.equal(p.compatibilidad, 'Nissan Versa 2015-2019');
+  assert.equal(db.cols.skus.get('000123').productoId, r.id);
+  assert.equal([...db.cols.movimientos.values()][0].productoId, r.id);
+  assert.equal((await c.llamar('buscar_productos', { texto: 'PUE-00123' })).productos[0].estado_pieza, 'B');
+  for (const sku of ['PUE-00123', 'pue 123', '123']) assert.equal((await c.llamar('ver_pieza', { sku })).id, r.id, sku);
+  assert.match((await c.llamar('ver_pieza', { sku: 'COF-00123' })).error, /No encontré/);
+  assert.equal((await c.llamar('marcar_pieza', { sku: 'pue-123', etapa: 'publicada' })).despues, 'Publicada');
+  assert.equal(db.cols.productos.get(r.id).etapaPieza, 'publicada');
+  assert.equal(db.cols.productos.get(r.id).etiquetaPendiente, true);
+  await c.cerrar();
+});
+
+test('SKU único: muchas recepciones a la vez no repiten número y un reintento no crea dos piezas', async () => {
+  const recepcion = require('./recepcion');
+  db.cols.productos.set('manual', { codigo: 'PUE-00003', descripcion: 'capturada a mano' });
+  const gente = Array.from({ length: 12 }, (_, i) => recepcion.recibirPieza({ uid: 'a-' + i, nombre: 'A' + i, rol: 'almacen' }, Object.assign({}, PUERTA)));
+  const skus = (await Promise.all(gente)).map(r => r.sku);
+  assert.equal(new Set(skus.map(s => s.slice(4))).size, 12, 'ningún número se repite');
+  assert.ok(!skus.includes('PUE-00003'));
+  assert.equal(db.cols.productos.get('manual').descripcion, 'capturada a mano');
+  // El mismo pedido dos veces al mismo tiempo y luego otra vez
+  const mismo = Object.assign({ id_recepcion: 'abc123' }, PUERTA);
+  const dos = await Promise.allSettled([recepcion.recibirPieza(ALMACEN, mismo), recepcion.recibirPieza(ALMACEN, mismo)]);
+  assert.ok(dos.some(x => x.status === 'fulfilled'));
+  assert.equal((await recepcion.recibirPieza(ALMACEN, mismo)).repetida, true);
+  assert.equal(piezasGuardadas().length, 13);
+  assert.equal(db.cols.skus.size, 13);
+});
+
+test('SKU: si el guardado falla a medias, el reintento usa el mismo número y queda una sola pieza', async () => {
+  const recepcion = require('./recepcion');
+  const crear = db.crear;
+  let falla = true;
+  db.crear = async function (c, id, d) { if (c === 'productos' && falla) { falla = false; throw new Error('sin red'); } return crear.call(this, c, id, d); };
+  const a = Object.assign({ id_recepcion: 'r1' }, PUERTA);
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, a), /sin red/);
+  assert.equal((await recepcion.recibirPieza(ALMACEN, a)).sku, 'PUE-00001');
+  assert.equal(db.cols.skus.size, 1);
+  assert.equal(piezasGuardadas().length, 1);
+});
+
+test('Recibir pieza: solo Dirección, almacén y facturación; "fuera de rol" no la presta', async () => {
+  const pepito = require('./pepito');
+  for (const [rol, puede] of [['admin', true], ['almacen', true], ['facturacion', true], ['vendedor', false], ['entregas', false]]) {
+    const h = await pepito.herramientasDe({ uid: 'u-' + rol, nombre: rol, rol }, 'whatsapp');
+    for (const nombre of ['recibir_pieza', 'agregar_fotos_pieza', 'marcar_pieza']) assert.equal(h.tools.some(t => t.name === nombre), puede, rol + ' ' + nombre);
+    assert.equal(h.recibe, puede, rol);
+    if (puede) { assert.ok(h.escribe('recibir_pieza')); assert.ok(!h.escribe('ver_pieza')); }
+    await h.cerrar();
+  }
+  const recepcion = require('./recepcion');
+  await assert.rejects(() => recepcion.recibirPieza(VENDEDOR, PUERTA), /no puede recibir/);
+  await assert.rejects(() => recepcion.recibirPieza({ uid: 'v', rol: 'pepito_ampliado', rolReal: 'vendedor' }, PUERTA), /no puede recibir/);
+});
+
+test('WhatsApp: varias fotos seguidas se atienden en una vuelta, el SÍ guarda la pieza con sus fotos y contesta el SKU', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    let imagenes = 0;
+    const falso = claudeFalso([params => { imagenes = params.messages.at(-1).content.filter(b => b.type === 'image').length; return recibeCon()(params); }]);
+    pepito._usarCliente(falso);
+    await Promise.all([w.foto('a', 'puerta delantera izquierda versa 2018 blanca B', { hora: 10 }), w.foto('b', '', { hora: 11 }), w.foto('c', '', { hora: 12 })]);
+    assert.equal(falso.llamadas.length, 1, 'una sola llamada a Claude, sin segunda vuelta');
+    assert.equal(imagenes, 3);
+    assert.match(falso.llamadas[0].system[0].text, /Recepción de piezas usadas/);
+    assert.equal(w.textos().length, 1);
+    assert.match(w.textos()[0], /Voy a recibir[\s\S]*Estado: \*B · Regular\*[\s\S]*Fotos: 3[\s\S]*Responde \*SÍ\*/);
+    assert.equal(piezasGuardadas().length, 0);
+    assert.equal(temporales(), 3);
+    await w.texto('Sí', 'wamid.si');
+    await w.texto('Sí', 'wamid.si'); // reintento de Meta
+    assert.equal(falso.llamadas.length, 1, 'confirmar no gasta otra llamada');
+    assert.equal(piezasGuardadas().length, 1);
+    const [[id, p]] = piezasGuardadas();
+    assert.match(w.textos().at(-1), /\*PUE-00001\*[\s\S]*Fotos guardadas: 3[\s\S]*Etiquetas pendientes/);
+    assert.equal(w.textos().length, 2);
+    assert.equal(p.tieneFoto, true);
+    assert.ok(p.fotoEn > 0);
+    assert.equal(p.fotosExtra.length, 2);
+    const portada = db.cols.productosFotos.get(id);
+    assert.match(portada.foto, /^data:image\/jpeg;base64,/);
+    assert.deepEqual([portada.productoId, portada.ancho, portada.alto, portada.updatedBy], [id, 640, 480, 'al-1']);
+    p.fotosExtra.forEach(x => { assert.ok(x.startsWith(id + '_') && !x.includes('/')); assert.equal(db.cols.productosFotos.get(x).productoId, id); });
+    assert.equal(temporales(), 0);
+    assert.ok(!JSON.stringify(db.cols.pepito_conversacion.get('al-1')).includes('base64'));
+  } finally { w.cerrar(); }
+});
+
+test('WhatsApp: sin estado se pregunta; la respuesta junta las fotos; "no, es gris" corrige y "no" cancela y borra las fotos', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    let ids, vistas, aviso;
+    const falso = claudeFalso([
+      params => { ids = idsDeFotos(params); return herramienta('recibir_pieza', Object.assign({}, PUERTA, { estado: undefined, fotos: ids })); },
+      params => { aviso = params.messages.at(-1).content[0].content; return texto('¿En qué estado está: A, B o C?'); },
+      params => { vistas = JSON.stringify(params.messages.at(-1).content); return herramienta('recibir_pieza', Object.assign({}, PUERTA, { estado: 'C', fotos: ids })); },
+      params => { vistas = JSON.stringify(params.messages.at(-1).content); return herramienta('recibir_pieza', Object.assign({}, PUERTA, { estado: 'C', color: 'gris', fotos: ids })); }
+    ]);
+    pepito._usarCliente(falso);
+    await w.foto('a', 'puerta delantera izquierda versa 2018 blanca');
+    assert.match(aviso, /falta: el estado/);
+    assert.equal(pendienteDe(), null);
+    await w.texto('C');
+    assert.ok(vistas.includes(ids[0]), 've las fotos pendientes');
+    await w.texto('no, es gris');
+    assert.match(vistas, /Está sin confirmar recibir_pieza/);
+    assert.equal(pendienteDe().args.color, 'Gris');
+    assert.equal(temporales(), 1);
+    await w.texto('no');
+    assert.match(w.textos().at(-1), /no guardé nada/);
+    assert.equal(temporales(), 0);
+    assert.equal(piezasGuardadas().length, 0);
+    assert.equal(db.cols.skus, undefined);
+  } finally { w.cerrar(); }
+});
+
+test('WhatsApp: una nota en foto no se pega a ninguna pieza ni tira la pieza pendiente', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    pepito._usarCliente(claudeFalso([
+      recibeCon(),
+      texto('Es una nota escrita a mano. ¿Quieres que haga la nota?'),
+      herramienta('crear_nota_entrega', { cliente: 'Zeta Autopartes', articulos: [{ descripcion: 'Faro', cantidad: 1, precio_unitario: 100 }] }),
+      texto('Nota para Zeta: faro $100. ¿La guardo?')
+    ]));
+    await w.foto('pieza', 'puerta versa B');
+    const pieza = pendienteDe();
+    assert.equal(pieza.herramienta, 'recibir_pieza');
+    await w.foto('papel', '');
+    assert.equal(pendienteDe().id, pieza.id, 'la pieza sigue pendiente');
+    assert.match(w.textos().at(-1), /Sigue pendiente/);
+    await w.foto('papel2', 'hazme la nota');
+    assert.equal(pendienteDe().herramienta, 'crear_nota_entrega');
+    assert.deepEqual([...db.cols.pepito_fotos.values()].map(f => f.clave), pieza.args.fotos, 'las fotos de papel se borraron');
+  } finally { w.cerrar(); }
+});
+
+test('WhatsApp: fotos después de recibir, máximo 6 y foto muy pesada', async () => {
+  const pepito = require('./pepito');
+  const recepcion = require('./recepcion');
+  const w = webhookDePiezas();
+  try {
+    const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+    const agrega = params => herramienta('agregar_fotos_pieza', { sku: hecha.sku, fotos: idsDeFotos(params) });
+    pepito._usarCliente(claudeFalso([agrega, agrega]));
+    await w.foto('x', 'agrégale esta foto al ' + hecha.sku);
+    assert.match(w.textos().at(-1), /Voy a agregar 1 foto/);
+    await w.texto('sí');
+    assert.equal(db.cols.productos.get(hecha.id).tieneFoto, true);
+    assert.ok(db.cols.productosFotos.get(hecha.id));
+    await Promise.all(Array.from({ length: 7 }, (_, i) => w.foto('y' + i, i ? '' : 'agrégalas al ' + hecha.sku, { hora: 20 + i })));
+    assert.match(w.textos().at(-1), /agregar 5 fotos[\s\S]*Solo caben 6/);
+    await w.texto('sí');
+    assert.equal(1 + db.cols.productos.get(hecha.id).fotosExtra.length, 6);
+    assert.equal(db.cols.productosFotos.size, 6);
+    await recepcion.guardarTemporal(ALMACEN, { mensajeId: 'z', bytes: JPEG(1), mime: 'image/jpeg' });
+    const claves = (await recepcion.pendientes(ALMACEN)).map(f => f.clave);
+    await assert.rejects(() => recepcion.agregarFotos(ALMACEN, { sku: hecha.sku, fotos: claves }), /ya tiene 6 fotos/);
+    // Pesada (como archivo): no se guarda y Pepito se entera
+    const antes = temporales();
+    let visto;
+    const falso = claudeFalso([params => { visto = JSON.stringify(params.messages.at(-1).content); return texto('Mándala como foto, no como archivo.'); }]);
+    pepito._usarCliente(falso);
+    await w.foto('grande', 'puerta B', { archivo: true, bytes: JPEG(1, 800000) });
+    assert.match(visto, /pesa demasiado para guardarla/);
+    assert.equal(temporales(), antes);
+  } finally { w.cerrar(); }
+});
+
+test('Fotos temporales: caducan, son de cada quien y quien no recibe piezas no guarda ninguna', async () => {
+  const pepito = require('./pepito');
+  const recepcion = require('./recepcion');
+  const otro = { uid: 'al-2', nombre: 'Otro', rol: 'almacen' };
+  const { clave } = await recepcion.guardarTemporal(ALMACEN, { mensajeId: 'm1', bytes: JPEG(), mime: 'image/jpeg' });
+  await recepcion.guardarTemporal(ALMACEN, { mensajeId: 'm1', bytes: JPEG(), mime: 'image/jpeg' });
+  assert.equal(temporales(), 1, 'un reintento no duplica la foto');
+  assert.equal((await recepcion.recibirPieza(otro, Object.assign({ fotos: [clave] }, PUERTA))).fotos_guardadas, 0);
+  const doc = [...db.cols.pepito_fotos.values()][0];
+  doc.ts = Date.now() - 31 * 60000;
+  assert.equal((await recepcion.pendientes(ALMACEN)).length, 0, 'una foto vieja ya no se ofrece');
+  doc.ts = Date.now() - 25 * 3600000;
+  await recepcion.limpiar();
+  assert.equal(temporales(), 0);
+  const w = webhookDePiezas();
+  try {
+    db.cols.usuarios.set('al', Object.assign({}, ALMACEN, { rol: 'vendedor' }));
+    let tipos, sistema;
+    const falso = claudeFalso([params => { tipos = params.messages.at(-1).content.map(b => b.type); sistema = params.system[0].text; return texto('Veo una nota.'); }]);
+    pepito._usarCliente(falso);
+    await w.foto('v', '');
+    assert.deepEqual(tipos, ['image', 'text']);
+    assert.doesNotMatch(sistema, /Recepción de piezas/);
+    assert.equal(temporales(), 0);
+  } finally { w.cerrar(); }
+});
+
+test('Pepito: dos piezas en un mensaje van una por una; si falla el guardado sigue pendiente', async () => {
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  const pepito = require('./pepito');
+  const dos = { stop_reason: 'tool_use', usage: usoFalso, content: [
+    { type: 'tool_use', id: 't1', name: 'recibir_pieza', input: PUERTA },
+    { type: 'tool_use', id: 't2', name: 'recibir_pieza', input: Object.assign({}, PUERTA, { tipo: 'COF' }) }] };
+  const falso = claudeFalso([dos, herramienta('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'COF' }))]);
+  pepito._usarCliente(falso);
+  const r1 = await pepito.conversar(ALMACEN, 'puerta y cofre versa 2018 blancos B', 'gestor');
+  assert.match(r1.texto, /\*\*Puerta delantera izquierda[\s\S]*Después sigo/);
+  const crear = db.crear;
+  db.crear = async function (c, id, d) { if (c === 'productos') { db.crear = crear; throw new Error('sin red'); } return crear.call(this, c, id, d); };
+  const mal = await pepito.resolverPropuesta(ALMACEN, r1.propuesta.id, true, 'gestor');
+  assert.match(mal.texto, /No se pudo guardar/);
+  assert.equal(mal.propuesta.id, r1.propuesta.id);
+  const bien = await pepito.resolverPropuesta(ALMACEN, r1.propuesta.id, true, 'gestor');
+  assert.match(bien.texto, /PUE-00001[\s\S]*Voy a recibir[\s\S]*Cofre/);
+  assert.equal(bien.propuesta.herramienta, 'recibir_pieza');
+  assert.equal(piezasGuardadas().length, 1);
+  assert.equal(falso.llamadas.length, 2);
+  await assert.rejects(() => pepito.resolverPropuesta(ALMACEN, r1.propuesta.id, true, 'gestor'), /ya no está pendiente/);
+});
+
+test('Recibir pieza: lados y colores como se dicen, nada undefined en la conversación y "sí, es gris" no guarda', async () => {
+  const recepcion = require('./recepcion');
+  const rev = a => recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, a), { soloRevisar: true });
+  assert.equal((await rev({ tipo: 'CAL', lado: 'trasera izquierda' })).args.lado, 'Izquierdo');
+  assert.equal((await rev({ tipo: 'FAS', lado: 'la de adelante, delantera' })).args.lado, 'Delantero');
+  assert.equal((await rev({ lado: 'trasera del copiloto' })).args.lado, 'Trasero derecho');
+  assert.equal((await rev({ color: 'azul marino' })).args.color, 'Azul');
+  const r = await rev({});
+  assert.ok(!Object.values(r.args).includes(undefined));
+  assert.doesNotMatch(recepcion.textoPropuesta('recibir_pieza', r.resumen, 'whatsapp'), /B · Regular\*\n\n/);
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  assert.ok(!Object.values((await recepcion.marcarPieza(ALMACEN, { sku: hecha.sku, etapa: 'limpia' }, { soloRevisar: true })).args).includes(undefined));
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    const falso = claudeFalso([herramienta('recibir_pieza', PUERTA), herramienta('recibir_pieza', Object.assign({}, PUERTA, { color: 'gris' }))]);
+    pepito._usarCliente(falso);
+    await w.texto('puerta delantera izquierda versa 2018 blanca B');
+    await w.texto('sí, es gris');
+    assert.equal(piezasGuardadas().length, 1, 'solo la de antes');
+    assert.equal(pendienteDe().args.color, 'Gris');
+    await w.texto('Sí, así es');
+    assert.equal(piezasGuardadas().length, 2);
+    assert.equal(falso.llamadas.length, 2);
+  } finally { w.cerrar(); }
+});
+
+test('Duplicados: un id_recepcion inventado o repetido nunca hace pasar una pieza nueva por una ya guardada', async () => {
+  const pepito = require('./pepito');
+  const falso = claudeFalso([
+    herramienta('recibir_pieza', Object.assign({}, PUERTA, { id_recepcion: '1' })),
+    herramienta('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'COF', id_recepcion: '1' }))
+  ]);
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  pepito._usarCliente(falso);
+  for (const pedido of ['puerta', 'cofre']) {
+    const r = await pepito.conversar(ALMACEN, pedido + ' versa 2018 blanco B', 'gestor');
+    assert.notEqual(r.propuesta.args.id_recepcion, '1', 'el id lo pone el sistema');
+    await pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor');
+  }
+  assert.deepEqual(piezasGuardadas().map(([, p]) => p.tipoPieza).sort(), ['COF', 'PUE']);
+  // Directo por MCP: el mismo id con otra pieza también crea la otra
+  const c = await conectar(ALMACEN);
+  const a = await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { id_recepcion: 'x' }));
+  const b = await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'FAR', lado: 'derecho', id_recepcion: 'x' }));
+  assert.notEqual(a.sku, b.sku);
+  assert.equal(b.repetida, undefined);
+  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { id_recepcion: 'x' }))).sku, a.sku);
+  await c.cerrar();
+});
+
+test('WhatsApp: dos "sí" al mismo tiempo guardan una sola pieza, sin llamar de más a Claude ni dejarla pendiente', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    const falso = claudeFalso([herramienta('recibir_pieza', PUERTA)]);
+    pepito._usarCliente(falso);
+    await w.texto('puerta delantera izquierda versa 2018 blanca B');
+    const crear = db.crear;
+    db.crear = async function (c, id, d) { if (c === 'productos') await new Promise(r => setTimeout(r, 80)); return crear.call(this, c, id, d); };
+    const primero = w.texto('sí');
+    await new Promise(r => setTimeout(r, 30));
+    await w.texto('Sí');
+    await w.texto('no');
+    await primero;
+    await Promise.all([w.texto('sí'), Promise.resolve()]).catch(() => {});
+    assert.equal(piezasGuardadas().length, 1);
+    assert.ok(w.textos().some(t => /Ya la estoy guardando/.test(t)));
+    assert.equal(w.textos().filter(t => /Pieza recibida/.test(t)).length, 1);
+    assert.equal(pendienteDe(), null);
+    assert.equal(db.cols.skus.size, 1);
+  } finally { w.cerrar(); }
+});
+
+test('Pepito: dos confirmaciones exactamente juntas solo guardan una vez', async () => {
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  const pepito = require('./pepito');
+  pepito._usarCliente(claudeFalso([herramienta('recibir_pieza', PUERTA)]));
+  const r = await pepito.conversar(ALMACEN, 'puerta delantera izquierda versa 2018 blanca B', 'gestor');
+  const dos = await Promise.all([1, 2].map(() => pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor')));
+  assert.equal(dos.filter(x => /PUE-00001/.test(x.texto)).length, 1);
+  assert.equal(piezasGuardadas().length, 1);
+  assert.equal(pendienteDe(), null);
+});
+
+test('WhatsApp: si dice SÍ mientras Pepito revisa una foto tardía, no vuelve a proponer la misma pieza', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    let soltar, llego;
+    const enClaude = new Promise(r => { llego = r; });
+    const espera = new Promise(r => { soltar = r; });
+    pepito._usarCliente(claudeFalso([
+      recibeCon(),
+      async params => { llego(); await espera; return recibeCon()(params); }
+    ]));
+    await w.foto('a', 'puerta versa B', { hora: 1 });
+    const tardia = w.foto('b', '', { hora: 2 });
+    await enClaude;
+    await w.texto('sí');
+    soltar();
+    await tardia;
+    assert.equal(piezasGuardadas().length, 1);
+    assert.equal(pendienteDe(), null);
+    assert.match(w.textos().at(-1), /ya la habías contestado/);
+    assert.doesNotMatch(w.textos().at(-1), /Responde \*SÍ\*/);
+  } finally { w.cerrar(); }
+});
+
+test('Con una pieza pendiente solo un sí claro guarda; "ok, B" o "sí, atrás" son correcciones', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    const otra = () => herramienta('recibir_pieza', PUERTA);
+    const falso = claudeFalso(Array.from({ length: 8 }, () => otra));
+    pepito._usarCliente(falso);
+    await w.texto('puerta delantera izquierda versa 2018 blanca B');
+    for (const t of ['ok, B', 'sí, atrás', 'va, la C', 'sí es 2019', 'si la derecha', 'ok gris']) await w.texto(t);
+    assert.equal(piezasGuardadas().length, 0);
+    assert.equal(falso.llamadas.length, 7);
+    for (const t of ['Sí, así está bien 👍', 'dale, guárdala porfa']) {
+      await w.texto(t);
+      await w.texto('otra igual');
+    }
+    assert.equal(piezasGuardadas().length, 2);
+  } finally { w.cerrar(); }
+});
+
+test('Guardado que sí entró pero perdió la respuesta: se entrega el SKU y no se duplica', async () => {
+  const recepcion = require('./recepcion');
+  const crear = db.crear;
+  db.crear = async function (c, id, d) { const r = await crear.call(this, c, id, d); if (c === 'productos') { db.crear = crear; throw new Error('se cayó la red'); } return r; };
+  assert.equal((await recepcion.recibirPieza(ALMACEN, PUERTA)).sku, 'PUE-00001');
+  assert.equal(piezasGuardadas().length, 1);
+});
+
+test('Una confirmación cortada a medias no se pierde: pasado un minuto el SÍ la guarda', async () => {
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  const pepito = require('./pepito');
+  pepito._usarCliente(claudeFalso([herramienta('recibir_pieza', PUERTA)]));
+  const r = await pepito.conversar(ALMACEN, 'puerta', 'gestor');
+  db.cols.pepito_conversacion.get('al-1').propuesta.guardando = Date.now() - 61000;
+  assert.match((await pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor')).texto, /PUE-00001/);
+  assert.equal(pendienteDe(), null);
+});
+
+test('SKU: no reutiliza el número de una pieza aunque falte su registro en "skus"', async () => {
+  const recepcion = require('./recepcion');
+  db.cols.productos.set('vieja', { codigo: 'COF-00040', sku: 'COF-00040', numeroSku: 40, descripcion: 'Cofre' });
+  const r = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  assert.equal(r.sku, 'PUE-00041');
+  assert.ok(!('nombreOtra' in db.cols.productos.get(r.id)), 'nombreOtra solo en OTR');
+});
+
+test('Fotos de una pieza: confirmar dos veces no repite la foto y un producto capturado a mano no se marca', async () => {
+  const recepcion = require('./recepcion');
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  const { clave } = await recepcion.guardarTemporal(ALMACEN, { mensajeId: 'r', bytes: JPEG(3), mime: 'image/jpeg' });
+  const borrar = db.borrar;
+  db.borrar = async function (c, id) { if (c === 'pepito_fotos') return; return borrar.call(this, c, id); }; // los temporales siguen ahí
+  await recepcion.agregarFotos(ALMACEN, { sku: hecha.sku, fotos: [clave] });
+  const otra = await recepcion.agregarFotos(ALMACEN, { sku: hecha.sku, fotos: [clave] });
+  assert.equal(otra.fotos_total, 1);
+  assert.equal(db.cols.productosFotos.size, 1);
+  db.cols.productos.set('manual', { codigo: 'ABC-00900', descripcion: 'a mano' });
+  await assert.rejects(() => recepcion.marcarPieza(ALMACEN, { sku: 'ABC-900', etapa: 'limpia' }), /No encontré/);
+});
+
+test('Proponer una nota no borra las fotos de la pieza de la que se venía hablando', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    const nota = herramienta('crear_nota_entrega', { cliente: 'Zeta Autopartes', articulos: [{ descripcion: 'Faro', cantidad: 1, precio_unitario: 100 }] });
+    pepito._usarCliente(claudeFalso([recibeCon(), nota, texto('Nota lista. ¿La guardo?')]));
+    await w.foto('p', 'puerta versa B');
+    await w.texto('mejor primero hazme una nota para Zeta, faro 100');
+    assert.equal(pendienteDe().herramienta, 'crear_nota_entrega');
+    assert.equal(temporales(), 1);
+  } finally { w.cerrar(); }
+});
+
+test('El chat del gestor no se lleva las fotos que WhatsApp todavía va a contestar', async () => {
+  const pepito = require('./pepito');
+  const recepcion = require('./recepcion');
+  process.env.ANTHROPIC_API_KEY = 'prueba';
+  await recepcion.guardarTemporal(ALMACEN, { mensajeId: 'g', bytes: JPEG(), mime: 'image/jpeg' });
+  pepito._usarCliente(claudeFalso([texto('Hola')]));
+  await pepito.conversar(ALMACEN, 'hola', 'gestor');
+  assert.equal((await recepcion.pendientes(ALMACEN))[0].atendida, false);
 });

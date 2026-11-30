@@ -26,6 +26,7 @@ const MODULOS = [
   { id: 'cobranza', nombre: 'Cobranza', corto: 'Cobranza', icono: 'hand-coins', grupo: 'Administración', desc: 'Saldos, vencimientos y pagos' },
   { id: 'busqueda-ventas', nombre: 'Buscar ventas', corto: 'Buscar', icono: 'search', grupo: 'Ventas', desc: 'Encuentra ventas por siniestro, cliente o monto' },
   { id: 'documentos', nombre: 'Documentos', corto: 'Documentos', icono: 'folder-open', grupo: 'Ventas', desc: 'Notas de venta y facturas' },
+  { id: 'recibir', nombre: 'Recibir pieza', corto: 'Recibir', icono: 'camera', grupo: 'Almacén', desc: 'Foto, SKU y etiqueta de cada pieza que llega' },
   { id: 'inventario', nombre: 'Inventario', corto: 'Inventario', icono: 'package', grupo: 'Almacén', desc: 'Piezas, precios y existencias' },
   { id: 'compras', nombre: 'Compras', corto: 'Compras', icono: 'shopping-cart', grupo: 'Almacén', desc: 'Costos de compra y utilidad por lote' },
   { id: 'proveedores', nombre: 'Proveedores', corto: 'Proveedores', icono: 'factory', grupo: 'Almacén', desc: 'Quién te surte y cómo contactarlo' },
@@ -50,7 +51,7 @@ const FIJADOS_INICIALES = {
   facturacion: ['dashboard', 'oficina', 'facturacion', 'cobranza', 'seguimiento', 'pepito'],
   entregas: ['seguimiento', 'envios', 'entregas', 'oficina', 'pepito'],
   vendedor: ['dashboard', 'pepito', 'notas-entrega', 'ventas', 'clientes', 'cotizaciones'],
-  almacen: ['dashboard', 'pepito', 'seguimiento', 'notas-entrega', 'inventario', 'compras', 'envios', 'mercadolibre']
+  almacen: ['recibir', 'dashboard', 'inventario', 'pepito', 'seguimiento', 'notas-entrega', 'compras', 'envios']
 };
 const MAX_FIJADOS = 8;
 const EN_BARRA = 4;
@@ -87,6 +88,8 @@ async function traerPrefsNube(uid) {
 function fijados() {
   const validos = new Set(permitidos().map(m => m.id));
   let lista = Array.isArray(prefs.datos.fijados) ? prefs.datos.fijados : (FIJADOS_INICIALES[rol()] || FIJADOS_INICIALES.vendedor);
+  // Quien ya tenía su menú acomodado: a almacén le aparece "Recibir" de primero (hasta que mueva sus fijados)
+  if (rol() === 'almacen' && Array.isArray(prefs.datos.fijados) && !tourVisto('recibirFijado') && !lista.includes('recibir')) lista = ['recibir'].concat(lista);
   lista = lista.filter((id, i) => validos.has(id) && lista.indexOf(id) === i).slice(0, MAX_FIJADOS);
   return lista;
 }
@@ -97,6 +100,7 @@ function alternarFijado(id) {
   else if (lista.length >= MAX_FIJADOS) { window.toast && window.toast('Puedes fijar hasta ' + MAX_FIJADOS + ' módulos. Quita uno para agregar otro.', 'info'); return; }
   else lista.push(id);
   prefs.datos.fijados = lista;
+  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1 });
   guardarPrefs();
   pintarTodo();
   const m = porId(id);
@@ -430,6 +434,14 @@ function pintarResumen() {
   if (!acc) { acc = crear('section', 'm-accesos'); acc.id = 'm-accesos'; acc.setAttribute('aria-label', 'Tus accesos'); cab.after(acc); }
   const fij = fijados().filter(id => id !== 'dashboard');
   acc.classList.toggle('editando', editandoAccesos);
+  // Recibir pieza: botón grande arriba del Resumen para quien puede recibir
+  let recibir = $('.m-recibir', mod);
+  const puedeRecibir = (PERMISOS.recibir || []).includes(rol());
+  if (puedeRecibir && !recibir) { recibir = crear('button', 'm-recibir'); recibir.type = 'button'; recibir.dataset.ir = 'recibir'; cab.after(recibir); }
+  if (recibir) {
+    recibir.hidden = !puedeRecibir;
+    recibir.innerHTML = icono('camera', 28) + '<span><b>Recibir pieza</b><small>Foto, SKU y etiqueta</small></span>' + icono('chevron-right', 22);
+  }
   acc.innerHTML = `
     <div class="m-seccion-cab"><h3>Tus accesos</h3>
       <button type="button" class="m-enlace${editandoAccesos ? ' activo' : ''}" data-accion="editar-accesos">${icono(editandoAccesos ? 'check' : 'pencil', 15)}<span>${editandoAccesos ? 'Listo' : 'Editar'}</span></button></div>
@@ -478,6 +490,7 @@ function ordenarFijados(orden) {
   const nuevo = orden.filter(id => actuales.includes(id));
   actuales.forEach(id => { if (!nuevo.includes(id)) nuevo.push(id); });
   prefs.datos.fijados = nuevo;
+  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1 });
   guardarPrefs();
   pintarMenu();
   pintarBarra();

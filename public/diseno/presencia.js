@@ -10,7 +10,7 @@ const CADA = 60000;              // latido
 const EN_LINEA = 150000;         // sin latido en 2.5 min = ya no está
 const SEGUNDO_PLANO = 4 * 3600000;
 const VENTANA_WA = 24 * 3600000; // ventana de WhatsApp: le llegan avisos sin plantilla
-const NOMBRES = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes', usuarios: 'Usuarios', finanzas: 'Finanzas', configuracion: 'Configuración' };
+const NOMBRES = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes', usuarios: 'Usuarios', finanzas: 'Finanzas', configuracion: 'Configuración' };
 
 const hace = t => {
   if (!t) return 'nunca';

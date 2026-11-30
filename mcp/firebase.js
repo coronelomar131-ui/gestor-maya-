@@ -49,6 +49,38 @@ const real = {
   async borrar(coleccion, id) {
     await app().firestore().collection(coleccion).doc(id).delete();
   },
+  // Crea el documento solo si no existe: false si ya estaba (para apartar números sin que se repitan)
+  async crear(coleccion, id, datos) {
+    try {
+      await app().firestore().collection(coleccion).doc(id).create(datos);
+      return true;
+    } catch (e) {
+      if (e.code === 6 || /ALREADY_EXISTS/i.test(e.message || '')) return false;
+      throw e;
+    }
+  },
+  // Lee y cambia en una transacción: fn recibe los datos y regresa los cambios (o null para no tocar nada).
+  // Regresa los cambios aplicados, o null si no se cambió o el documento no existe.
+  async modificar(coleccion, id, fn) {
+    const db = app().firestore();
+    const ref = db.collection(coleccion).doc(id);
+    return db.runTransaction(async t => {
+      const snap = await t.get(ref);
+      const cambios = snap.exists ? fn(snap.data()) : null;
+      if (cambios) t.update(ref, cambios);
+      return cambios || null;
+    });
+  },
+  // El documento con el valor más alto de un campo
+  async ultimo(coleccion, campo) {
+    const snap = await app().firestore().collection(coleccion).orderBy(campo, 'desc').limit(1).get();
+    return snap.empty ? null : Object.assign({ id: snap.docs[0].id }, snap.docs[0].data());
+  },
+  // Documentos con el campo menor que un valor (para borrar lo caducado)
+  async anteriores(coleccion, campo, valor) {
+    const snap = await app().firestore().collection(coleccion).where(campo, '<', valor).limit(50).get();
+    return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+  },
   // Lee y borra en una transacción: los códigos y refresh tokens sirven una sola vez
   async tomar(coleccion, id) {
     const db = app().firestore();

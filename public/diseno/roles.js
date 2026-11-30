@@ -17,8 +17,8 @@
     },
     almacen: {
       nombre: 'Almacén',
-      descripcion: 'Prepara las piezas, lleva inventario, compras y proveedores, y despacha envíos y ventas de Mercado Libre. Ve las ventas y su seguimiento hasta el pago (Facturación y Cobranza solo consulta).',
-      modulos: TODOS_VEN.concat(['dashboard', 'inventario', 'compras', 'proveedores', 'mercadolibre', 'entregas', 'envios', 'visitas-talleres'])
+      descripcion: 'Recibe las piezas que llegan (foto, SKU y etiqueta) y las prepara; lleva inventario, compras y proveedores, y despacha envíos y ventas de Mercado Libre. Ve las ventas y su seguimiento hasta el pago (Facturación y Cobranza solo consulta).',
+      modulos: TODOS_VEN.concat(['dashboard', 'recibir', 'inventario', 'compras', 'proveedores', 'mercadolibre', 'entregas', 'envios', 'visitas-talleres'])
     },
     entregas: {
       nombre: 'Entregas (chofer / mensajería)',

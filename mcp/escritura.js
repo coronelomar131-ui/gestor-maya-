@@ -520,6 +520,8 @@ async function guardarProducto(u, a) {
     if (a.ajuste_stock < 0 && antes + a.ajuste_stock < 0) throw new ErrorUsuario(NEGATIVO + ': solo hay ' + antes);
     // Si se encontró por código, ese código es la búsqueda y no cambia; con id sí se puede cambiar el código
     if (!a.id) delete cambios.codigo;
+    // El SKU va pegado en la etiqueta de la pieza: su código no se cambia
+    if (existente.sku && cambios.codigo !== undefined && cambios.codigo !== existente.codigo) throw new ErrorUsuario('El código de una pieza con SKU no se puede cambiar (' + existente.sku + ')');
     if (Object.keys(cambios).length || a.ajuste_stock) await fb().actualizar('productos', existente.id, Object.assign(cambios, { updatedAt: fb().marcaTiempo(), updatedBy: u.uid || '' }));
     if (a.ajuste_stock) await fb().incrementar('productos', existente.id, 'stock', a.ajuste_stock);
     const despues = await fb().obtener('productos', existente.id);
@@ -722,5 +724,5 @@ async function eliminarRegistro(u, a) {
 module.exports = {
   ErrorUsuario, BORRABLES,
   crearNotaEntrega, crearVenta, corregirVenta, cambiarEstatusVenta, guardarCliente, guardarProducto, guardarEntrega, crearCotizacion, guardarProveedor,
-  crearCompra, venderDeCompra, eliminarRegistro
+  crearCompra, venderDeCompra, eliminarRegistro, anotarMovimiento
 };

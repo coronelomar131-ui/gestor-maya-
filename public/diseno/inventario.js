@@ -31,6 +31,12 @@ export const esDisponible = p => !p.archivado && tipoDe(p) === 'existencia' && n
 export const pocoStock = p => !p.archivado && tipoDe(p) === 'existencia' && num(p.stockMin) > 0 && num(p.stock) <= num(p.stockMin);
 export const MAX_FOTOS = 6;
 // Documentos de las fotos adicionales, en orden (las piezas de antes no traen el campo)
+// Piezas recibidas (pantalla "Recibir pieza" o Pepito): traen SKU propio, estado A/B/C, color y avance
+export const esPieza = p => !!(p && p.sku);
+export const sinPrecio = p => !(Number(p.precio) > 0);
+const etapaDe = p => (esPieza(p) ? p.etapaPieza || 'recibida' : '');
+const ESTADO_TEXTO = { A: 'A · La mejor', B: 'B · Regular', C: 'C · La más dañada' };
+const ETAPA_TEXTO = { recibida: 'Recibida', limpia: 'Limpia', con_fotos: 'Con fotos', publicada: 'Publicada' };
 export const extrasDe = p => Array.from(new Set((Array.isArray(p.fotosExtra) ? p.fotosExtra : []).filter(x => typeof x === 'string' && x && x !== p.id && !x.includes('/'))));
 // Todas las fotos de la pieza; la primera es la portada
 export const fotosDe = p => (p.tieneFoto ? [p.id] : []).concat(extrasDe(p));
@@ -81,9 +87,9 @@ function indice(p) {
   if (i) return i;
   const apps = aplicacionesDe(p), oem = listaOem(p.oem);
   i = {
-    texto: norm([p.codigo, p.descripcion, p.marca, p.compatibilidad, p.ubicacion, p.lado, oem.join(' '),
+    texto: norm([p.codigo, p.sku, p.color, p.descripcion, p.marca, p.compatibilidad, p.ubicacion, p.lado, oem.join(' '),
       apps.map(a => a.marca + ' ' + a.modelo + ' ' + (a.anioDesde || '') + ' ' + (a.anioHasta || '')).join(' ')].filter(Boolean).join(' ')),
-    codigos: [p.codigo].concat(oem).map(compacto).filter(Boolean).join(' '),
+    codigos: [p.codigo, p.sku].concat(oem).map(compacto).filter(Boolean).join(' '),
     apps: apps.map(a => Object.assign({ n: norm(a.marca + ' ' + a.modelo) }, a)),
     compat: norm(p.compatibilidad),
     rangos: rangosDeTexto(p.compatibilidad)
@@ -130,6 +136,7 @@ export const FILTROS = [
   { id: 'pedido', nombre: 'Bajo pedido', pasa: p => !p.archivado && tipoDe(p) === 'bajo_pedido' },
   { id: 'poco', nombre: 'Poco stock', pasa: pocoStock },
   { id: 'sinfoto', nombre: 'Sin foto', pasa: p => !p.archivado && !fotosDe(p).length },
+  { id: 'sinprecio', nombre: 'Sin precio', pasa: p => !p.archivado && sinPrecio(p) },
   { id: 'archivadas', nombre: 'Archivadas', pasa: p => !!p.archivado }
 ];
 
@@ -295,6 +302,82 @@ export function camposDe(p) {
   };
 }
 
+// ══ Fotos: reducir antes de guardar (como en Visita de Talleres, con HEIC). También la usa "Recibir pieza" ══
+function cargarScript(src, listoYa) {
+  if (listoYa()) return Promise.resolve();
+  return new Promise((resolver, fallar) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = () => (listoYa() ? resolver() : fallar(new Error('Librería no disponible')));
+    s.onerror = () => { s.remove(); fallar(new Error('No se pudo descargar la librería (revisa tu internet)')); };
+    document.head.appendChild(s);
+  });
+}
+async function decodificar(blob, reducir) {
+  if (window.createImageBitmap) {
+    try {
+      const bmp = await createImageBitmap(blob, reducir ? { resizeWidth: 1600, resizeQuality: 'medium', imageOrientation: 'from-image' } : { imageOrientation: 'from-image' });
+      return { fuente: bmp, w: bmp.width, h: bmp.height, liberar: () => bmp.close() };
+    } catch (e) { /* se intenta con <img> */ }
+  }
+  return new Promise((resolver, fallar) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => resolver({ fuente: img, w: img.naturalWidth, h: img.naturalHeight, liberar: () => URL.revokeObjectURL(url) });
+    img.onerror = () => { URL.revokeObjectURL(url); fallar(new Error('formato no compatible')); };
+    img.src = url;
+  });
+}
+function dibujar(dec, maxLado, calidad) {
+  if (!dec.w || !dec.h) throw new Error('Imagen inválida');
+  const k = Math.min(1, maxLado / Math.max(dec.w, dec.h));
+  const w = Math.max(1, Math.round(dec.w * k)), h = Math.max(1, Math.round(dec.h * k));
+  const lienzo = document.createElement('canvas');
+  lienzo.width = w;
+  lienzo.height = h;
+  const ctx = lienzo.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(dec.fuente, 0, 0, w, h);
+  // En celulares con fotos enormes el lienzo puede quedar en blanco
+  let blanco = true;
+  for (let i = 0; i < 12 && blanco; i++) {
+    for (let j = 0; j < 12 && blanco; j++) {
+      const px = ctx.getImageData(Math.floor((i + 0.5) * w / 12), Math.floor((j + 0.5) * h / 12), 1, 1).data;
+      if (px[0] < 250 || px[1] < 250 || px[2] < 250) blanco = false;
+    }
+  }
+  let q = calidad, url = lienzo.toDataURL('image/jpeg', q);
+  while (url.length > 300000 && q > 0.35) { q -= 0.1; url = lienzo.toDataURL('image/jpeg', q); }
+  return { foto: url, ancho: w, alto: h, blanco };
+}
+export async function comprimirFoto(archivo, avisar = () => {}) {
+  if (archivo.size > 40 * 1024 * 1024) throw new Error('La foto pesa demasiado (máximo 40 MB)');
+  const heic = /hei[cf]/i.test(archivo.type || '') || /\.hei[cf]$/i.test(archivo.name || '');
+  let origen = archivo, dec;
+  try { dec = await decodificar(origen); }
+  catch (e) {
+    if (archivo.type && !heic) throw new Error('Formato no compatible. Usa una foto JPG o PNG.');
+    avisar('Convirtiendo foto de iPhone (HEIC)…', 'info');
+    try {
+      await cargarScript('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js', () => !!window.heic2any);
+      const r = await window.heic2any({ blob: archivo, toType: 'image/jpeg', quality: 0.85 });
+      origen = Array.isArray(r) ? r[0] : r;
+      dec = await decodificar(origen);
+    } catch (e2) {
+      console.error(e2);
+      throw new Error('No se pudo leer la foto. Súbela como JPG o PNG (en iPhone: Ajustes > Cámara > Formatos > Más compatible).');
+    }
+  }
+  let res;
+  try { res = dibujar(dec, 1000, 0.75); } finally { dec.liberar(); }
+  if (res.blanco) {
+    const chica = await decodificar(origen, true);
+    try { res = dibujar(chica, 1000, 0.75); } finally { chica.liberar(); }
+  }
+  return { foto: res.foto, ancho: res.ancho, alto: res.alto };
+}
+
 // ══ Pantalla ══
 if (typeof document !== 'undefined') iniciar();
 
@@ -312,7 +395,7 @@ function montar() {
   const mod = $('#mod-inventario');
   const guardado = (() => { try { return JSON.parse(localStorage.getItem('maya.inventario.v1')) || {}; } catch (e) { return {}; } })();
   const estado = {
-    q: '', filtro: 'todas', marca: '', auto: '', modelo: '', anio: '',
+    q: '', filtro: 'todas', marca: '', auto: '', modelo: '', anio: '', estadoPieza: '', etapa: '',
     orden: guardado.orden || 'recientes', vista: guardado.vista === 'lista' ? 'lista' : 'tarjetas',
     limite: POR_PAGINA, cargado: false
   };
@@ -349,6 +432,7 @@ function montar() {
       </div>
       <div class="inv-botones">
         <button type="button" class="btn btn-primary" data-accion="nueva" id="inv-nueva" onclick="mayaInventario.nueva('modal-producto')">${icono('plus', 18)}<span>Agregar pieza</span></button>
+        <button type="button" class="btn btn-secondary inv-recibir" data-ir="recibir" hidden>${icono('camera', 17)}<span>Recibir pieza</span></button>
         <button type="button" class="btn btn-secondary" data-accion="filtros" aria-expanded="false" aria-controls="inv-filtros">${icono('filter', 17)}<span>Filtros</span><b class="inv-cuenta-filtros" hidden></b></button>
         <div class="inv-vistas" role="group" aria-label="Cómo ver las piezas">
           <button type="button" data-vista="tarjetas" title="Tarjetas con foto" aria-label="Ver tarjetas">${icono('layout-grid', 18)}</button>
@@ -361,6 +445,8 @@ function montar() {
       <label>Auto<select data-filtro="auto"></select></label>
       <label>Modelo<select data-filtro="modelo"></select></label>
       <label>Año<input type="number" data-filtro="anio" inputmode="numeric" min="1950" max="2100" placeholder="2020"></label>
+      <label>Estado de la pieza<select data-filtro="estadoPieza"></select></label>
+      <label>Avance<select data-filtro="etapa"></select></label>
       <label>Ordenar por<select data-filtro="orden">
         <option value="recientes">Las más nuevas</option><option value="nombre">Descripción (A-Z)</option><option value="codigo">Código</option>
         <option value="menos">Menos existencias</option><option value="caras">Precio mayor</option><option value="ubicacion">Ubicación</option>
@@ -470,15 +556,16 @@ function montar() {
       <div class="inv-foto" ${n ? 'data-foto="' + esc(p.id) + '"' : ''}>
         <span class="inv-sin">${icono(n ? 'camera' : 'package', 34)}</span>
         <span class="inv-chip ${color}">${nombre}</span>
+        ${p.estadoPieza ? '<span class="inv-grado g-' + esc(p.estadoPieza) + '" title="Estado ' + esc(ESTADO_TEXTO[p.estadoPieza] || p.estadoPieza) + '" aria-label="Estado ' + esc(ESTADO_TEXTO[p.estadoPieza] || p.estadoPieza) + '">' + esc(p.estadoPieza) + '</span>' : ''}
         ${n > 1 ? '<span class="inv-nfotos" title="' + n + ' fotos" aria-label="' + n + ' fotos">' + icono('camera', 13) + n + '</span>' : ''}
       </div>
       <div class="inv-cuerpo">
         <div class="inv-meta">${p.codigo ? '<code>' + esc(p.codigo) + '</code>' : '<code class="vacio">Sin código</code>'}${p.marca ? '<span>' + esc(p.marca) + '</span>' : ''}</div>
         <h3><button type="button" data-ficha>${esc(p.descripcion || 'Sin descripción')}</button></h3>
         <p class="inv-autos">${esc(autos) || '&nbsp;'}</p>
-        <p class="inv-donde">${p.ubicacion ? icono('map-pin', 14) + esc(p.ubicacion) : ''}${p.lado ? '<span>' + esc(p.lado) + '</span>' : ''}</p>
+        <p class="inv-donde">${p.ubicacion ? icono('map-pin', 14) + esc(p.ubicacion) : ''}${p.lado ? '<span>' + esc(p.lado) + '</span>' : ''}${p.color ? '<span>' + esc(p.color) + '</span>' : ''}${esPieza(p) ? '<span class="inv-etapa">' + esc(ETAPA_TEXTO[etapaDe(p)] || etapaDe(p)) + '</span>' : ''}</p>
         <div class="inv-pie">
-          <strong>${dinero(p.precio)}</strong>
+          ${sinPrecio(p) ? '<strong class="inv-sinprecio">Sin precio</strong>' : '<strong>' + dinero(p.precio) + '</strong>'}
           <div class="inv-stock ${color}">
             ${editar ? '<button type="button" data-salida aria-label="Sacar piezas">−</button>' : ''}
             <b title="Existencias">${num(p.stock).toLocaleString('es-MX')}</b><small>pza</small>
@@ -487,7 +574,7 @@ function montar() {
         </div>
       </div>`;
   }
-  const firma = p => JSON.stringify([p.codigo, p.descripcion, p.marca, p.compatibilidad, p.aplicaciones, p.ubicacion, p.lado, p.precio, p.stock, p.stockMin, p.tipo, p.archivado, p.tieneFoto, p.fotoEn, p.fotosExtra, puedeEditar()]);
+  const firma = p => JSON.stringify([p.codigo, p.descripcion, p.marca, p.compatibilidad, p.aplicaciones, p.ubicacion, p.lado, p.precio, p.stock, p.stockMin, p.tipo, p.archivado, p.tieneFoto, p.fotoEn, p.fotosExtra, p.sku, p.estadoPieza, p.color, p.etapaPieza, puedeEditar()]);
   const tarjetas = new Map(); // id → { el, firma }: lo que no cambió no se vuelve a dibujar
   function tarjetaDe(p, orden) {
     const f = firma(p);
@@ -519,6 +606,7 @@ function montar() {
     ubicacion: (a, b) => (texto(a.ubicacion) || '￿').localeCompare(texto(b.ubicacion) || '￿', 'es', { numeric: true })
   };
   const sinFiltroRapido = () => productos().filter(p => (!estado.marca || norm(texto(p.marca)) === estado.marca) &&
+    (!estado.estadoPieza || p.estadoPieza === estado.estadoPieza) && (!estado.etapa || etapaDe(p) === estado.etapa) &&
     paraAuto(p, estado.auto, estado.modelo, estado.anio) && coincide(p, estado.q));
   function filtradas(base) {
     const f = FILTROS.find(x => x.id === estado.filtro) || FILTROS[0];
@@ -546,8 +634,11 @@ function montar() {
     llenarSelect('marca', unicos(lista.map(p => p.marca)), 'Todas');
     llenarSelect('auto', unicos(apps.map(a => a.marca)), 'Todos');
     llenarSelect('modelo', unicos(apps.filter(a => !estado.auto || norm(a.marca) === estado.auto).map(a => a.modelo)), 'Todos');
+    const hay = lista.some(esPieza);
+    llenarSelect('estadoPieza', hay ? Object.entries(ESTADO_TEXTO) : [], 'Todos');
+    llenarSelect('etapa', hay ? Object.entries(ETAPA_TEXTO) : [], 'Todos');
     $('[data-filtro="orden"]', raiz).value = estado.orden;
-    const activos = ['marca', 'auto', 'modelo', 'anio'].filter(k => estado[k]).length;
+    const activos = ['marca', 'auto', 'modelo', 'anio', 'estadoPieza', 'etapa'].filter(k => estado[k]).length;
     const b = $('.inv-cuenta-filtros', raiz);
     b.hidden = !activos;
     b.textContent = activos;
@@ -555,10 +646,11 @@ function montar() {
 
   function pintarResumen() {
     const r = resumen(productos());
+    const sinP = productos().filter(p => !p.archivado && num(p.stock) > 0 && sinPrecio(p)).length;
     const dato = (titulo, valor, nota, extra) => `<div class="inv-dato ${extra || ''}"><span>${titulo}</span><strong>${valor}</strong><small>${nota}</small></div>`;
     $('.inv-resumen', raiz).innerHTML =
       dato('Piezas en existencia', r.piezas.toLocaleString('es-MX'), cuantos(r.referencias, 'artículo', 'artículos') + ' en catálogo') +
-      dato('Valor a precio de venta', dinero(r.valorPrecio), 'de lo que hay en existencia') +
+      dato('Valor a precio de venta', dinero(r.valorPrecio), sinP ? cuantos(sinP, 'artículo sin precio no suma', 'artículos sin precio no suman') : 'de lo que hay en existencia') +
       (esAdmin() ? dato('Valor a costo', dinero(r.valorCosto), r.sinCosto ? cuantos(r.sinCosto, 'artículo sin costo', 'artículos sin costo') : 'costo de referencia') : '') +
       `<button type="button" class="inv-dato inv-alerta ${r.poco ? 'hay' : ''}" data-accion="ver-poco"><span>Poco stock</span><strong>${r.poco.toLocaleString('es-MX')}</strong><small>${r.poco ? 'Toca para verlas' : 'Todo en orden'}</small></button>`;
     $('.inv-resumen', raiz).classList.toggle('con-costo', esAdmin());
@@ -575,8 +667,8 @@ function montar() {
       return;
     }
     const f = FILTROS.find(x => x.id === estado.filtro);
-    const buscando = estado.q || estado.marca || estado.auto || estado.modelo || estado.anio;
-    const titulos = { poco: 'Nada con poco stock', sinfoto: 'Todas tienen foto', archivadas: 'No hay piezas archivadas', pedido: 'No hay piezas bajo pedido', disponibles: 'No hay piezas disponibles' };
+    const buscando = estado.q || estado.marca || estado.auto || estado.modelo || estado.anio || estado.estadoPieza || estado.etapa;
+    const titulos = { poco: 'Nada con poco stock', sinfoto: 'Todas tienen foto', archivadas: 'No hay piezas archivadas', pedido: 'No hay piezas bajo pedido', disponibles: 'No hay piezas disponibles', sinprecio: 'Todas tienen precio' };
     caja.innerHTML = arte + '<h3>' + (buscando ? 'No encontré piezas' : (titulos[f.id] || 'No hay piezas aquí')) + '</h3>' +
       '<p>' + (buscando ? 'Prueba con menos palabras, otro código o quita los filtros.' : 'Cambia de filtro para ver las demás.') + '</p>' +
       '<div><button type="button" class="btn btn-secondary" data-accion="limpiar">Ver todas</button>' +
@@ -587,6 +679,7 @@ function montar() {
     const editar = puedeEditar();
     $$('[data-accion="nueva"], [data-accion="importar"]', $('.inv-barra', raiz)).forEach(b => { b.hidden = !editar; });
     $('.inv-herramientas [data-accion="importar"]', raiz).hidden = !editar;
+    $('.inv-recibir', raiz).hidden = !(window.mayaRoles && window.mayaRoles.puedeModulo(rol(), 'recibir'));
     $$('[data-vista]', raiz).forEach(b => b.setAttribute('aria-pressed', b.dataset.vista === estado.vista));
     rejilla.classList.toggle('inv-lista', estado.vista === 'lista');
     if (!estado.cargado && !productos().length) {
@@ -618,6 +711,7 @@ function montar() {
   let pendiente = 0;
   function refrescar() {
     estado.cargado = true;
+    document.dispatchEvent(new CustomEvent('maya:productos'));
     clearTimeout(pendiente);
     pendiente = setTimeout(() => {
       if (mod.classList.contains('active')) pintar();
@@ -633,7 +727,7 @@ function montar() {
 
   const reiniciar = () => { estado.limite = POR_PAGINA; pintar(); };
   function limpiar() {
-    Object.assign(estado, { q: '', filtro: 'todas', marca: '', auto: '', modelo: '', anio: '' });
+    Object.assign(estado, { q: '', filtro: 'todas', marca: '', auto: '', modelo: '', anio: '', estadoPieza: '', etapa: '' });
     $('#inv-q', raiz).value = '';
     $('[data-filtro="anio"]', raiz).value = '';
     reiniciar();
@@ -840,7 +934,7 @@ function montar() {
 
   // ── Ficha ──
   let fichaId = null, fichaFirma = '', fichaFoto = 0, galFicha = null, galZoom = null;
-  const firmaFicha = p => JSON.stringify(camposDe(p)) + p.archivado + firmaFotos(p);
+  const firmaFicha = p => JSON.stringify(camposDe(p)) + p.archivado + firmaFotos(p) + JSON.stringify([p.sku, p.estadoPieza, p.color, p.etapaPieza, p.etiquetaPendiente, p.detalle]);
 
   // Galería: se desliza con el dedo, con las flechas o tocando una miniatura. Las fotos se piden al abrirla.
   function galeria(caja, p, op) {
@@ -950,6 +1044,19 @@ function montar() {
     pintarFicha();
     cargarHistorial(fichaId);
   }
+  // Lo propio de una pieza recibida: SKU, estado, color, avance (un toque) y etiqueta
+  function htmlPieza(p, editar) {
+    if (!esPieza(p)) return '';
+    const etapa = etapaDe(p);
+    const grado = p.estadoPieza ? '<span class="inv-grado g-' + esc(p.estadoPieza) + '">' + esc(p.estadoPieza) + '</span><b>' + esc(ESTADO_TEXTO[p.estadoPieza] || '') + '</b>' : '';
+    return '<section class="inv-pieza"><div class="inv-pieza-sku"><strong>' + esc(p.sku) + '</strong><button type="button" class="btn btn-secondary btn-sm" data-copiar="' + esc(p.sku) + '">Copiar SKU</button></div>' +
+      '<p class="inv-pieza-estado">' + grado + (p.color ? '<span>Color ' + esc(String(p.color).toLowerCase()) + '</span>' : '') + '</p>' +
+      '<h4>Avance</h4><div class="inv-etapas" role="group" aria-label="Avance de la pieza">' + Object.entries(ETAPA_TEXTO).map(([k, n]) =>
+        '<button type="button" data-f="etapa" data-etapa="' + k + '" aria-pressed="' + (k === etapa) + '"' + (editar && !p.archivado ? '' : ' disabled') + '>' + n + '</button>').join('') + '</div>' +
+      '<button type="button" class="btn btn-secondary inv-pieza-etiqueta" data-f="etiqueta">' + icono('printer', 17) + '<span>' + (p.etiquetaPendiente ? 'Imprimir etiqueta (pendiente)' : 'Reimprimir etiqueta') + '</span></button>' +
+      (p.detalle ? '<h4>Daños o detalles</h4><p class="inv-compat">' + esc(p.detalle) + '</p>' : '') +
+      (p.recibidoEn ? '<p class="inv-suave">Recibida: ' + esc(fechaCorta(p.recibidoEn)) + (p.recibidoPor ? ' por ' + esc(p.recibidoPor) : '') + (p.origen === 'pepito' ? ' (por Pepito)' : '') + '</p>' : '') + '</section>';
+  }
   function pintarFicha() {
     const p = porId(fichaId);
     const d = camposDe(p);
@@ -964,8 +1071,9 @@ function montar() {
       <div class="inv-ficha-fotos"></div>
       <div class="inv-meta">${p.codigo ? '<code>' + esc(p.codigo) + '</code>' : ''}${p.marca ? '<span>' + esc(p.marca) + '</span>' : ''}</div>
       <h2>${esc(p.descripcion || 'Sin descripción')}</h2>
+      ${htmlPieza(p, editar)}
       <div class="inv-cifras">
-        <div><span>Precio</span><strong>${dinero(d.precio)}</strong></div>
+        <div><span>Precio</span><strong>${d.precio ? dinero(d.precio) : 'Sin precio'}</strong></div>
         <div class="${color}"><span>Existencias</span><strong>${d.stock.toLocaleString('es-MX')}</strong>${d.stockMin ? '<small>mínimo ' + d.stockMin + '</small>' : ''}</div>
         ${esAdmin() ? '<div><span>Costo de referencia</span><strong>' + (d.costoRef ? dinero(d.costoRef) : '—') + '</strong>' + (margen ? '<small>ganancia ' + margen + '</small>' : '') + '</div>' : ''}
       </div>
@@ -1016,6 +1124,15 @@ function montar() {
     if (accion === 'editar') { cerrar(vFicha.id); return abrirForm(p.id); }
     if (accion === 'archivar' || accion === 'restaurar') return archivar(b, p, accion === 'archivar');
     if (accion === 'borrar') return borrar(b, p);
+    if (accion === 'etiqueta') return window.mayaRecibir ? window.mayaRecibir.imprimir([p.id]) : avisar('Todavía no carga la impresión de etiquetas. Intenta otra vez.', 'info');
+    if (accion === 'etapa') {
+      const etapa = b.dataset.etapa;
+      if (!puedeEditar() || etapa === etapaDe(p)) return;
+      conBoton(b, 'Guardando…', async () => {
+        await window.updateDoc(ref(COL, p.id), Object.assign({ etapaPieza: etapa }, sello()));
+        avisar('Avance: ' + ETAPA_TEXTO[etapa], 'success');
+      });
+    }
   });
 
   function archivar(boton, p, si) {
@@ -1056,82 +1173,6 @@ function montar() {
     });
   }
 
-  // ── Fotos: reducir antes de guardar (como en Visita de Talleres, con HEIC) ──
-  function cargarScript(src, listoYa) {
-    if (listoYa()) return Promise.resolve();
-    return new Promise((resolver, fallar) => {
-      const s = document.createElement('script');
-      s.src = src;
-      s.onload = () => (listoYa() ? resolver() : fallar(new Error('Librería no disponible')));
-      s.onerror = () => { s.remove(); fallar(new Error('No se pudo descargar la librería (revisa tu internet)')); };
-      document.head.appendChild(s);
-    });
-  }
-  async function decodificar(blob, reducir) {
-    if (window.createImageBitmap) {
-      try {
-        const bmp = await createImageBitmap(blob, reducir ? { resizeWidth: 1600, resizeQuality: 'medium', imageOrientation: 'from-image' } : { imageOrientation: 'from-image' });
-        return { fuente: bmp, w: bmp.width, h: bmp.height, liberar: () => bmp.close() };
-      } catch (e) { /* se intenta con <img> */ }
-    }
-    return new Promise((resolver, fallar) => {
-      const url = URL.createObjectURL(blob);
-      const img = new Image();
-      img.onload = () => resolver({ fuente: img, w: img.naturalWidth, h: img.naturalHeight, liberar: () => URL.revokeObjectURL(url) });
-      img.onerror = () => { URL.revokeObjectURL(url); fallar(new Error('formato no compatible')); };
-      img.src = url;
-    });
-  }
-  function dibujar(dec, maxLado, calidad) {
-    if (!dec.w || !dec.h) throw new Error('Imagen inválida');
-    const k = Math.min(1, maxLado / Math.max(dec.w, dec.h));
-    const w = Math.max(1, Math.round(dec.w * k)), h = Math.max(1, Math.round(dec.h * k));
-    const lienzo = document.createElement('canvas');
-    lienzo.width = w;
-    lienzo.height = h;
-    const ctx = lienzo.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(dec.fuente, 0, 0, w, h);
-    // En celulares con fotos enormes el lienzo puede quedar en blanco
-    let blanco = true;
-    for (let i = 0; i < 12 && blanco; i++) {
-      for (let j = 0; j < 12 && blanco; j++) {
-        const px = ctx.getImageData(Math.floor((i + 0.5) * w / 12), Math.floor((j + 0.5) * h / 12), 1, 1).data;
-        if (px[0] < 250 || px[1] < 250 || px[2] < 250) blanco = false;
-      }
-    }
-    let q = calidad, url = lienzo.toDataURL('image/jpeg', q);
-    while (url.length > 300000 && q > 0.35) { q -= 0.1; url = lienzo.toDataURL('image/jpeg', q); }
-    return { foto: url, ancho: w, alto: h, blanco };
-  }
-  async function comprimir(archivo) {
-    if (archivo.size > 40 * 1024 * 1024) throw new Error('La foto pesa demasiado (máximo 40 MB)');
-    const heic = /hei[cf]/i.test(archivo.type || '') || /\.hei[cf]$/i.test(archivo.name || '');
-    let origen = archivo, dec;
-    try { dec = await decodificar(origen); }
-    catch (e) {
-      if (archivo.type && !heic) throw new Error('Formato no compatible. Usa una foto JPG o PNG.');
-      avisar('Convirtiendo foto de iPhone (HEIC)…', 'info');
-      try {
-        await cargarScript('https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js', () => !!window.heic2any);
-        const r = await window.heic2any({ blob: archivo, toType: 'image/jpeg', quality: 0.85 });
-        origen = Array.isArray(r) ? r[0] : r;
-        dec = await decodificar(origen);
-      } catch (e2) {
-        console.error(e2);
-        throw new Error('No se pudo leer la foto. Súbela como JPG o PNG (en iPhone: Ajustes > Cámara > Formatos > Más compatible).');
-      }
-    }
-    let res;
-    try { res = dibujar(dec, 1000, 0.75); } finally { dec.liberar(); }
-    if (res.blanco) {
-      const chica = await decodificar(origen, true);
-      try { res = dibujar(chica, 1000, 0.75); } finally { chica.liberar(); }
-    }
-    return { foto: res.foto, ancho: res.ancho, alto: res.alto };
-  }
-
   // ── Alta y edición ──
   const opciones = (lista, actual) => '<option value="">—</option>' + (actual && !lista.includes(actual) ? lista.concat(actual) : lista)
     .map(x => '<option value="' + esc(x) + '"' + (x === actual ? ' selected' : '') + '>' + esc(x) + '</option>').join('');
@@ -1152,6 +1193,8 @@ function montar() {
     const original = id ? porId(id) : null;
     if (id && !original) return;
     const antes = camposDe(original || copiaDe || {});
+    const pieza = !!original && esPieza(original);
+    if (pieza) Object.assign(antes, { color: texto(original.color), estadoPieza: texto(original.estadoPieza), detalle: texto(original.detalle) });
     const d = original ? antes : copiaDe ? Object.assign({}, antes, { codigo: '', stock: 0 }) : Object.assign(camposDe({}), { precio: '', stock: '', stockMin: '', costoRef: '' });
     const mio = ++turnoForm; // lo que quede pendiente de una ventana anterior no toca la nueva
     if (alCerrarForm) alCerrarForm();
@@ -1174,8 +1217,8 @@ function montar() {
       </section>
       ${campo('inv-f-descripcion', 'Descripción *', d.descripcion, 'type="text" maxlength="200" placeholder="Ej. Faro delantero izquierdo"')}
       <div class="inv-dos">
-        ${campo('inv-f-codigo', 'Código / SKU', d.codigo, 'type="text" maxlength="60" autocapitalize="characters" placeholder="Ej. FAR-VER-IZQ"')}
-        ${campo('inv-f-marca', 'Marca de la pieza', d.marca, 'type="text" list="inv-dl-marca" placeholder="Depo, TYC…"')}
+        ${campo('inv-f-codigo', pieza ? 'SKU (no se cambia)' : 'Código / SKU', d.codigo, 'type="text" maxlength="60" autocapitalize="characters" placeholder="Ej. FAR-VER-IZQ"' + (pieza ? ' readonly' : ''))}
+        ${campo('inv-f-marca', pieza ? 'Marca del carro' : 'Marca de la pieza', d.marca, 'type="text" list="inv-dl-marca" placeholder="Depo, TYC…"')}
       </div>
       <div class="inv-repetido" id="inv-f-repetido" hidden></div>
       <div class="inv-segmento" role="group" aria-label="Tipo de pieza">
@@ -1196,6 +1239,10 @@ function montar() {
         <button type="button" class="btn btn-secondary btn-sm" id="inv-f-otro-auto">+ Otro auto</button></div>
       <div class="form-group"><label for="inv-f-compatibilidad">Compatibilidad (texto libre)</label><input id="inv-f-compatibilidad" type="text" value="${esc(d.compatibilidad)}" placeholder="Si lo dejas vacío se llena con los autos de arriba"></div>
       <h4>Detalles</h4>
+      ${pieza ? '<div class="inv-dos"><div class="form-group"><label for="inv-f-estadoPieza">Estado de la pieza</label><select id="inv-f-estadoPieza">' +
+        Object.entries(ESTADO_TEXTO).map(([k, n]) => '<option value="' + k + '"' + (k === d.estadoPieza ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
+        '<div class="form-group"><label for="inv-f-color">Color</label><select id="inv-f-color">' + opciones((window.mayaPiezas || { COLORES: [] }).COLORES, d.color) + '</select></div></div>' +
+        '<div class="form-group"><label for="inv-f-detalle">Daños o detalles</label><input id="inv-f-detalle" type="text" maxlength="500" value="' + esc(d.detalle) + '"></div>' : ''}
       <div class="inv-dos">
         <div class="form-group"><label for="inv-f-lado">Lado</label><select id="inv-f-lado">${opciones(LADOS, d.lado)}</select></div>
         <div class="form-group"><label for="inv-f-condicion">Condición</label><select id="inv-f-condicion">${opciones(CONDICIONES, d.condicion)}</select></div>
@@ -1293,7 +1340,7 @@ function montar() {
             // El lugar se cuenta al llegar su turno: una foto que falla no le quita el lugar a otra
             if (items.length >= MAX_FOTOS) { esta.sobran++; return; }
             estadoFotos('Preparando foto ' + esta.van + ' de ' + esta.total + '…');
-            const datos = await comprimir(archivo);
+            const datos = await comprimirFoto(archivo, avisar);
             if (!vivo()) return;
             items.push(nuevaFoto({ datos }));
             esta.bien++;
@@ -1409,6 +1456,14 @@ function montar() {
         clase: c('clase').value, tipo, ubicacion: c('ubicacion').value.trim(), oem: listaOem(c('oem').value), aplicaciones,
         lado: c('lado').value, condicion: c('condicion').value, costoRef: numero('costoRef', 'El costo'), proveedor: c('proveedor').value.trim()
       };
+      if (pieza) {
+        Object.assign(datos, { codigo: antes.codigo, color: c('color').value, estadoPieza: c('estadoPieza').value || antes.estadoPieza, detalle: c('detalle').value.trim() });
+        // Si la descripción seguía diciendo el color anterior y no se tocó, sigue al color nuevo
+        const cola = ', color ' + antes.color.toLowerCase();
+        if (antes.color && datos.color !== antes.color && datos.descripcion === antes.descripcion && datos.descripcion.endsWith(cola)) {
+          datos.descripcion = datos.descripcion.slice(0, -cola.length) + (datos.color ? ', color ' + datos.color.toLowerCase() : '');
+        }
+      }
       if (!datos.descripcion) errores.unshift('Escribe la descripción');
       return { datos, errores };
     }
@@ -1589,17 +1644,18 @@ function montar() {
   }
 
   // ── Exportar a Excel ──
-  function columnasExcel() {
+  function columnasExcel(conPiezas) {
     const cols = [
       ['Código', 16, d => d.codigo], ['Descripción', 40, d => d.descripcion], ['Marca', 16, d => d.marca],
       ['Tipo', 15, d => (d.tipo === 'bajo_pedido' ? 'Bajo pedido' : 'En existencia')],
       ['Existencias', 12, d => d.stock, '#,##0'], ['Mínimo', 10, d => d.stockMin, '#,##0'], ['Precio', 13, d => d.precio, '"$"#,##0.00']
     ];
     if (esAdmin()) cols.push(['Costo de referencia', 18, d => d.costoRef || '', '"$"#,##0.00']);
+    const extras = conPiezas ? [['SKU de pieza', 14, d => d.sku], ['Estado de pieza', 16, d => d.estadoPieza], ['Color', 12, d => d.color], ['Avance', 12, d => ETAPA_TEXTO[d.etapa] || ''], ['Detalle de la pieza', 30, d => d.detalle]] : [];
     return cols.concat([
       ['Ubicación', 16, d => d.ubicacion], ['Códigos alternos', 24, d => d.oem.join(', ')], ['Aplicaciones', 38, d => textoAplicaciones(d.aplicaciones)],
       ['Compatibilidad', 32, d => d.compatibilidad], ['Lado', 16, d => d.lado], ['Condición', 16, d => d.condicion], ['Proveedor', 20, d => d.proveedor], ['Clase', 8, d => d.clase]
-    ]);
+    ], extras);
   }
   function descargar(contenido, nombre) {
     const url = URL.createObjectURL(new Blob([contenido], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
@@ -1612,8 +1668,8 @@ function montar() {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
   async function generarExcel(lista, nombre) {
-    const cols = columnasExcel();
-    const filas = lista.map(p => { const d = camposDe(p); return cols.map(c => c[2](d)); });
+    const cols = columnasExcel(lista.some(esPieza));
+    const filas = lista.map(p => { const d = Object.assign(camposDe(p), { sku: texto(p.sku), estadoPieza: texto(p.estadoPieza), color: texto(p.color), etapa: etapaDe(p), detalle: texto(p.detalle) }); return cols.map(c => c[2](d)); });
     try {
       const ExcelJS = await window.cargarExcelJS();
       const libro = new ExcelJS.Workbook();
@@ -1789,7 +1845,9 @@ function montar() {
     nueva: () => abrirForm(),
     abrir: abrirFicha,
     ajustar: abrirAjuste,
-    buscar(q) { estado.q = String(q || ''); $('#inv-q', raiz).value = estado.q; estado.filtro = 'todas'; reiniciar(); }
+    buscar(q) { estado.q = String(q || ''); $('#inv-q', raiz).value = estado.q; estado.filtro = 'todas'; reiniciar(); },
+    // Desde "Recibir pieza": ver las que van en cierta etapa
+    filtrar(f) { limpiar(); estado.etapa = f.etapa || ''; estado.filtro = 'disponibles'; $('#inv-filtros', raiz).hidden = false; reiniciar(); }
   };
   pintar();
   // Si los datos ya habían llegado vacíos antes de cargar este archivo
