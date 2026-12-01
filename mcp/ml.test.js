@@ -718,3 +718,22 @@ test('datos como los guarda Firestore (Timestamp) y sin variables nuevas', async
   assert.notEqual((await ml.tokenActivo()).token, 'A-111-0');
   assert.equal(m.renovaciones(), 1);
 });
+
+test('sin órdenes nuevas, la revisión no vuelve a leer todas las ventas (cuota de Firebase)', async t => {
+  conectada('111');
+  const { fb } = require('./firebase');
+  const real = fb().leerColeccion;
+  let lecturas = 0;
+  fb().leerColeccion = function (nombre) { if (nombre === 'ventas') lecturas++; return real.apply(this, arguments); };
+  t.after(() => { fb().leerColeccion = real; });
+  const lista = [orden(901, Date.now() - HORA)];
+  m.reglas.push(u => (u.pathname === '/orders/search' ? m.r(200, { results: lista, paging: { total: lista.length } }) : undefined));
+  assert.equal((await importador.importar()).importadas.length, 1);
+  assert.equal((await importador.importar()).importadas.length, 0);
+  assert.equal((await importador.importar()).importadas.length, 0);
+  assert.equal(lecturas, 1);
+  lista.push(orden(902, Date.now()));
+  assert.equal((await importador.importar()).importadas.length, 1);
+  assert.equal(lecturas, 2);
+  assert.equal([...db.col('ventas').values()].filter(v => v.mlOrderId).length, 2);
+});

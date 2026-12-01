@@ -80,8 +80,12 @@ async function importar(opciones = {}) {
   const cfg = otraCuenta ? { importadas: guardada.importadas, ultimaOrden: new Date(piso) } : guardada;
   const desde = Math.max(opciones.desde || Math.max(msDe(cfg.ultimaOrden) - 7 * 86400000, ahora - 30 * 86400000), piso);
   const ordenes = await ordenesDesde(desde, sesion);
-  const ventas = await fb().leerColeccion('ventas');
-  const yaEstan = new Set(ventas.filter(v => v.mlOrderId).map(v => String(v.mlOrderId)));
+  // Las ventas se leen completas solo si llegó una orden pagada que no se conocía: leerlas en cada revisión (cada 5
+  // minutos) acababa con las lecturas diarias de Firebase. Las ya revisadas se recuerdan en la configuración.
+  const conocidas = new Set((cfg.conocidas || []).map(String));
+  const hayNuevas = ordenes.some(o => o.status === 'paid' && !(o.tags || []).includes('test_order') && !conocidas.has(String(o.id)));
+  const ventas = hayNuevas ? await fb().leerColeccion('ventas') : [];
+  const yaEstan = new Set([...conocidas, ...ventas.filter(v => v.mlOrderId).map(v => String(v.mlOrderId))]);
   let siguiente = ventas.reduce((m, v) => Math.max(m, parseInt(String(v.notaId || v.notaNumero || '').replace(/\D/g, ''), 10) || 0), 0);
   const importadas = [], omitidas = [];
   let ultima = msDe(cfg.ultimaOrden) || 0;
@@ -96,7 +100,7 @@ async function importar(opciones = {}) {
     yaEstan.add(String(o.id));
     importadas.push({ id, folio: 'NV #' + venta.notaId, orden: venta.mlOrderId, comprador: venta.clienteNombre, total: venta.total, piezas: venta.items.map(i => i.pedido) });
   }
-  await fb().guardar('config', CONFIG, { ultimaOrden: new Date(ultima || ahora), ultimaRevision: new Date(ahora), importadas: (cfg.importadas || 0) + importadas.length, mlUserId: String(mlUserId) }).catch(() => {});
+  await fb().guardar('config', CONFIG, { ultimaOrden: new Date(ultima || ahora), ultimaRevision: new Date(ahora), importadas: (cfg.importadas || 0) + importadas.length, mlUserId: String(mlUserId), conocidas: ordenes.map(o => String(o.id)).filter(id => yaEstan.has(id)) }).catch(() => {});
   if (importadas.length) {
     datos.olvidarCache();
     const avisos = require('./avisos');
