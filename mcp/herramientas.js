@@ -5,6 +5,8 @@ const datos = require('./datos');
 const escritura = require('./escritura');
 const negocio = require('./negocio');
 const recepcion = require('./recepcion');
+const almacen = require('./almacen');
+const catalogo = require('./catalogo');
 const piezas = require('../public/diseno/piezas.js');
 const ROLES = require('../public/diseno/roles.js');
 const buzon = require('./buzon');
@@ -102,9 +104,11 @@ function instrucciones(usuario) {
       'Si la corrección también quedó mal, corregir_venta con deshacer_ultima: true la regresa a como estaba. Si la venta ya está facturada y quien habla no es Facturación ni Dirección, explica que se lo pida a Facturación.',
     'Para cambiar o borrar algo, primero búscalo para tener su id. Borrar es definitivo en la app (queda una copia en la colección "papelera" de Firebase); pide confirmación explícita.'
   ].concat(recepcion.puede(usuario) ? [
-    'Recepción de piezas usadas: cuando llega una pieza se usa recibir_pieza (no guardar_producto). Obligatorio: tipo de pieza, marca, modelo, año, color, estado A/B/C (A la mejor, C la más dañada) y el lado si el tipo lo lleva. ' +
-      'Si falta algo, pídelo todo junto en UNA pregunta corta sin llamar la herramienta. El estado nunca se inventa ni se deduce de una foto: si la persona no lo dijo, pregúntalo. El tipo y el color sí puedes sugerirlos de la foto, porque se confirman. ' +
-      'El SKU lo pone el sistema al guardar. Para buscar una pieza por SKU usa ver_pieza; para marcarla limpia, con fotos o publicada, marcar_pieza (publicar en Mercado Libre se hace a mano).'
+    'Almacén (aquí eres "Nenuquito"): cuando llega una pieza se usa recibir_pieza (no guardar_producto). Obligatorio: tipo de pieza, marca, modelo, año, color, estado A/B/C (A la mejor, C la más dañada) y el lado si el tipo lo lleva. ' +
+      'Marca y años: pon solo lo que dijo la persona; si faltan, llama igual con tipo y modelo: el sistema los completa únicamente con el catálogo validado o dice qué preguntar. Nunca inventes años. Pregunta todo lo que falte en UN solo mensaje. ' +
+      'El estado nunca se inventa ni se deduce de una foto. El color visto en la foto se manda con color_de_foto: true y se confirma. ' +
+      'El SKU (MAY-00000487) lo pone el sistema al guardar y nunca cambia; cada unidad física lleva el suyo. Camino: Recibida, Etiquetada, Fotos listas, Validada, Publicada, Reservada, Salida confirmada (marcar_pieza, reservar_pieza, confirmar_salida). ' +
+      'Publicar en Mercado Libre se hace a mano; ligar_publicacion solo guarda a cuál corresponde. Entradas del día y pendientes: entradas_almacen.'
   ] : []).join('\n');
 }
 
@@ -277,10 +281,24 @@ function crearServidor(usuario) {
   if (puede('inventario_consulta')) {
     servidor.registerTool('ver_pieza', {
       title: 'Ver pieza por SKU',
-      description: 'Una pieza recibida, por su SKU ("PUE-00123", "pue 123" o solo el número): descripción, estado, etapa, ubicación, precio, existencias y cuántas fotos tiene.',
+      description: 'Una pieza recibida, por su SKU ("MAY-00000487", "may 487", un SKU anterior como "PUE-00123", solo el número o el enlace de su QR): descripción, estado, etapa, disponibilidad, reserva, ubicación, precio, existencias, fotos e historial.',
       inputSchema: { sku: z.string().min(1) },
       annotations: LECTURA
     }, ejecutar(a => recepcion.verPieza(a)));
+
+    servidor.registerTool('entradas_almacen', {
+      title: 'Entradas y pendientes del almacén',
+      description: 'Entradas del día (o de una fecha) y pendientes: vista = hoy, pendientes (resumen de lo que falta), etiquetar, fotografiar, validar, publicar, publicadas, reservadas, salidas (del día) o alertas (incidencias y devoluciones).',
+      inputSchema: { vista: z.enum(['hoy', 'pendientes'].concat(Object.keys(almacen.VISTAS))).optional(), fecha: FECHA.optional().describe('Solo para hoy y salidas: AAAA-MM-DD') },
+      annotations: LECTURA
+    }, ejecutar(a => almacen.entradas(usuario, a)));
+
+    servidor.registerTool('consultar_catalogo', {
+      title: 'Catálogo de vehículos',
+      description: 'Catálogo maestro de carros: marca, modelo, generación, alias y años. Solo las entradas validadas son datos ciertos; las demás están propuestas y no se usan como dato.',
+      inputSchema: { texto: z.string().optional().describe('Modelo, generación o alias; vacío lista todo') },
+      annotations: LECTURA
+    }, ejecutar(a => catalogo.consultar(a.texto)));
   }
 
   // Recibir piezas es solo de quien tiene Inventario en su propio rol (no se presta "fuera de rol")
@@ -289,15 +307,21 @@ function crearServidor(usuario) {
     const MAS = z.boolean().optional().describe('true si la persona pidió además otra cosa que se hará después de esta');
     servidor.registerTool('recibir_pieza', {
       title: 'Recibir pieza',
-      description: 'Da de entrada UNA pieza usada: le asigna su SKU, la guarda en el inventario con sus fotos y deja su etiqueta en "Etiquetas pendientes". Úsala cuando ya tengas tipo, marca, modelo, año, color, estado A/B/C y lado (si el tipo lo lleva). ' +
+      description: 'Da de entrada una pieza usada: le asigna su SKU, la guarda en el inventario con sus fotos y deja su etiqueta en "Etiquetas pendientes". Obligatorio: tipo, marca, modelo, año, color, estado A/B/C y lado (si el tipo lo lleva). Marca y año pueden ir vacíos: se completan solo con el catálogo validado, y si no se puede, la herramienta dice qué preguntar. ' +
         'Tipos (usa el código): ' + piezas.TIPOS.map(t => t.prefijo + ' ' + t.nombre + (t.lados === 'cuatro' ? ' [delantero/trasero e izquierdo/derecho]' : t.lados === 'izqder' ? ' [izquierdo/derecho/par]' : t.lados === 'delatras' ? ' [delantero/trasero]' : '')).join(', ') + '. ' +
         'Colores: ' + piezas.COLORES.join(', ') + '.',
       inputSchema: {
         tipo: z.string().optional().describe('Código del tipo, p. ej. PUE. OTR si no está en la lista'),
         nombre_otra: z.string().optional().describe('Solo con OTR: cómo se llama la pieza'),
         lado: z.string().optional().describe('Si el tipo lo lleva, p. ej. "Delantero izquierdo". En moldura, tolva, interior o suspensión puede ser "Sin lado"'),
-        marca: z.string().optional(), modelo: z.string().optional(), anio: z.string().optional().describe('Un año (2018 o 18) o un rango (2011 al 2016, 11 al 16)'),
+        marca: z.string().optional(), modelo: z.string().optional(), generacion: z.string().optional().describe('Versión o generación solo si la dicen, p. ej. NG'),
+        anio: z.string().optional().describe('SOLO si la persona lo dijo: un año (2018 o 18) o un rango (2011 al 2016, 11 al 16)'),
         color: z.string().optional(),
+        color_de_foto: z.boolean().optional().describe('true si el color lo viste en la foto y la persona no lo dijo'),
+        cantidad: z.number().int().min(1).max(recepcion.MAX_UNIDADES).optional().describe('Unidades físicas iguales: cada una recibe su SKU'),
+        confirmar_repetida: z.boolean().optional().describe('true solo si la persona confirmó que es otra unidad aunque se parezca a una recién capturada'),
+        anio_de_catalogo: z.boolean().optional().describe('Lo pone el sistema; no lo llenes'),
+        marca_sugerida: z.boolean().optional().describe('Lo pone el sistema; no lo llenes'),
         estado: z.string().optional().describe('A, B o C, SOLO como lo dijo la persona; nunca lo supongas'),
         ubicacion: z.string().optional().describe('Solo si la dicen'),
         detalle: z.string().optional().describe('Daños o notas que diga la persona'),
@@ -314,12 +338,45 @@ function crearServidor(usuario) {
       annotations: ESCRITURA
     }, ejecutar(a => recepcion.agregarFotos(usuario, a)));
 
+    const MOTIVO = z.string().optional().describe('Obligatorio en incidencia, devolución y correcciones');
+    const DESDE = z.string().optional().describe('Lo pone el sistema; no lo llenes');
     servidor.registerTool('marcar_pieza', {
-      title: 'Marcar etapa de una pieza',
-      description: 'Marca el avance de una pieza por su SKU: recibida, limpia, con_fotos o publicada. Solo es una marca en el gestor; no publica nada en Mercado Libre.',
-      inputSchema: { sku: z.string().min(1), etapa: z.enum(piezas.ETAPAS.map(e => e.clave)), hay_mas_pendiente: MAS },
+      title: 'Cambiar etapa de una pieza',
+      description: 'Cambia la etapa de una pieza por su SKU: ' + piezas.ETAPAS.concat(piezas.APARTE).map(e => e.clave).join(', ') + '. Avanzar es directo (publicada exige validada; reservada y salida exigen etiquetada o más). ' +
+        'Fotos listas exige estar etiquetada, tener fotos y evidencia del SKU; validada la hace Dirección o Facturación. Incidencia y devuelta llevan motivo. Regresar, saltarse la validación o salir de incidencia/devuelta solo lo hace Dirección con motivo. Solo es el registro del gestor; no publica nada en Mercado Libre.',
+      inputSchema: { sku: z.string().min(1), etapa: z.enum(piezas.ETAPAS.concat(piezas.APARTE).map(e => e.clave)), motivo: MOTIVO,
+        evidencia_sku: z.boolean().optional().describe('Con fotos_listas: true SOLO si la persona dice que las fotos finales muestran el SKU'), orden: z.string().optional().describe('Con reservada: número de orden o pedido'), desde: DESDE, hay_mas_pendiente: MAS },
       annotations: ESCRITURA
     }, ejecutar(a => recepcion.marcarPieza(usuario, a)));
+
+    servidor.registerTool('reservar_pieza', {
+      title: 'Reservar pieza',
+      description: 'Aparta una pieza (por su SKU) para una venta u orden, para que no se venda otra vez. La existencia sigue en 1 hasta confirmar la salida.',
+      inputSchema: { sku: z.string().min(1), orden: z.string().optional().describe('Número de orden, nota o cliente'), motivo: MOTIVO, desde: DESDE, hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => almacen.reservar(usuario, a)));
+
+    servidor.registerTool('confirmar_salida', {
+      title: 'Confirmar salida física',
+      description: 'La pieza ya salió del almacén (p. ej. al escanear su etiqueta): queda en "Salida confirmada" y su existencia en 0.',
+      inputSchema: { sku: z.string().min(1).describe('SKU o enlace del QR de la etiqueta'), motivo: MOTIVO, desde: DESDE, hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => almacen.confirmarSalida(usuario, a)));
+
+    servidor.registerTool('ligar_publicacion', {
+      title: 'Ligar publicación de Mercado Libre',
+      description: 'Guarda en el gestor a qué publicación de Mercado Libre (y variación) corresponde un SKU, para que las órdenes aparten la pieza. No publica ni cambia nada en Mercado Libre.',
+      inputSchema: { sku: z.string().min(1), publicacion: z.string().min(1).describe('MLM123456789 o el enlace de la publicación'), variacion: z.string().optional(), hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => almacen.ligarPublicacion(usuario, a)));
+
+    servidor.registerTool('proponer_vehiculo', {
+      title: 'Proponer carro al catálogo',
+      description: 'Propone una entrada al catálogo de vehículos (queda SIN validar hasta que Dirección la revise). Solo con datos que dijo la persona.',
+      inputSchema: { marca: z.string().optional(), modelo: z.string().optional(), generacion: z.string().optional(), alias: z.array(z.string()).max(10).optional(),
+        anios: z.string().optional().describe('Rango, p. ej. 2020 al 2025'), notas: z.string().optional(), hay_mas_pendiente: MAS },
+      annotations: ESCRITURA
+    }, ejecutar(a => recepcion.proponerVehiculo(usuario, a)));
   }
 
   if (puede('inventario')) {

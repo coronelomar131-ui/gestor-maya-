@@ -1,0 +1,33 @@
+/* Catálogo de vehículos (diseno/catalogo.js) y sus sugerencias en "Recibir pieza" */
+.modal-overlay.cat-ventana { z-index: 206; }
+.cat-ventana [hidden] { display: none !important; }
+.cat-ventana .modal-body { display: grid; gap: 10px; }
+.cat-ventana .modal-body > * { min-width: 0; }
+.cat-ventana .btn { width: auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin: 0; min-height: 46px; }
+.cat-ventana .modal-footer { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.cat-ventana .modal-footer .btn { flex: 1 1 130px; }
+.cat-ventana input.search-box { width: 100%; max-width: none; box-sizing: border-box; min-height: 48px; margin: 0; font-size: 16px; }
+.cat-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.cat-lista button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 58px; margin: 0; padding: 8px 12px; cursor: pointer; text-align: left; border-radius: 12px; background: var(--m-relleno); border: 1px solid var(--m-panel-borde); color: var(--m-niebla); font-family: var(--m-f-texto); text-transform: none; letter-spacing: 0; }
+.cat-lista button > span:first-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.cat-lista small { color: var(--m-texto-3); }
+.cat-vacio { color: var(--m-texto-3); font-size: 14px; }
+.cat-marca { justify-self: start; flex: none; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 700; border: 1px solid var(--m-panel-borde); }
+.cat-marca.ok { color: var(--m-verde); border-color: var(--m-verde); }
+.cat-marca.duda { color: var(--m-ambar); border-color: var(--m-ambar); }
+.cat-marca.off { color: var(--m-texto-3); }
+.cat-forma { display: grid; gap: 10px; }
+.cat-forma p { margin: 0; }
+.cat-anios { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cat-ventana h4 { margin: 4px 0 0; }
+.cat-historial { margin: 0; padding: 0 0 0 18px; display: grid; gap: 8px; }
+.cat-historial span { display: block; font-size: 14px; overflow-wrap: anywhere; }
+.cat-historial small { color: var(--m-texto-3); font-size: 12px; }
+
+.rec-catalogo { display: grid; gap: 8px; }
+.rec-catalogo:empty { display: none; }
+.rec-del-catalogo { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; margin: 0; padding: 10px 14px; cursor: pointer; text-align: left; border-radius: var(--m-r); border: 2px solid var(--m-verde); background: rgba(61, 214, 140, 0.13); color: var(--m-niebla); font-family: var(--m-f-texto); }
+.rec-del-catalogo span { display: grid; min-width: 0; }
+.rec-del-catalogo small { color: var(--m-verde); font-weight: 700; }
+.rec-del-catalogo b { font-size: 18px; overflow-wrap: anywhere; }
+.rec-duda { margin: 0; padding: 10px 12px; border-radius: 12px; background: rgba(245, 185, 66, 0.14); border: 1px solid rgba(245, 185, 66, 0.5); font-size: 14px; }

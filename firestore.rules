@@ -23,7 +23,8 @@ service cloud.firestore {
         'usuarios', 'roles', 'config',
         'ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens',
         'papelera', 'pepito_conversacion', 'pepito_uso', 'ordenes', 'recordatorios',
-        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones'
+        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones',
+        'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'
       ]);
     }
 
@@ -70,6 +71,7 @@ service cloud.firestore {
       allow create: if sesion();
     }
 
-    // ml_tokens, mcp_*, pepito_fotos y pepito_recepciones no tienen ningún permiso: cerrados al navegador
+    // ml_tokens, mcp_*, pepito_fotos, pepito_recepciones y checador_* no tienen ningún permiso: cerrados al navegador
+    // (las asistencias y las fotos del checador solo las lee y escribe el servidor)
   }
 }

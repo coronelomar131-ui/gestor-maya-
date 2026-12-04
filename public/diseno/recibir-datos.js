@@ -42,8 +42,8 @@ export function leerAnio(v, hoy = new Date().getFullYear()) {
 
 // Lo que se va capturando. "id" es el id que tendrá el producto: reintentar nunca crea otra pieza.
 export const nuevoBorrador = (id, carro) => Object.assign({
-  id, fotos: [], tipo: '', otra: '', lado: null, marca: '', modelo: '', anio: '', carroListo: false, color: '', estado: '', ubicacion: '', detalle: ''
-}, carro ? { marca: carro.marca || '', modelo: carro.modelo || '', anio: carro.anio || '', carroListo: true } : {});
+  id, fotos: [], tipo: '', otra: '', lado: null, marca: '', modelo: '', anio: '', generacion: '', catalogoId: '', carroListo: false, color: '', estado: '', ubicacion: '', detalle: ''
+}, carro ? { marca: carro.marca || '', modelo: carro.modelo || '', anio: carro.anio || '', generacion: carro.generacion || '', catalogoId: carro.catalogoId || '', carroListo: true } : {});
 
 export const empezado = b => !!(b && (b.fotos.length || b.tipo));
 
@@ -58,7 +58,10 @@ export function pasoPendiente(b, P) {
   return 'revisar';
 }
 
-export const descripcionBorrador = (b, P) => P.descripcionDe({ prefijo: b.tipo, otra: b.otra, lado: b.lado || '', marca: b.marca, modelo: b.modelo, anio: b.anio ? String(b.anio) : '', color: b.color });
+// "Versa" + generación "NG" → "Versa NG" (sin repetirla si el modelo ya la trae)
+export const modeloCon = (modelo, generacion) => (texto(generacion) && !(' ' + compactoPalabras(modelo) + ' ').includes(' ' + compactoPalabras(generacion) + ' ') ? [texto(modelo), texto(generacion)].filter(Boolean).join(' ') : texto(modelo));
+const compactoPalabras = s => texto(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+export const descripcionBorrador = (b, P) => P.descripcionDe({ prefijo: b.tipo, otra: b.otra, lado: b.lado || '', marca: b.marca, modelo: modeloCon(b.modelo, b.generacion), anio: b.anio ? String(b.anio) : '', color: b.color });
 
 // El documento de "productos". "compatibilidad" usa el mismo texto que arma el inventario
 export function armarProducto(b, { sku, numero, uid, nombre, ahora, compatibilidadDe }, P) {
@@ -70,8 +73,12 @@ export function armarProducto(b, { sku, numero, uid, nombre, ahora, compatibilid
     estadoPieza: b.estado, condicion: 'Usado', marca: texto(b.marca), aplicaciones, compatibilidad: compatibilidadDe(aplicaciones),
     tipo: 'existencia', stock: 1, stockMin: 0, precio: 0, clase: 'B', ubicacion: texto(b.ubicacion), oem: [], proveedor: '',
     tieneFoto: false, fotoEn: 0, fotosExtra: [],
-    etapaPieza: 'recibida', etiquetaPendiente: true, origen: 'recepcion', recibidoEn: ahora, recibidoPor: nombre, recibidoPorUid: uid
+    etapaPieza: 'recibida', etiquetaPendiente: true, origen: 'recepcion', recibidoEn: ahora, recibidoPor: nombre, recibidoPorUid: uid,
+    historial: [{ etapa: 'recibida', fecha: ahora, por: nombre || '', uid: uid || '', nota: 'Recibida en la app', origen: 'app' }]
   };
+  // De dónde salieron la generación y los años, si se tomaron del catálogo validado
+  if (texto(b.generacion)) p.generacion = texto(b.generacion);
+  if (b.catalogoId) p.catalogoId = b.catalogoId;
   if (b.tipo === 'OTR') p.nombreOtra = texto(b.otra);
   if (texto(b.detalle)) p.detalle = texto(b.detalle);
   return p;

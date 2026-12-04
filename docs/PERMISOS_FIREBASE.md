@@ -68,6 +68,7 @@ Con la cuenta de Dirección y, si se puede, con un vendedor y alguien de almacé
 - [ ] Campana de avisos y sus preferencias; Pepito contesta.
 - [ ] Configuración: los datos fiscales aparecen y "Descargar respaldo" dice completo (solo Dirección).
 - [ ] Cancelar y reactivar una nota de prueba; con Dirección, borrar definitivamente una cancelada de prueba.
+- [ ] Checador: abre, Dirección ve "Hoy" y "Ajustes"; alguien checa entrada y salida desde su teléfono en la oficina, con su foto, y Dirección ve la foto (lo hace el servidor, las reglas no lo estorban).
 
 Si algo dice **"No tienes permiso"** y antes funcionaba, regresa las reglas (paso 5) y anota qué pantalla, qué rol y a
 qué hora.
@@ -234,6 +235,12 @@ service cloud.firestore {
     match /skus/{id} {
       allow read, create: if inventario();
     }
+    // Catálogo de vehículos: almacén propone (sin validar); solo Dirección valida y edita; no se borra
+    match /catalogo_vehiculos/{id} {
+      allow read: if equipo();
+      allow create: if direccion() || (inventario() && request.resource.data.validado == false);
+      allow update: if direccion();
+    }
     // Historial de existencias: se agrega, no se corrige
     match /movimientos/{id} {
       allow read: if equipo();
@@ -314,7 +321,8 @@ service cloud.firestore {
     match /whatsapp_enviados/{id}  { allow read: if direccion(); }
     match /whatsapp_pendientes/{id} { allow read: if direccion(); }
 
-    // Todo lo que no aparece aquí (ml_tokens, mcp_* y cualquier colección nueva) queda cerrado
+    // Todo lo que no aparece aquí (ml_tokens, mcp_*, checador_ajustes, checador_dias, checador_meses,
+    // checador_personas, checador_fotos y cualquier colección nueva) queda cerrado
   }
 }
 ```
@@ -355,10 +363,26 @@ service cloud.firestore {
 | papelera | Admin (respaldo) | Admin (al borrar) | Nadie | inventario.js, cancelar.js |
 | ordenes, recordatorios, pepito_uso, whatsapp_* | Admin (respaldo) | Solo servidor | Solo servidor | respaldos.js |
 | ml_tokens, mcp_* | Solo servidor | Solo servidor | Solo servidor | api/, mcp/ |
+| checador_ajustes, checador_dias, checador_meses, checador_personas | Solo servidor | Solo servidor | Nadie | api/checador.js |
+| checador_fotos | Solo servidor (Dirección las pide una por una) | Solo servidor | Solo servidor (caducadas) | api/checador.js |
 
 La pantalla de **Respaldos** (Dirección) lee casi todas las colecciones; en Nivel 2 también puede leer las "propias"
 de cada persona. En Nivel 1, esas colecciones del servidor y la configuración las puede leer cualquiera con sesión
 (no se pueden cambiar, salvo los documentos de configuración que usa la pantalla).
+
+**Fotos del checador (`checador_fotos`):** cada entrada y salida lleva una foto tomada en ese momento con un gesto al
+azar. Son datos personales: la colección está cerrada al navegador, solo quien administra el checador puede pedirlas
+(una por una, desde la pantalla) y el servidor las borra solas pasado el plazo (60 días; se cambia en Checador >
+Ajustes, de 7 a 365). El borrado ocurre con el primer registro de cada día (también si es una corrección) y al abrir Ajustes. El registro sigue siendo
+válido sin la foto (guarda su huella firmada). Cada persona puede mandar como máximo 8 fotos al día. Cada foto pesa como máximo 48 KB (en la base, unos 65 KB); con 10 personas y
+60 días son alrededor de 40 a 60 MB del 1 GB gratis. No las incluye el respaldo general.
+
+**Checador (colecciones `checador_*`):** las asistencias, la ubicación de cada registro, los teléfonos ligados y la
+configuración del checador están **cerrados al navegador en los dos niveles** (nadie puede ni leerlos desde la pantalla;
+todo pasa por el servidor). **Hay que volver a pegar y publicar las reglas** (`firestore.rules`, o las de Nivel 2 si ya
+las usas) para que ese candado quede puesto. Con las reglas anteriores el checador funciona y detecta lo alterado, pero
+alguien con sesión y conocimientos técnicos podría leer esas ubicaciones o borrar registros. El respaldo general no los
+incluye: las asistencias se descargan en Excel desde el propio Checador.
 
 **Recibir pieza (colección `skus`):** cada pieza recibida aparta un número en `skus/{número de 6 cifras}` antes de
 existir; ese número no se repite ni se vuelve a usar, aunque la pieza se archive o se borre. En Nivel 1 ya funciona sin

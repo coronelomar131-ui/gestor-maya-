@@ -1,0 +1,28 @@
+/* Ventana de escanear (diseno/escaneo.js) */
+.modal-overlay.esc-ventana { z-index: 204; }
+.esc-ventana [hidden] { display: none !important; }
+.esc-ventana .modal-body { display: grid; gap: 10px; }
+.esc-ventana .modal-body > * { min-width: 0; }
+.esc-ventana .btn { width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin: 0; min-height: 50px; }
+.esc-modos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.esc-modos button { min-height: 52px; margin: 0; padding: 6px 4px; cursor: pointer; border-radius: 12px; background: var(--m-relleno); border: 2px solid var(--m-panel-borde); color: var(--m-niebla); font: 700 14px var(--m-f-texto); }
+.esc-modos button[aria-pressed="true"] { border-color: var(--m-faro); background: rgba(59, 188, 212, 0.22); }
+.esc-ayuda { margin: 0; color: var(--m-texto-2); font-size: 14px; }
+.esc-forma { display: flex; gap: 8px; margin: 0; }
+.esc-forma input { flex: 1; min-width: 0; box-sizing: border-box; min-height: 52px; margin: 0; padding: 10px 12px; border-radius: 12px; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--m-panel-borde); color: var(--m-niebla); font: 700 18px var(--m-f-texto); }
+.esc-ventana .esc-forma .btn { width: auto; flex: none; }
+.esc-visor { position: relative; border-radius: var(--m-r); overflow: hidden; background: #000; }
+.esc-visor video { display: block; width: 100% !important; max-height: 42vh; object-fit: cover; }
+.esc-estado { margin: 0; font-size: 14px; color: var(--m-ambar); }
+.esc-estado:empty { display: none; }
+.esc-resultado { display: grid; gap: 8px; }
+.esc-resultado:empty, .esc-hechas:empty { display: none; }
+.esc-pieza { display: grid; gap: 2px; padding: 12px; border-radius: var(--m-r); background: var(--m-relleno); border: 1px solid var(--m-panel-borde); overflow-wrap: anywhere; }
+.esc-pieza strong { font: 800 28px var(--m-f-titulo); }
+.esc-pieza small { color: var(--m-texto-3); }
+.esc-ok, .esc-mal { display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 12px; border-radius: 12px; font-weight: 700; overflow-wrap: anywhere; }
+.esc-ok { background: rgba(61, 214, 140, 0.16); border: 1px solid rgba(61, 214, 140, 0.5); }
+.esc-mal { background: rgba(226, 59, 63, 0.18); border: 1px solid rgba(226, 59, 63, 0.55); color: #ffd9da; }
+.esc-ok .m-icono, .esc-mal .m-icono { flex: none; }
+.esc-ventana .esc-confirmar { min-height: 60px; font-size: 18px; }
+.esc-hechas { margin: 0; padding: 0 0 0 18px; color: var(--m-verde); font-size: 14px; }

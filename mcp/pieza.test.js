@@ -248,3 +248,16 @@ test('el QR de la etiqueta lleva el id solo si la pieza tiene SKU, y api/pieza.j
   assert.equal(datosEtiqueta(producto({ id: 'corto' }), P).k, '');
   assert.equal(enlaceDe('PUE-00001', 'https://x.mx', ''), 'https://x.mx/?pieza=PUE-00001');
 });
+
+test('SKU nuevo MAY- de 8 dígitos; apartada, con incidencia o devuelta no está disponible y no salen datos nuevos', async () => {
+  const privado = { ml: { itemId: 'SECRETO-ml', permalink: 'SECRETO-link' }, reserva: { orden: 'SECRETO-orden', origen: 'ml' }, historial: [{ etapa: 'recibida', por: 'SECRETO-quien' }],
+    incidencia: { motivo: 'SECRETO-motivo' }, catalogoId: 'SECRETO-cat', mlOrdenes: ['SECRETO-o'], salidaPor: 'SECRETO-s' };
+  for (const [etapaPieza, disponible] of [['publicada', true], ['con_fotos', true], ['reservada', false], ['salida', false], ['incidencia', false], ['devuelta', false]]) {
+    normal(Object.assign({ sku: 'MAY-00000487', codigo: 'MAY-00000487', etapaPieza }, privado));
+    const r = await pedir({ pieza: 'MAY-00000487', k: ID });
+    assert.equal(r.codigo, 200);
+    assert.equal(r.cuerpo.pieza.disponible, disponible, etapaPieza);
+    assert.doesNotMatch(JSON.stringify(r.cuerpo), /SECRETO|etapa|reserva|incidencia/);
+  }
+  assert.equal((await pedir({ pieza: 'MAY-000004870', k: ID })).codigo, 404);
+});

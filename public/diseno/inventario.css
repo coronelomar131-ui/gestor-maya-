@@ -391,8 +391,3 @@ button.inv-gal-hoja.con-foto { cursor: zoom-in; }
 .inv-pieza-sku { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .inv-pieza-sku strong { font: 800 30px var(--m-f-titulo); letter-spacing: 0.02em; }
 .inv-pieza-estado { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.inv-etapas { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.inv-etapas button { min-height: 46px; padding: 6px 2px; border-radius: 10px; cursor: pointer; background: var(--m-relleno); border: 1px solid var(--m-panel-borde); color: var(--m-texto-2); font: 600 13.5px var(--m-f-texto); }
-.inv-etapas button[aria-pressed="true"] { background: rgba(59, 188, 212, 0.24); border-color: var(--m-faro); color: var(--m-niebla); }
-.inv-etapas button:disabled { cursor: default; opacity: 0.75; }
-@media (max-width: 420px) { .inv-etapas { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -4,6 +4,8 @@
 // Fotos (hasta 6 por pieza, un documento por foto): la portada es productosFotos/{id del producto}, como siempre;
 // las demás son productosFotos/{id}_{clave} y el producto guarda su orden en "fotosExtra".
 import { icono } from './iconos.js';
+import { htmlFlujo, abrirPaso, ejecutar } from './oficina-inventario-pasos.js';
+import { apartada as apartadaEn } from './oficina-inventario-flujo.js';
 
 const URL_FIRESTORE = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 const COL = 'productos';
@@ -26,7 +28,11 @@ export const CONDICIONES = ['Nuevo original', 'Nuevo genérico', 'Usado', 'Recon
 const MARCAS_DOBLES = ['alfa romeo', 'aston martin', 'land rover', 'mercedes benz', 'great wall', 'general motors'];
 
 export const tipoDe = p => (p.tipo === 'bajo_pedido' ? 'bajo_pedido' : 'existencia');
-export const esDisponible = p => !p.archivado && tipoDe(p) === 'existencia' && num(p.stock) > 0;
+// Etapas y reglas de las piezas con SKU: piezas.js (cargado antes como script normal)
+const reglas = () => globalThis.mayaPiezas || null;
+// Reservada, con salida, con incidencia o devuelta: su existencia solo la mueve el flujo de la pieza
+const apartada = p => !!reglas() && apartadaEn(p, reglas());
+export const esDisponible = p => !p.archivado && tipoDe(p) === 'existencia' && num(p.stock) > 0 && !apartada(p);
 // "Poco stock" solo aplica a piezas de existencia que tienen un mínimo
 export const pocoStock = p => !p.archivado && tipoDe(p) === 'existencia' && num(p.stockMin) > 0 && num(p.stock) <= num(p.stockMin);
 export const MAX_FOTOS = 6;
@@ -34,9 +40,17 @@ export const MAX_FOTOS = 6;
 // Piezas recibidas (pantalla "Recibir pieza" o Pepito): traen SKU propio, estado A/B/C, color y avance
 export const esPieza = p => !!(p && p.sku);
 export const sinPrecio = p => !(Number(p.precio) > 0);
-const etapaDe = p => (esPieza(p) ? p.etapaPieza || 'recibida' : '');
+const etapaDe = p => (esPieza(p) ? (reglas() ? reglas().etapaDe(p) : p.etapaPieza || 'recibida') : '');
 const ESTADO_TEXTO = { A: 'A · La mejor', B: 'B · Regular', C: 'C · La más dañada' };
-const ETAPA_TEXTO = { recibida: 'Recibida', limpia: 'Limpia', con_fotos: 'Con fotos', publicada: 'Publicada' };
+const etapas = () => (reglas() ? reglas().ETAPAS.concat(reglas().APARTE).map(e => [e.clave, e.nombre]) : []);
+const nombreEtapa = clave => (clave && reglas() ? reglas().nombreEtapa(clave) : clave || '');
+// Una pieza con SKU es una sola: su existencia es 0 o 1, y si está apartada no se toca a mano
+export function motivoSinAjuste(p, despues) {
+  if (!esPieza(p)) return '';
+  if (apartada(p) && despues !== num(p.stock)) return p.sku + ' está en "' + nombreEtapa(etapaDe(p)) + '": su existencia se cambia con los botones de avance de la ficha.';
+  if (despues > 1 && despues > num(p.stock)) return p.sku + ' es una sola pieza: la existencia no puede ser mayor que 1. Si llegó otra igual, recíbela aparte.';
+  return '';
+}
 export const extrasDe = p => Array.from(new Set((Array.isArray(p.fotosExtra) ? p.fotosExtra : []).filter(x => typeof x === 'string' && x && x !== p.id && !x.includes('/'))));
 // Todas las fotos de la pieza; la primera es la portada
 export const fotosDe = p => (p.tieneFoto ? [p.id] : []).concat(extrasDe(p));
@@ -87,7 +101,7 @@ function indice(p) {
   if (i) return i;
   const apps = aplicacionesDe(p), oem = listaOem(p.oem);
   i = {
-    texto: norm([p.codigo, p.sku, p.color, p.descripcion, p.marca, p.compatibilidad, p.ubicacion, p.lado, oem.join(' '),
+    texto: norm([p.codigo, p.sku, p.generacion, p.ml && p.ml.itemId, p.color, p.descripcion, p.marca, p.compatibilidad, p.ubicacion, p.lado, oem.join(' '),
       apps.map(a => a.marca + ' ' + a.modelo + ' ' + (a.anioDesde || '') + ' ' + (a.anioHasta || '')).join(' ')].filter(Boolean).join(' ')),
     codigos: [p.codigo, p.sku].concat(oem).map(compacto).filter(Boolean).join(' '),
     apps: apps.map(a => Object.assign({ n: norm(a.marca + ' ' + a.modelo) }, a)),
@@ -285,9 +299,17 @@ export function planImportacion(filas, productos, opciones) {
       const mismo = k === 'aplicaciones' ? textoAplicaciones(antes[k]) === textoAplicaciones(d[k]) : igual(antes[k], d[k]);
       if (!mismo) cambios[k] = d[k];
     });
+    // El Excel no puede saltarse el flujo de una pieza con SKU
+    // (los autos de una ya validada se cambian en su ficha: ahí se vuelve a pedir la validación)
+    const autosFijos = esPieza(p) && cambios.aplicaciones !== undefined && !!(p.validadaEn || etapaDe(p) === 'validada');
+    if (autosFijos) { delete cambios.aplicaciones; delete cambios.compatibilidad; }
+    const noAjusta = cambios.stock !== undefined ? motivoSinAjuste(p, cambios.stock) : '';
+    if (noAjusta) delete cambios.stock;
     r.cambios = cambios;
     r.accion = Object.keys(cambios).length ? 'actualizar' : 'igual';
     if (p.archivado) r.motivo = 'Está archivada (seguirá archivada)';
+    if (noAjusta) { r.motivo = 'No se cambian sus existencias: ' + noAjusta; if (r.accion === 'igual') r.accion = 'omitida'; }
+    if (autosFijos) { r.motivo = [r.motivo, 'No se cambian sus autos porque ya están validados: hazlo en la ficha de ' + p.sku + '.'].filter(Boolean).join(' '); if (r.accion === 'igual') r.accion = 'omitida'; }
     return r;
   });
 }
@@ -433,6 +455,7 @@ function montar() {
       <div class="inv-botones">
         <button type="button" class="btn btn-primary" data-accion="nueva" id="inv-nueva" onclick="mayaInventario.nueva('modal-producto')">${icono('plus', 18)}<span>Agregar pieza</span></button>
         <button type="button" class="btn btn-secondary inv-recibir" data-ir="recibir" hidden>${icono('camera', 17)}<span>Recibir pieza</span></button>
+        <button type="button" class="btn btn-secondary" data-accion="escanear">${icono('search', 17)}<span>Escanear</span></button>
         <button type="button" class="btn btn-secondary" data-accion="filtros" aria-expanded="false" aria-controls="inv-filtros">${icono('filter', 17)}<span>Filtros</span><b class="inv-cuenta-filtros" hidden></b></button>
         <div class="inv-vistas" role="group" aria-label="Cómo ver las piezas">
           <button type="button" data-vista="tarjetas" title="Tarjetas con foto" aria-label="Ver tarjetas">${icono('layout-grid', 18)}</button>
@@ -542,6 +565,7 @@ function montar() {
   function etiqueta(p) {
     if (p.archivado) return ['gris', 'Archivada'];
     if (tipoDe(p) === 'bajo_pedido') return ['azul', 'Bajo pedido'];
+    if (apartada(p)) { const e = etapaDe(p); return [e === 'reservada' ? 'ambar' : e === 'salida' ? 'gris' : 'rojo', e === 'salida' ? 'Ya salió' : nombreEtapa(e)]; }
     if (num(p.stock) <= 0) return ['rojo', 'Agotada'];
     if (pocoStock(p)) return ['ambar', 'Poco stock'];
     return ['verde', 'Disponible'];
@@ -550,7 +574,7 @@ function montar() {
   function htmlTarjeta(p) {
     const [color, nombre] = etiqueta(p);
     const autos = autosDe(p);
-    const editar = puedeEditar() && !p.archivado;
+    const editar = puedeEditar() && !p.archivado && !apartada(p);
     const n = fotosDe(p).length;
     return `
       <div class="inv-foto" ${n ? 'data-foto="' + esc(p.id) + '"' : ''}>
@@ -563,7 +587,7 @@ function montar() {
         <div class="inv-meta">${p.codigo ? '<code>' + esc(p.codigo) + '</code>' : '<code class="vacio">Sin código</code>'}${p.marca ? '<span>' + esc(p.marca) + '</span>' : ''}</div>
         <h3><button type="button" data-ficha>${esc(p.descripcion || 'Sin descripción')}</button></h3>
         <p class="inv-autos">${esc(autos) || '&nbsp;'}</p>
-        <p class="inv-donde">${p.ubicacion ? icono('map-pin', 14) + esc(p.ubicacion) : ''}${p.lado ? '<span>' + esc(p.lado) + '</span>' : ''}${p.color ? '<span>' + esc(p.color) + '</span>' : ''}${esPieza(p) ? '<span class="inv-etapa">' + esc(ETAPA_TEXTO[etapaDe(p)] || etapaDe(p)) + '</span>' : ''}</p>
+        <p class="inv-donde">${p.ubicacion ? icono('map-pin', 14) + esc(p.ubicacion) : ''}${p.lado ? '<span>' + esc(p.lado) + '</span>' : ''}${p.color ? '<span>' + esc(p.color) + '</span>' : ''}${esPieza(p) ? '<span class="inv-etapa">' + esc(nombreEtapa(etapaDe(p))) + '</span>' : ''}</p>
         <div class="inv-pie">
           ${sinPrecio(p) ? '<strong class="inv-sinprecio">Sin precio</strong>' : '<strong>' + dinero(p.precio) + '</strong>'}
           <div class="inv-stock ${color}">
@@ -574,7 +598,7 @@ function montar() {
         </div>
       </div>`;
   }
-  const firma = p => JSON.stringify([p.codigo, p.descripcion, p.marca, p.compatibilidad, p.aplicaciones, p.ubicacion, p.lado, p.precio, p.stock, p.stockMin, p.tipo, p.archivado, p.tieneFoto, p.fotoEn, p.fotosExtra, p.sku, p.estadoPieza, p.color, p.etapaPieza, puedeEditar()]);
+  const firma = p => JSON.stringify([p.codigo, p.descripcion, p.marca, p.compatibilidad, p.aplicaciones, p.ubicacion, p.lado, p.precio, p.stock, p.stockMin, p.tipo, p.archivado, p.tieneFoto, p.fotoEn, p.fotosExtra, p.sku, p.estadoPieza, p.color, p.etapaPieza, p.etiquetaPendiente, puedeEditar()]);
   const tarjetas = new Map(); // id → { el, firma }: lo que no cambió no se vuelve a dibujar
   function tarjetaDe(p, orden) {
     const f = firma(p);
@@ -636,7 +660,7 @@ function montar() {
     llenarSelect('modelo', unicos(apps.filter(a => !estado.auto || norm(a.marca) === estado.auto).map(a => a.modelo)), 'Todos');
     const hay = lista.some(esPieza);
     llenarSelect('estadoPieza', hay ? Object.entries(ESTADO_TEXTO) : [], 'Todos');
-    llenarSelect('etapa', hay ? Object.entries(ETAPA_TEXTO) : [], 'Todos');
+    llenarSelect('etapa', hay ? etapas() : [], 'Todos');
     $('[data-filtro="orden"]', raiz).value = estado.orden;
     const activos = ['marca', 'auto', 'modelo', 'anio', 'estadoPieza', 'etapa'].filter(k => estado[k]).length;
     const b = $('.inv-cuenta-filtros', raiz);
@@ -771,6 +795,7 @@ function montar() {
       case 'mas': masPiezas(); break;
       case 'ver-poco': estado.filtro = 'poco'; reiniciar(); break;
       case 'exportar': exportar(b); break;
+      case 'escanear': if (window.mayaEscaneo) window.mayaEscaneo.abrir('ver'); break;
       case 'importar': abrirImportar(); break;
     }
   });
@@ -833,6 +858,7 @@ function montar() {
     if (despues < 0 && !(despues > antes)) throw errorNegocio('No alcanza: solo hay ' + antes + '. Las existencias no pueden quedar en negativo.');
     return despues;
   };
+  const revisarPieza = (p, despues) => { const m = motivoSinAjuste(p, despues); if (m) throw errorNegocio(m); };
   // Con transacción si el SDK real es el mismo que usa la app; si no, lectura y escritura normales
   async function transaccion() {
     try {
@@ -849,6 +875,7 @@ function montar() {
           if (!snap.exists()) throw errorNegocio('Esa pieza ya no existe');
           const p = Object.assign({}, snap.data(), { id });
           const antes = num(p.stock), despues = calcular(antes, cambio);
+          revisarPieza(p, despues);
           t.update(ref(COL, id), Object.assign({ stock: despues }, sello()));
           if (despues !== antes) t.set(ref(COL_MOV, nuevoId()), movimiento(p, 'ajuste', antes, despues, motivo, nota));
           return { antes, despues, historial: true };
@@ -861,6 +888,7 @@ function montar() {
     if (!snap.exists()) throw errorNegocio('Esa pieza ya no existe');
     const p = Object.assign({}, snap.data(), { id });
     const antes = num(p.stock), despues = calcular(antes, cambio);
+    revisarPieza(p, despues);
     await window.updateDoc(ref(COL, id), Object.assign({ stock: despues }, sello()));
     let historial = true;
     if (despues !== antes) historial = await anotar(movimiento(p, 'ajuste', antes, despues, motivo, nota));
@@ -880,6 +908,7 @@ function montar() {
   function abrirAjuste(id, modo) {
     const p = porId(id);
     if (!p || !puedeEditar()) return;
+    if (apartada(p)) return avisar(motivoSinAjuste(p, num(p.stock) + 1), 'info');
     const mio = ++turnoAjuste;
     let actual = modo || 'entrada';
     vAjuste.cuerpo.innerHTML = `
@@ -934,7 +963,7 @@ function montar() {
 
   // ── Ficha ──
   let fichaId = null, fichaFirma = '', fichaFoto = 0, galFicha = null, galZoom = null;
-  const firmaFicha = p => JSON.stringify(camposDe(p)) + p.archivado + firmaFotos(p) + JSON.stringify([p.sku, p.estadoPieza, p.color, p.etapaPieza, p.etiquetaPendiente, p.detalle]);
+  const firmaFicha = p => JSON.stringify(camposDe(p)) + p.archivado + firmaFotos(p) + JSON.stringify([p.sku, p.estadoPieza, p.color, p.etapaPieza, p.etiquetaPendiente, p.detalle, p.etiquetaConfirmadaEn, p.impresiones, p.ml, p.reserva, p.incidencia, p.salidaEn, p.validadaEn, (p.historial || []).length, rol()]);
 
   // Galería: se desliza con el dedo, con las flechas o tocando una miniatura. Las fotos se piden al abrirla.
   function galeria(caja, p, op) {
@@ -1044,16 +1073,14 @@ function montar() {
     pintarFicha();
     cargarHistorial(fichaId);
   }
-  // Lo propio de una pieza recibida: SKU, estado, color, avance (un toque) y etiqueta
+  // Lo propio de una pieza recibida: SKU, estado, color, avance (siguiente paso e historial) y etiqueta
   function htmlPieza(p, editar) {
     if (!esPieza(p)) return '';
-    const etapa = etapaDe(p);
     const grado = p.estadoPieza ? '<span class="inv-grado g-' + esc(p.estadoPieza) + '">' + esc(p.estadoPieza) + '</span><b>' + esc(ESTADO_TEXTO[p.estadoPieza] || '') + '</b>' : '';
     return '<section class="inv-pieza"><div class="inv-pieza-sku"><strong>' + esc(p.sku) + '</strong><button type="button" class="btn btn-secondary btn-sm" data-copiar="' + esc(p.sku) + '">Copiar SKU</button></div>' +
       '<p class="inv-pieza-estado">' + grado + (p.color ? '<span>Color ' + esc(String(p.color).toLowerCase()) + '</span>' : '') + '</p>' +
-      '<h4>Avance</h4><div class="inv-etapas" role="group" aria-label="Avance de la pieza">' + Object.entries(ETAPA_TEXTO).map(([k, n]) =>
-        '<button type="button" data-f="etapa" data-etapa="' + k + '" aria-pressed="' + (k === etapa) + '"' + (editar && !p.archivado ? '' : ' disabled') + '>' + n + '</button>').join('') + '</div>' +
-      '<button type="button" class="btn btn-secondary inv-pieza-etiqueta" data-f="etiqueta">' + icono('printer', 17) + '<span>' + (p.etiquetaPendiente ? 'Imprimir etiqueta (pendiente)' : 'Reimprimir etiqueta') + '</span></button>' +
+      '<h4>Avance</h4><div class="oi-flujo">' + (reglas() ? htmlFlujo(p, editar && !p.archivado) : '') + '</div>' +
+      (editar ? '<button type="button" class="btn btn-secondary inv-pieza-etiqueta" data-f="etiqueta">' + icono('printer', 17) + '<span>' + (p.etiquetaPendiente ? 'Imprimir etiqueta (pendiente)' : 'Reimprimir etiqueta') + '</span></button>' : '') +
       (p.detalle ? '<h4>Daños o detalles</h4><p class="inv-compat">' + esc(p.detalle) + '</p>' : '') +
       (p.recibidoEn ? '<p class="inv-suave">Recibida: ' + esc(fechaCorta(p.recibidoEn)) + (p.recibidoPor ? ' por ' + esc(p.recibidoPor) : '') + (p.origen === 'pepito' ? ' (por Pepito)' : '') + '</p>' : '') + '</section>';
   }
@@ -1077,7 +1104,7 @@ function montar() {
         <div class="${color}"><span>Existencias</span><strong>${d.stock.toLocaleString('es-MX')}</strong>${d.stockMin ? '<small>mínimo ' + d.stockMin + '</small>' : ''}</div>
         ${esAdmin() ? '<div><span>Costo de referencia</span><strong>' + (d.costoRef ? dinero(d.costoRef) : '—') + '</strong>' + (margen ? '<small>ganancia ' + margen + '</small>' : '') + '</div>' : ''}
       </div>
-      ${editar && !p.archivado ? '<div class="inv-ajuste-rapido"><button type="button" class="btn btn-secondary" data-f="salida">− Salida</button><button type="button" class="btn btn-secondary" data-f="entrada">+ Entrada</button></div>' : ''}
+      ${editar && !p.archivado && !apartada(p) ? '<div class="inv-ajuste-rapido"><button type="button" class="btn btn-secondary" data-f="salida">− Salida</button><button type="button" class="btn btn-secondary" data-f="entrada">+ Entrada</button></div>' : ''}
       <dl class="inv-datos">
         ${fila('Ubicación', d.ubicacion)}${fila('Lado', d.lado)}${fila('Condición', d.condicion)}
         ${fila('Tipo', d.tipo === 'bajo_pedido' ? 'Bajo pedido' : 'En existencia')}${fila('Proveedor', d.proveedor)}${fila('Clase', d.clase)}
@@ -1125,19 +1152,12 @@ function montar() {
     if (accion === 'archivar' || accion === 'restaurar') return archivar(b, p, accion === 'archivar');
     if (accion === 'borrar') return borrar(b, p);
     if (accion === 'etiqueta') return window.mayaRecibir ? window.mayaRecibir.imprimir([p.id]) : avisar('Todavía no carga la impresión de etiquetas. Intenta otra vez.', 'info');
-    if (accion === 'etapa') {
-      const etapa = b.dataset.etapa;
-      if (!puedeEditar() || etapa === etapaDe(p)) return;
-      conBoton(b, 'Guardando…', async () => {
-        await window.updateDoc(ref(COL, p.id), Object.assign({ etapaPieza: etapa }, sello()));
-        avisar('Avance: ' + ETAPA_TEXTO[etapa], 'success');
-      });
-    }
+    if (accion === 'paso' && puedeEditar()) return abrirPaso(p.id, b.dataset.paso, { alTerminar: () => { if (fichaId === p.id) cargarHistorial(p.id); } });
   });
 
   function archivar(boton, p, si) {
     const nombre = p.descripcion || p.codigo || 'esta pieza';
-    if (si && !window.confirm('¿Archivar "' + nombre + '"?\n\nDeja de salir en el inventario, pero no se borra: la encuentras en el filtro Archivadas.' + (num(p.stock) ? '\n\nOjo: todavía tiene ' + num(p.stock) + ' en existencia.' : ''))) return;
+    if (si && !window.confirm('¿Archivar "' + nombre + '"?\n\nDeja de salir en el inventario, pero no se borra: la encuentras en el filtro Archivadas.' + (num(p.stock) ? '\n\nOjo: todavía tiene ' + num(p.stock) + ' en existencia.' : '') + (esPieza(p) && etapaDe(p) === 'reservada' ? '\n\nOjo: está RESERVADA.' : ''))) return;
     conBoton(boton, 'Guardando…', async () => {
       await window.updateDoc(ref(COL, p.id), Object.assign({ archivado: si }, sello()));
       if (fichaId === p.id) cerrar(vFicha.id);
@@ -1226,7 +1246,7 @@ function montar() {
       </div>
       <div class="inv-tres">
         ${campo('inv-f-precio', 'Precio de venta ($)', d.precio, 'type="number" inputmode="decimal" min="0" step="0.01" placeholder="0.00"')}
-        ${campo('inv-f-stock', 'Existencias', d.stock, 'type="number" inputmode="numeric" min="0" step="1" placeholder="0"')}
+        ${campo('inv-f-stock', pieza && apartada(original) ? 'Existencias (por su avance)' : 'Existencias', d.stock, 'type="number" inputmode="numeric" min="0" step="1" placeholder="0"' + (pieza && apartada(original) ? ' readonly' : ''))}
         ${campo('inv-f-stockMin', 'Mínimo para avisar', d.stockMin, 'type="number" inputmode="numeric" min="0" step="1" placeholder="0"')}
       </div>
       ${original ? '<p class="inv-suave">Si cambias las existencias aquí, queda anotado en los movimientos.</p>' : ''}
@@ -1464,6 +1484,7 @@ function montar() {
           datos.descripcion = datos.descripcion.slice(0, -cola.length) + (datos.color ? ', color ' + datos.color.toLowerCase() : '');
         }
       }
+      if (pieza && datos.stock !== antes.stock) { const m = motivoSinAjuste(porId(id) || original, datos.stock); if (m) errores.push(m); }
       if (!datos.descripcion) errores.unshift('Escribe la descripción');
       return { datos, errores };
     }
@@ -1605,6 +1626,14 @@ function montar() {
           // Solo se escriben los campos que cambiaron, para no pisar cambios de otra persona
           const cambios = {};
           Object.keys(datos).forEach(k => { if (k !== 'stock' && !igual(datos[k], antes[k])) cambios[k] = datos[k]; });
+          // Pieza con SKU a la que le cambian los autos: su validación ya no vale (primero se quita; si falla, no se guarda)
+          if (original.sku && cambios.aplicaciones && textoAplicaciones(antes.aplicaciones) !== textoAplicaciones(datos.aplicaciones)) {
+            const actual = porId(id) || original;
+            if (actual.validadaEn || etapaDe(actual) === 'validada') await ejecutar(id, 'cambio_autos');
+            // La generación anotada era la del carro anterior
+            const carro = l => { const a = (l || [])[0] || {}; return norm(a.marca + ' ' + a.modelo); };
+            if (actual.generacion && carro(antes.aplicaciones) !== carro(datos.aplicaciones)) Object.assign(cambios, { generacion: '', catalogoId: '' });
+          }
           if (Object.keys(cambios).length) await window.updateDoc(ref(COL, id), Object.assign(cambios, sello()));
           if (datos.stock !== antes.stock) {
             const r = await ajustar(id, { delta: datos.stock - antes.stock }, 'Corrección al editar', '');
@@ -1651,7 +1680,7 @@ function montar() {
       ['Existencias', 12, d => d.stock, '#,##0'], ['Mínimo', 10, d => d.stockMin, '#,##0'], ['Precio', 13, d => d.precio, '"$"#,##0.00']
     ];
     if (esAdmin()) cols.push(['Costo de referencia', 18, d => d.costoRef || '', '"$"#,##0.00']);
-    const extras = conPiezas ? [['SKU de pieza', 14, d => d.sku], ['Estado de pieza', 16, d => d.estadoPieza], ['Color', 12, d => d.color], ['Avance', 12, d => ETAPA_TEXTO[d.etapa] || ''], ['Detalle de la pieza', 30, d => d.detalle]] : [];
+    const extras = conPiezas ? [['SKU de pieza', 14, d => d.sku], ['Estado de pieza', 16, d => d.estadoPieza], ['Color', 12, d => d.color], ['Avance', 17, d => nombreEtapa(d.etapa)], ['Publicación ML', 18, d => d.mlId], ['Reserva', 24, d => d.reserva], ['Detalle de la pieza', 30, d => d.detalle]] : [];
     return cols.concat([
       ['Ubicación', 16, d => d.ubicacion], ['Códigos alternos', 24, d => d.oem.join(', ')], ['Aplicaciones', 38, d => textoAplicaciones(d.aplicaciones)],
       ['Compatibilidad', 32, d => d.compatibilidad], ['Lado', 16, d => d.lado], ['Condición', 16, d => d.condicion], ['Proveedor', 20, d => d.proveedor], ['Clase', 8, d => d.clase]
@@ -1669,7 +1698,7 @@ function montar() {
   }
   async function generarExcel(lista, nombre) {
     const cols = columnasExcel(lista.some(esPieza));
-    const filas = lista.map(p => { const d = Object.assign(camposDe(p), { sku: texto(p.sku), estadoPieza: texto(p.estadoPieza), color: texto(p.color), etapa: etapaDe(p), detalle: texto(p.detalle) }); return cols.map(c => c[2](d)); });
+    const filas = lista.map(p => { const d = Object.assign(camposDe(p), { sku: texto(p.sku), estadoPieza: texto(p.estadoPieza), color: texto(p.color), etapa: etapaDe(p), mlId: texto(p.ml && p.ml.itemId), reserva: texto(p.reserva && (p.reserva.orden || p.reserva.ventaId)), detalle: texto(p.detalle) }); return cols.map(c => c[2](d)); });
     try {
       const ExcelJS = await window.cargarExcelJS();
       const libro = new ExcelJS.Workbook();
@@ -1844,10 +1873,12 @@ function montar() {
     refrescar,
     nueva: () => abrirForm(),
     abrir: abrirFicha,
+    // Desde el flujo de la pieza (agregar fotos, corregir autos)
+    editar: id => abrirForm(id),
     ajustar: abrirAjuste,
     buscar(q) { estado.q = String(q || ''); $('#inv-q', raiz).value = estado.q; estado.filtro = 'todas'; reiniciar(); },
     // Desde "Recibir pieza": ver las que van en cierta etapa
-    filtrar(f) { limpiar(); estado.etapa = f.etapa || ''; estado.filtro = 'disponibles'; $('#inv-filtros', raiz).hidden = false; reiniciar(); }
+    filtrar(f) { limpiar(); estado.etapa = f.etapa || ''; $('#inv-filtros', raiz).hidden = false; reiniciar(); }
   };
   pintar();
   // Si los datos ya habían llegado vacíos antes de cargar este archivo

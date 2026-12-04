@@ -33,7 +33,7 @@ function base() {
     fallaEscritura: null, // (coleccion, id) => true para simular que no se puede guardar
     revisaFalla(c, id) { if (this.fallaEscritura && this.fallaEscritura(c, id)) throw new Error('UNAVAILABLE: simulado'); },
     async leerColeccion(c) { return [...col(c)].map(([id, d]) => Object.assign({ id }, copia(d))); },
-    async buscarIgual(c, k, v) { return (await this.leerColeccion(c)).filter(d => d[k] === v); },
+    async buscarIgual(c, k, v) { return [...col(c)].map(([id, d]) => Object.assign({ id }, copia(d))).filter(d => k.split('.').reduce((o, x) => (o == null ? undefined : o[x]), d) === v); },
     async obtener(c, id) { await dormir(1); const d = col(c).get(String(id)); return d ? copia(d) : null; },
     async guardar(c, id, d) { revisar(d, ''); this.revisaFalla(c, id); col(c).set(id, copia(d)); },
     async agregar(c, d) { revisar(d, ''); const id = 'n' + (++n); col(c).set(id, copia(d)); return id; },

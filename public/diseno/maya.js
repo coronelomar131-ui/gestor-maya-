@@ -15,6 +15,7 @@ const escapar = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':
 // ── Módulos. Los permisos son los mismos que showModule() en index.html: si cambian allá, cámbialos aquí ──
 const MODULOS = [
   { id: 'dashboard', nombre: 'Resumen', corto: 'Resumen', icono: 'layout-dashboard', grupo: 'Principal', desc: 'Cómo va el negocio hoy' },
+  { id: 'checador', nombre: 'Checador', corto: 'Checador', icono: 'clock', grupo: 'Principal', desc: 'Checa tu entrada y salida en la oficina' },
   { id: 'pepito', nombre: 'Pepito', corto: 'Pepito', icono: 'bot', grupo: 'Principal', desc: 'Pídele consultas y tareas a Pepito' },
   { id: 'oficina', nombre: 'Oficina virtual', corto: 'Oficina', icono: 'building', grupo: 'Principal', desc: 'Cada área y su trabajo pendiente' },
   { id: 'notas-entrega', nombre: 'Notas de entrega', corto: 'Notas', icono: 'clipboard-check', grupo: 'Ventas', desc: 'Crea, busca y descarga notas de entrega' },
@@ -27,6 +28,7 @@ const MODULOS = [
   { id: 'busqueda-ventas', nombre: 'Buscar ventas', corto: 'Buscar', icono: 'search', grupo: 'Ventas', desc: 'Encuentra ventas por siniestro, cliente o monto' },
   { id: 'documentos', nombre: 'Documentos', corto: 'Documentos', icono: 'folder-open', grupo: 'Ventas', desc: 'Notas de venta y facturas' },
   { id: 'recibir', nombre: 'Recibir pieza', corto: 'Recibir', icono: 'camera', grupo: 'Almacén', desc: 'Foto, SKU y etiqueta de cada pieza que llega' },
+  { id: 'oficina-inventario', nombre: 'Oficina de inventario', corto: 'Almacén', icono: 'list-checks', grupo: 'Almacén', desc: 'Entradas, pendientes y alertas de las piezas' },
   { id: 'inventario', nombre: 'Inventario', corto: 'Inventario', icono: 'package', grupo: 'Almacén', desc: 'Piezas, precios y existencias' },
   { id: 'compras', nombre: 'Compras', corto: 'Compras', icono: 'shopping-cart', grupo: 'Almacén', desc: 'Costos de compra y utilidad por lote' },
   { id: 'proveedores', nombre: 'Proveedores', corto: 'Proveedores', icono: 'factory', grupo: 'Almacén', desc: 'Quién te surte y cómo contactarlo' },
@@ -47,11 +49,11 @@ const PERMISOS = MODULOS.reduce((o, m) => {
 }, {});
 window.__permisosMaya = PERMISOS;
 const FIJADOS_INICIALES = {
-  admin: ['dashboard', 'oficina', 'pepito', 'notas-entrega', 'ventas', 'facturacion', 'cobranza', 'reportes'],
-  facturacion: ['dashboard', 'oficina', 'facturacion', 'cobranza', 'seguimiento', 'pepito'],
-  entregas: ['seguimiento', 'envios', 'entregas', 'oficina', 'pepito'],
-  vendedor: ['dashboard', 'pepito', 'notas-entrega', 'ventas', 'clientes', 'cotizaciones'],
-  almacen: ['recibir', 'dashboard', 'inventario', 'pepito', 'seguimiento', 'notas-entrega', 'compras', 'envios']
+  admin: ['dashboard', 'checador', 'oficina', 'pepito', 'notas-entrega', 'ventas', 'facturacion', 'cobranza'],
+  facturacion: ['dashboard', 'checador', 'oficina', 'facturacion', 'cobranza', 'seguimiento', 'pepito'],
+  entregas: ['seguimiento', 'checador', 'envios', 'entregas', 'oficina', 'pepito'],
+  vendedor: ['dashboard', 'checador', 'pepito', 'notas-entrega', 'ventas', 'clientes', 'cotizaciones'],
+  almacen: ['recibir', 'checador', 'dashboard', 'inventario', 'pepito', 'seguimiento', 'notas-entrega', 'compras']
 };
 const MAX_FIJADOS = 8;
 const EN_BARRA = 4;
@@ -90,6 +92,8 @@ function fijados() {
   let lista = Array.isArray(prefs.datos.fijados) ? prefs.datos.fijados : (FIJADOS_INICIALES[rol()] || FIJADOS_INICIALES.vendedor);
   // Quien ya tenía su menú acomodado: a almacén le aparece "Recibir" de primero (hasta que mueva sus fijados)
   if (rol() === 'almacen' && Array.isArray(prefs.datos.fijados) && !tourVisto('recibirFijado') && !lista.includes('recibir')) lista = ['recibir'].concat(lista);
+  // Y el checador a todos, en la barra de abajo (a un toque)
+  if (Array.isArray(prefs.datos.fijados) && !tourVisto('checadorFijado') && !lista.includes('checador')) lista = lista.slice(0, 1).concat('checador', lista.slice(1));
   lista = lista.filter((id, i) => validos.has(id) && lista.indexOf(id) === i).slice(0, MAX_FIJADOS);
   return lista;
 }
@@ -100,7 +104,7 @@ function alternarFijado(id) {
   else if (lista.length >= MAX_FIJADOS) { window.toast && window.toast('Puedes fijar hasta ' + MAX_FIJADOS + ' módulos. Quita uno para agregar otro.', 'info'); return; }
   else lista.push(id);
   prefs.datos.fijados = lista;
-  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1 });
+  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1, checadorFijado: 1 });
   guardarPrefs();
   pintarTodo();
   const m = porId(id);
@@ -432,7 +436,7 @@ function pintarResumen() {
   htmlOficina = '';
   let acc = $('#m-accesos');
   if (!acc) { acc = crear('section', 'm-accesos'); acc.id = 'm-accesos'; acc.setAttribute('aria-label', 'Tus accesos'); cab.after(acc); }
-  const fij = fijados().filter(id => id !== 'dashboard');
+  const fij = fijados().filter(id => id !== 'dashboard' && id !== 'checador'); // el checador ya tiene su botón arriba
   acc.classList.toggle('editando', editandoAccesos);
   // Recibir pieza: botón grande arriba del Resumen para quien puede recibir
   let recibir = $('.m-recibir', mod);
@@ -441,6 +445,14 @@ function pintarResumen() {
   if (recibir) {
     recibir.hidden = !puedeRecibir;
     recibir.innerHTML = icono('camera', 28) + '<span><b>Recibir pieza</b><small>Foto, SKU y etiqueta</small></span>' + icono('chevron-right', 22);
+  }
+  // Checador a un toque, arriba de todo
+  if ((PERMISOS.checador || []).includes(rol()) && !$('.m-ir-checador', mod)) {
+    const checar = crear('button', 'm-ir-checador');
+    checar.type = 'button';
+    checar.dataset.ir = 'checador';
+    checar.innerHTML = icono('clock', 22) + '<span><b>Checador</b><small>Entrada y salida</small></span>' + icono('chevron-right', 20);
+    cab.after(checar);
   }
   acc.innerHTML = `
     <div class="m-seccion-cab"><h3>Tus accesos</h3>
@@ -462,7 +474,7 @@ function pintarResumen() {
       <div class="m-acceso-celda"><button type="button" class="m-acceso m-agregar" data-accion="abrir-hoja"><span class="m-acceso-icono">${icono('plus', 21)}</span><span><b>Agregar</b><small>Fija otro módulo</small></span></button></div>
     </div>
     ${editandoAccesos ? '<p class="m-ayuda-fijar">Arrastra para cambiar el orden. La equis quita un acceso; con Agregar sumas otro.</p>' : ''}`;
-  if (editandoAccesos) hacerOrdenable($('.m-accesos-grid', acc), '.m-acceso-celda[data-mod]', orden => ordenarFijados(['dashboard'].filter(x => fijados().includes(x)).concat(orden)));
+  if (editandoAccesos) hacerOrdenable($('.m-accesos-grid', acc), '.m-acceso-celda[data-mod]', orden => ordenarFijados(['dashboard', 'checador'].filter(x => fijados().includes(x)).concat(orden)));
 }
 let refresco = 0;
 let htmlOficina = '';
@@ -490,7 +502,7 @@ function ordenarFijados(orden) {
   const nuevo = orden.filter(id => actuales.includes(id));
   actuales.forEach(id => { if (!nuevo.includes(id)) nuevo.push(id); });
   prefs.datos.fijados = nuevo;
-  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1 });
+  prefs.datos.tours = Object.assign({}, prefs.datos.tours, { recibirFijado: 1, checadorFijado: 1 });
   guardarPrefs();
   pintarMenu();
   pintarBarra();

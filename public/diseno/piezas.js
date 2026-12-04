@@ -49,12 +49,20 @@
     { clave: 'B', nombre: 'B · Regular', ayuda: 'Con detalles' },
     { clave: 'C', nombre: 'C · La más dañada', ayuda: 'Daño notable o necesita reparación' }
   ];
-  // Avance de la pieza. Publicar en Mercado Libre se hace a mano; aquí solo se marca.
+  // Camino de la pieza (proyecto Nenuquito). Publicar en Mercado Libre se hace a mano; aquí se registra y se liga.
   const ETAPAS = [
     { clave: 'recibida', nombre: 'Recibida' },
-    { clave: 'limpia', nombre: 'Limpia' },
-    { clave: 'con_fotos', nombre: 'Con fotos' },
-    { clave: 'publicada', nombre: 'Publicada' }
+    { clave: 'etiquetada', nombre: 'Etiquetada' },
+    { clave: 'fotos_listas', nombre: 'Fotos listas' },
+    { clave: 'validada', nombre: 'Validada' },
+    { clave: 'publicada', nombre: 'Publicada' },
+    { clave: 'reservada', nombre: 'Reservada' },
+    { clave: 'salida', nombre: 'Salida confirmada' }
+  ];
+  // Rutas aparte del camino normal
+  const APARTE = [
+    { clave: 'incidencia', nombre: 'Con incidencia' },
+    { clave: 'devuelta', nombre: 'Devuelta' }
   ];
   const limpio = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   const sinAcentos = s => limpio(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -67,7 +75,33 @@
 
   // El número es único en todo el almacén (no por tipo): se aparta creando skus/{idNumero(n)} antes de guardar la pieza
   const idNumero = n => String(n).padStart(6, '0');
-  const skuDe = (prefijo, n) => prefijo + '-' + String(n).padStart(5, '0');
+  // SKU permanente: MAY-00000487. No depende del tipo ni cambia nunca. Las piezas con SKU anterior (PUE-00001) lo conservan
+  const skuDe = (prefijo, n) => 'MAY-' + String(n).padStart(8, '0');
+  const SKU_VALIDO = /^[A-Z]{3}-\d{5,8}$/;
+
+  // Etapa de una pieza, entendiendo los nombres anteriores ("limpia", "con_fotos")
+  function etapaDe(p) {
+    const e = p && p.etapaPieza;
+    if (e === 'con_fotos') return 'fotos_listas';
+    if (e === 'limpia') return p.etiquetaPendiente === false ? 'etiquetada' : 'recibida';
+    return ETAPAS.concat(APARTE).some(x => x.clave === e) ? e : 'recibida';
+  }
+  const nombreEtapa = clave => (ETAPAS.concat(APARTE).find(x => x.clave === clave) || {}).nombre || clave;
+  // ¿Se puede pasar de una etapa a otra sin motivo? Avanzar sí; publicar exige validada; la salida sale de una pieza
+  // etiquetada o más adelante. Regresar, saltarse la validación o salir de incidencia/devuelta es corrección con motivo (solo Dirección).
+  function puedePasar(de, a) {
+    const orden = ETAPAS.map(x => x.clave);
+    if (a === 'incidencia') return de !== 'incidencia';
+    if (a === 'devuelta') return de === 'salida';
+    const i = orden.indexOf(de), j = orden.indexOf(a);
+    if (i < 0 || j < 0 || j <= i) return false;
+    if (a === 'publicada') return de === 'validada';
+    if (a === 'reservada') return i >= orden.indexOf('etiquetada');
+    if (a === 'salida') return i >= orden.indexOf('etiquetada');
+    return true;
+  }
+  // Una pieza reservada, entregada, con incidencia o devuelta (sin revisar) no se puede vender otra vez
+  const disponible = p => !!p && !p.archivado && p.tipo !== 'bajo_pedido' && Number(p.stock) > 0 && !['reservada', 'salida', 'incidencia', 'devuelta'].includes(etapaDe(p));
 
   // Años del carro: "2018", "18", "2011 al 2016", "11 al 16", "2011-16"… → { desde, hasta }. Si no se entiende, null
   function leerAnios(v, hoy = new Date().getFullYear()) {
@@ -76,6 +110,24 @@
     const completo = s => (s.length === 4 ? Number(s) : Number(s) + (Number(s) <= (hoy + 2) % 100 ? 2000 : 1900));
     const desde = completo(m[1]), hasta = m[2] ? completo(m[2]) : desde;
     return desde >= 1950 && hasta >= desde && hasta <= hoy + 2 ? { desde, hasta } : null;
+  }
+
+  // ── Catálogo de vehículos (colección catalogo_vehiculos) ──
+  // { marca, modelo, generacion, alias: [], anioDesde, anioHasta, validado, activo, notas }
+  // Devuelve las entradas cuyo modelo, generación o alias aparecen completos en el texto, las más específicas primero.
+  // Solo las "validado: true" se pueden usar como dato cierto; si hay cero o varias, hay que preguntar.
+  function buscarEnCatalogo(texto, lista, anio) {
+    const q = ' ' + sinAcentos(texto).replace(/[^a-z0-9]+/g, ' ') + ' ';
+    const esta = t => { const x = sinAcentos(t).replace(/[^a-z0-9]+/g, ' ').trim(); return x && q.includes(' ' + x + ' ') ? x.length : 0; };
+    const hallados = (lista || []).filter(v => v && v.activo !== false).map(v => {
+      const gen = limpio(v.generacion);
+      const alias = Math.max(0, ...[].concat(v.alias || []).map(esta));
+      const conGen = gen ? esta(v.modelo + ' ' + gen) : 0;
+      const puntos = conGen ? 1000 + conGen : alias ? 500 + alias : esta(v.modelo);
+      return { v, puntos };
+    }).filter(x => x.puntos && (!anio || !x.v.anioDesde || (anio >= x.v.anioDesde && anio <= (x.v.anioHasta || anio))));
+    const mejor = Math.max(0, ...hallados.map(x => x.puntos));
+    return hallados.filter(x => x.puntos === mejor).map(x => x.v);
   }
 
   const enGenero = (lado, genero) => (genero === 'f' ? lado.replace(/ero\b/g, 'era').replace(/(Izquierd|Derech|izquierd|derech)o\b/g, '$1a') : lado);
@@ -88,7 +140,7 @@
     return base + (limpio(d.color) ? ', color ' + limpio(d.color).toLowerCase() : '');
   }
 
-  const api = { TIPOS, LADOS, COLORES, ESTADOS, ETAPAS, tipoDe, estadoDe, leerAnios, idNumero, skuDe, descripcionDe };
+  const api = { TIPOS, LADOS, COLORES, ESTADOS, ETAPAS, tipoDe, estadoDe, leerAnios, buscarEnCatalogo, APARTE, SKU_VALIDO, etapaDe, nombreEtapa, puedePasar, disponible, idNumero, skuDe, descripcionDe };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.mayaPiezas = api;
 })(typeof window !== 'undefined' ? window : globalThis);

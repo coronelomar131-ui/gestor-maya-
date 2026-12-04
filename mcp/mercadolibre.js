@@ -7,6 +7,7 @@
 const { fb } = require('./firebase');
 const datos = require('./datos');
 const ml = require('./mltoken');
+const reservas = require('./reservas');
 
 const CONFIG = 'ml_importacion';
 const IVA = 0.16;
@@ -100,13 +101,46 @@ async function importar(opciones = {}) {
     yaEstan.add(String(o.id));
     importadas.push({ id, folio: 'NV #' + venta.notaId, orden: venta.mlOrderId, comprador: venta.clienteNombre, total: venta.total, piezas: venta.items.map(i => i.pedido) });
   }
-  await fb().guardar('config', CONFIG, { ultimaOrden: new Date(ultima || ahora), ultimaRevision: new Date(ahora), importadas: (cfg.importadas || 0) + importadas.length, mlUserId: String(mlUserId), conocidas: ordenes.map(o => String(o.id)).filter(id => yaEstan.has(id)) }).catch(() => {});
+  // Almacén: cada orden pagada aparta su pieza y cada cancelación o reembolso la deja para revisar. Lo ya hecho se
+  // recuerda en la configuración, así que sin órdenes nuevas no hay lecturas de más. Lo que falle se reintenta.
+  const antes = new Set((cfg.piezas || []).map(String));
+  const hechas = [], almacen = { reservadas: [], incidencias: [], errores: 0 };
+  for (const o of ordenes) {
+    const orden = String(o.id);
+    const pasos = reservas.pasosDe(o);
+    hechas.push(...pasos.map(paso => orden + ':' + paso).filter(k => antes.has(k)));
+    const faltan = pasos.filter(paso => !antes.has(orden + ':' + paso));
+    if (!faltan.length || Date.parse(o.date_created) < piso) continue;
+    try {
+      const venta = importadas.find(v => v.orden === orden) || ventas.find(v => String(v.mlOrderId) === orden);
+      const r = await reservas.procesarOrden(o, { ventaId: venta && venta.id, pasos: faltan });
+      r.hechos.forEach(paso => hechas.push(orden + ':' + paso));
+      almacen.reservadas.push(...r.reservadas);
+      almacen.incidencias.push(...r.incidencias);
+    } catch (e) {
+      almacen.errores++;
+      console.error('ml: almacén, orden ' + orden, e.message);
+    }
+  }
+  await fb().guardar('config', CONFIG, { ultimaOrden: new Date(ultima || ahora), ultimaRevision: new Date(ahora), importadas: (cfg.importadas || 0) + importadas.length, mlUserId: String(mlUserId), conocidas: ordenes.map(o => String(o.id)).filter(id => yaEstan.has(id)), piezas: hechas }).catch(() => {});
   if (importadas.length) {
     datos.olvidarCache();
     const avisos = require('./avisos');
     for (const v of importadas) await avisos.porEvento('nota_nueva', { col: 'ventas', id: v.id }, null).catch(e => console.error('ml: aviso', e.message));
   }
-  return { revisadas: ordenes.length, importadas, omitidas: omitidas.length, desde: new Date(desde).toISOString() };
+  return Object.assign({ revisadas: ordenes.length, importadas, omitidas: omitidas.length, desde: new Date(desde).toISOString() },
+    almacen.reservadas.length || almacen.incidencias.length || almacen.errores ? { almacen } : {});
+}
+
+// Aparta o marca la pieza de una orden avisada. Si falla, la revisión periódica lo reintenta
+async function piezasDe(o, ventaId) {
+  try {
+    const r = await reservas.procesarOrden(o, { ventaId });
+    return r.reservadas.length || r.incidencias.length ? { piezas: { reservadas: r.reservadas, incidencias: r.incidencias } } : {};
+  } catch (e) {
+    console.error('ml: almacén, orden ' + o.id, e.message);
+    return { almacenPendiente: true };
+  }
 }
 
 // Notificación de ML (tema orders_v2): { resource: '/orders/123', topic, user_id }. Trae esa orden y la importa si está
@@ -120,21 +154,23 @@ async function notificacion(cuerpo, { alTenerToken } = {}) {
     if (activa && String(cuerpo.user_id) !== activa) return { ignorada: true, motivo: 'otra cuenta' };
   }
   const sesion = await tokenValido();
-  if (alTenerToken) alTenerToken();
   // El aviso llega sin sesión: una orden que no sea nuestra no debe provocar renovaciones (el importador la revisa luego)
   const o = await ml.pedir('/orders/' + m[1], sesion, { renovar: false });
   if (o.seller && o.seller.id && String(o.seller.id) !== sesion.mlUserId) return { ignorada: true, motivo: 'otra cuenta' };
   if (sesion.desde && Date.parse(o.date_created) < sesion.desde) return { ignorada: true, motivo: 'anterior al cambio de cuenta' };
   const ventas = await fb().buscarIgual('ventas', 'mlOrderId', String(o.id));
-  if (ventas.length) return { yaEstaba: true, orden: String(o.id) };
-  if (o.status !== 'paid') return { pendiente: true, orden: String(o.id), estatus: o.status };
+  if (ventas.length) return Object.assign({ yaEstaba: true, orden: String(o.id) }, await piezasDe(o, ventas[0].id));
+  if (o.status !== 'paid') return Object.assign({ pendiente: true, orden: String(o.id), estatus: o.status }, await piezasDe(o, ''));
+  // (alTenerToken libera la respuesta a ML: se llama cuando la pieza ya quedó apartada, para que Vercel no corte eso)
   const todas = await fb().leerColeccion('ventas');
   const notaId = String(todas.reduce((mx, v) => Math.max(mx, parseInt(String(v.notaId || v.notaNumero || '').replace(/\D/g, ''), 10) || 0), 0) + 1);
   const venta = ventaDesdeOrden(o, notaId);
   const id = await fb().agregar('ventas', venta);
   datos.olvidarCache();
+  const almacen = await piezasDe(o, id);
+  if (alTenerToken) alTenerToken();
   await require('./avisos').porEvento('nota_nueva', { col: 'ventas', id }, null).catch(() => {});
-  return { importada: { id, folio: 'NV #' + notaId, orden: String(o.id) } };
+  return Object.assign({ importada: { id, folio: 'NV #' + notaId, orden: String(o.id) } }, almacen);
 }
 
 module.exports = { importar, notificacion, ventaDesdeOrden, tokenValido, CONFIG };

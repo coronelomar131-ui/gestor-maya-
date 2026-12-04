@@ -92,6 +92,9 @@ function baseDePrueba() {
   };
 }
 
+// Campos con punto ("ml.itemId"), como en las consultas de Firestore
+const campoDe = (d, k) => k.split('.').reduce((o, x) => (o == null ? undefined : o[x]), d);
+
 // Misma interfaz que el Firebase real de firebase.js; update vacío falla como en Firestore
 function firestoreFalsa(inicial) {
   const cols = {};
@@ -107,7 +110,11 @@ function firestoreFalsa(inicial) {
     },
     async buscarIgual(c, campo, valor) {
       this.lecturas[c] = (this.lecturas[c] || 0) + 1;
-      return [...col(c)].filter(([, d]) => d[campo] === valor).map(([id, d]) => Object.assign({ id }, structuredClone(d)));
+      return [...col(c)].filter(([, d]) => campoDe(d, campo) === valor).map(([id, d]) => Object.assign({ id }, structuredClone(d)));
+    },
+    async rango(c, campo, desde, hasta, limite) {
+      this.lecturas[c] = (this.lecturas[c] || 0) + 1;
+      return [...col(c)].filter(([, d]) => campoDe(d, campo) >= desde && campoDe(d, campo) < hasta).sort((a, b) => campoDe(b[1], campo) - campoDe(a[1], campo)).slice(0, limite).map(([id, d]) => Object.assign({ id }, structuredClone(d)));
     },
     async obtener(c, id) { const d = col(c).get(id); return d ? structuredClone(d) : null; },
     async guardar(c, id, d) { col(c).set(id, structuredClone(d)); },
@@ -2072,8 +2079,8 @@ test('Recibir pieza: si faltan datos los pide todos juntos, nunca inventa el est
   assert.equal(db.cols.skus, undefined);
   assert.equal(piezasGuardadas().length, 0);
   // Un cofre no lleva lado; "interior" puede quedar sin lado
-  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'COF', lado: undefined }))).sku, 'COF-00001');
-  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'INT', lado: 'sin lado' }))).sku, 'INT-00002');
+  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'COF', lado: undefined }))).sku, 'MAY-00000001');
+  assert.equal((await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { tipo: 'INT', lado: 'sin lado' }))).sku, 'MAY-00000002');
   await c.cerrar();
 });
 
@@ -2081,32 +2088,34 @@ test('Recibir pieza: guarda la pieza con el formato del inventario y se busca y 
   db.cols.skus = new Map([['000122', { sku: 'COF-00122', numero: 122, productoId: 'x' }]]);
   const c = await conectar(ALMACEN);
   const r = await c.llamar('recibir_pieza', Object.assign({}, PUERTA, { anio: '2015 a 19', detalle: 'rayón abajo' }));
-  assert.equal(r.sku, 'PUE-00123');
+  assert.equal(r.sku, 'MAY-00000123');
   const p = db.cols.productos.get(r.id);
   const piezas = require('../public/diseno/piezas.js');
-  assert.deepEqual([p.codigo, p.numeroSku, p.tipoPieza, p.lado, p.color, p.estadoPieza, p.clase, p.condicion], ['PUE-00123', 123, 'PUE', 'Delantero izquierdo', 'Blanco', 'B', 'B', 'Usado']);
+  assert.deepEqual([p.codigo, p.numeroSku, p.tipoPieza, p.lado, p.color, p.estadoPieza, p.clase, p.condicion], ['MAY-00000123', 123, 'PUE', 'Delantero izquierdo', 'Blanco', 'B', 'B', 'Usado']);
   assert.deepEqual([p.tipo, p.stock, p.stockMin, p.precio, p.etapaPieza, p.etiquetaPendiente, p.origen, p.recibidoPorUid, p.tieneFoto], ['existencia', 1, 0, 0, 'recibida', true, 'pepito', 'al-1', false]);
   assert.equal(p.descripcion, piezas.descripcionDe({ prefijo: 'PUE', lado: 'Delantero izquierdo', marca: 'Nissan', modelo: 'Versa', anio: '2015-2019', color: 'Blanco' }));
   assert.deepEqual(p.aplicaciones, [{ marca: 'Nissan', modelo: 'Versa', anioDesde: 2015, anioHasta: 2019 }]);
   assert.equal(p.compatibilidad, 'Nissan Versa 2015-2019');
   assert.equal(db.cols.skus.get('000123').productoId, r.id);
   assert.equal([...db.cols.movimientos.values()][0].productoId, r.id);
-  assert.equal((await c.llamar('buscar_productos', { texto: 'PUE-00123' })).productos[0].estado_pieza, 'B');
-  for (const sku of ['PUE-00123', 'pue 123', '123']) assert.equal((await c.llamar('ver_pieza', { sku })).id, r.id, sku);
+  assert.equal((await c.llamar('buscar_productos', { texto: 'MAY-00000123' })).productos[0].estado_pieza, 'B');
+  for (const sku of ['MAY-00000123', 'may 123', '123', 'https://gestor-maya.vercel.app/?pieza=MAY-00000123&k=' + r.id]) assert.equal((await c.llamar('ver_pieza', { sku })).id, r.id, sku);
   assert.match((await c.llamar('ver_pieza', { sku: 'COF-00123' })).error, /No encontré/);
-  assert.equal((await c.llamar('marcar_pieza', { sku: 'pue-123', etapa: 'publicada' })).despues, 'Publicada');
-  assert.equal(db.cols.productos.get(r.id).etapaPieza, 'publicada');
-  assert.equal(db.cols.productos.get(r.id).etiquetaPendiente, true);
+  assert.match((await c.llamar('marcar_pieza', { sku: 'may-123', etapa: 'publicada' })).error, /primero tiene que estar Validada/);
+  assert.equal((await c.llamar('marcar_pieza', { sku: 'may-123', etapa: 'etiquetada' })).despues, 'Etiquetada');
+  assert.equal(db.cols.productos.get(r.id).etapaPieza, 'etiquetada');
+  assert.equal(db.cols.productos.get(r.id).etiquetaPendiente, false);
   await c.cerrar();
 });
 
 test('SKU único: muchas recepciones a la vez no repiten número y un reintento no crea dos piezas', async () => {
   const recepcion = require('./recepcion');
-  db.cols.productos.set('manual', { codigo: 'PUE-00003', descripcion: 'capturada a mano' });
+  db.cols.productos.set('manual', { codigo: 'MAY-00000003', descripcion: 'capturada a mano' });
   const gente = Array.from({ length: 12 }, (_, i) => recepcion.recibirPieza({ uid: 'a-' + i, nombre: 'A' + i, rol: 'almacen' }, Object.assign({}, PUERTA)));
   const skus = (await Promise.all(gente)).map(r => r.sku);
   assert.equal(new Set(skus.map(s => s.slice(4))).size, 12, 'ningún número se repite');
-  assert.ok(!skus.includes('PUE-00003'));
+  assert.ok(!skus.includes('MAY-00000003'));
+  assert.ok(skus.every(x => /^MAY-\d{8}$/.test(x)));
   assert.equal(db.cols.productos.get('manual').descripcion, 'capturada a mano');
   // El mismo pedido dos veces al mismo tiempo y luego otra vez
   const mismo = Object.assign({ id_recepcion: 'abc123' }, PUERTA);
@@ -2124,7 +2133,7 @@ test('SKU: si el guardado falla a medias, el reintento usa el mismo número y qu
   db.crear = async function (c, id, d) { if (c === 'productos' && falla) { falla = false; throw new Error('sin red'); } return crear.call(this, c, id, d); };
   const a = Object.assign({ id_recepcion: 'r1' }, PUERTA);
   await assert.rejects(() => recepcion.recibirPieza(ALMACEN, a), /sin red/);
-  assert.equal((await recepcion.recibirPieza(ALMACEN, a)).sku, 'PUE-00001');
+  assert.equal((await recepcion.recibirPieza(ALMACEN, a)).sku, 'MAY-00000001');
   assert.equal(db.cols.skus.size, 1);
   assert.equal(piezasGuardadas().length, 1);
 });
@@ -2133,7 +2142,7 @@ test('Recibir pieza: solo Dirección, almacén y facturación; "fuera de rol" no
   const pepito = require('./pepito');
   for (const [rol, puede] of [['admin', true], ['almacen', true], ['facturacion', true], ['vendedor', false], ['entregas', false]]) {
     const h = await pepito.herramientasDe({ uid: 'u-' + rol, nombre: rol, rol }, 'whatsapp');
-    for (const nombre of ['recibir_pieza', 'agregar_fotos_pieza', 'marcar_pieza']) assert.equal(h.tools.some(t => t.name === nombre), puede, rol + ' ' + nombre);
+    for (const nombre of ['recibir_pieza', 'agregar_fotos_pieza', 'marcar_pieza', 'reservar_pieza', 'confirmar_salida', 'ligar_publicacion', 'proponer_vehiculo']) assert.equal(h.tools.some(t => t.name === nombre), puede, rol + ' ' + nombre);
     assert.equal(h.recibe, puede, rol);
     if (puede) { assert.ok(h.escribe('recibir_pieza')); assert.ok(!h.escribe('ver_pieza')); }
     await h.cerrar();
@@ -2163,7 +2172,7 @@ test('WhatsApp: varias fotos seguidas se atienden en una vuelta, el SÍ guarda l
     assert.equal(falso.llamadas.length, 1, 'confirmar no gasta otra llamada');
     assert.equal(piezasGuardadas().length, 1);
     const [[id, p]] = piezasGuardadas();
-    assert.match(w.textos().at(-1), /\*PUE-00001\*[\s\S]*Fotos guardadas: 3[\s\S]*Etiquetas pendientes/);
+    assert.match(w.textos().at(-1), /Entrada registrada\. SKU \*MAY-00000001\*\. Versa; años 2018\. Color blanco\. Pendiente de etiquetar\.[\s\S]*Fotos guardadas: 3[\s\S]*Etiquetas pendientes/);
     assert.equal(w.textos().length, 2);
     assert.equal(p.tieneFoto, true);
     assert.ok(p.fotoEn > 0);
@@ -2216,7 +2225,7 @@ test('WhatsApp: una nota en foto no se pega a ninguna pieza ni tira la pieza pen
       herramienta('crear_nota_entrega', { cliente: 'Zeta Autopartes', articulos: [{ descripcion: 'Faro', cantidad: 1, precio_unitario: 100 }] }),
       texto('Nota para Zeta: faro $100. ¿La guardo?')
     ]));
-    await w.foto('pieza', 'puerta versa B');
+    await w.foto('pieza', 'puerta versa 2018 B');
     const pieza = pendienteDe();
     assert.equal(pieza.herramienta, 'recibir_pieza');
     await w.foto('papel', '');
@@ -2303,7 +2312,7 @@ test('Pepito: dos piezas en un mensaje van una por una; si falla el guardado sig
   assert.match(mal.texto, /No se pudo guardar/);
   assert.equal(mal.propuesta.id, r1.propuesta.id);
   const bien = await pepito.resolverPropuesta(ALMACEN, r1.propuesta.id, true, 'gestor');
-  assert.match(bien.texto, /PUE-00001[\s\S]*Voy a recibir[\s\S]*Cofre/);
+  assert.match(bien.texto, /MAY-00000001[\s\S]*Voy a recibir[\s\S]*Cofre/);
   assert.equal(bien.propuesta.herramienta, 'recibir_pieza');
   assert.equal(piezasGuardadas().length, 1);
   assert.equal(falso.llamadas.length, 2);
@@ -2321,7 +2330,7 @@ test('Recibir pieza: lados y colores como se dicen, nada undefined en la convers
   assert.ok(!Object.values(r.args).includes(undefined));
   assert.doesNotMatch(recepcion.textoPropuesta('recibir_pieza', r.resumen, 'whatsapp'), /B · Regular\*\n\n/);
   const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
-  assert.ok(!Object.values((await recepcion.marcarPieza(ALMACEN, { sku: hecha.sku, etapa: 'limpia' }, { soloRevisar: true })).args).includes(undefined));
+  assert.ok(!Object.values((await recepcion.marcarPieza(ALMACEN, { sku: hecha.sku, etapa: 'etiquetada' }, { soloRevisar: true })).args).includes(undefined));
   const pepito = require('./pepito');
   const w = webhookDePiezas();
   try {
@@ -2378,7 +2387,7 @@ test('WhatsApp: dos "sí" al mismo tiempo guardan una sola pieza, sin llamar de 
     await Promise.all([w.texto('sí'), Promise.resolve()]).catch(() => {});
     assert.equal(piezasGuardadas().length, 1);
     assert.ok(w.textos().some(t => /Ya la estoy guardando/.test(t)));
-    assert.equal(w.textos().filter(t => /Pieza recibida/.test(t)).length, 1);
+    assert.equal(w.textos().filter(t => /Entrada registrada/.test(t)).length, 1);
     assert.equal(pendienteDe(), null);
     assert.equal(db.cols.skus.size, 1);
   } finally { w.cerrar(); }
@@ -2390,7 +2399,7 @@ test('Pepito: dos confirmaciones exactamente juntas solo guardan una vez', async
   pepito._usarCliente(claudeFalso([herramienta('recibir_pieza', PUERTA)]));
   const r = await pepito.conversar(ALMACEN, 'puerta delantera izquierda versa 2018 blanca B', 'gestor');
   const dos = await Promise.all([1, 2].map(() => pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor')));
-  assert.equal(dos.filter(x => /PUE-00001/.test(x.texto)).length, 1);
+  assert.equal(dos.filter(x => /MAY-00000001/.test(x.texto)).length, 1);
   assert.equal(piezasGuardadas().length, 1);
   assert.equal(pendienteDe(), null);
 });
@@ -2406,7 +2415,7 @@ test('WhatsApp: si dice SÍ mientras Pepito revisa una foto tardía, no vuelve a
       recibeCon(),
       async params => { llego(); await espera; return recibeCon()(params); }
     ]));
-    await w.foto('a', 'puerta versa B', { hora: 1 });
+    await w.foto('a', 'puerta versa 2018 B', { hora: 1 });
     const tardia = w.foto('b', '', { hora: 2 });
     await enClaude;
     await w.texto('sí');
@@ -2442,7 +2451,7 @@ test('Guardado que sí entró pero perdió la respuesta: se entrega el SKU y no 
   const recepcion = require('./recepcion');
   const crear = db.crear;
   db.crear = async function (c, id, d) { const r = await crear.call(this, c, id, d); if (c === 'productos') { db.crear = crear; throw new Error('se cayó la red'); } return r; };
-  assert.equal((await recepcion.recibirPieza(ALMACEN, PUERTA)).sku, 'PUE-00001');
+  assert.equal((await recepcion.recibirPieza(ALMACEN, PUERTA)).sku, 'MAY-00000001');
   assert.equal(piezasGuardadas().length, 1);
 });
 
@@ -2450,9 +2459,9 @@ test('Una confirmación cortada a medias no se pierde: pasado un minuto el SÍ l
   process.env.ANTHROPIC_API_KEY = 'prueba';
   const pepito = require('./pepito');
   pepito._usarCliente(claudeFalso([herramienta('recibir_pieza', PUERTA)]));
-  const r = await pepito.conversar(ALMACEN, 'puerta', 'gestor');
+  const r = await pepito.conversar(ALMACEN, 'puerta versa 2018', 'gestor');
   db.cols.pepito_conversacion.get('al-1').propuesta.guardando = Date.now() - 61000;
-  assert.match((await pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor')).texto, /PUE-00001/);
+  assert.match((await pepito.resolverPropuesta(ALMACEN, r.propuesta.id, true, 'gestor')).texto, /MAY-00000001/);
   assert.equal(pendienteDe(), null);
 });
 
@@ -2460,7 +2469,7 @@ test('SKU: no reutiliza el número de una pieza aunque falte su registro en "sku
   const recepcion = require('./recepcion');
   db.cols.productos.set('vieja', { codigo: 'COF-00040', sku: 'COF-00040', numeroSku: 40, descripcion: 'Cofre' });
   const r = await recepcion.recibirPieza(ALMACEN, PUERTA);
-  assert.equal(r.sku, 'PUE-00041');
+  assert.equal(r.sku, 'MAY-00000041');
   assert.ok(!('nombreOtra' in db.cols.productos.get(r.id)), 'nombreOtra solo en OTR');
 });
 
@@ -2475,7 +2484,7 @@ test('Fotos de una pieza: confirmar dos veces no repite la foto y un producto ca
   assert.equal(otra.fotos_total, 1);
   assert.equal(db.cols.productosFotos.size, 1);
   db.cols.productos.set('manual', { codigo: 'ABC-00900', descripcion: 'a mano' });
-  await assert.rejects(() => recepcion.marcarPieza(ALMACEN, { sku: 'ABC-900', etapa: 'limpia' }), /No encontré/);
+  await assert.rejects(() => recepcion.marcarPieza(ALMACEN, { sku: 'ABC-900', etapa: 'etiquetada' }), /No encontré/);
 });
 
 test('Proponer una nota no borra las fotos de la pieza de la que se venía hablando', async () => {
@@ -2484,7 +2493,7 @@ test('Proponer una nota no borra las fotos de la pieza de la que se venía habla
   try {
     const nota = herramienta('crear_nota_entrega', { cliente: 'Zeta Autopartes', articulos: [{ descripcion: 'Faro', cantidad: 1, precio_unitario: 100 }] });
     pepito._usarCliente(claudeFalso([recibeCon(), nota, texto('Nota lista. ¿La guardo?')]));
-    await w.foto('p', 'puerta versa B');
+    await w.foto('p', 'puerta versa 2018 B');
     await w.texto('mejor primero hazme una nota para Zeta, faro 100');
     assert.equal(pendienteDe().herramienta, 'crear_nota_entrega');
     assert.equal(temporales(), 1);
@@ -2499,4 +2508,512 @@ test('El chat del gestor no se lleva las fotos que WhatsApp todavía va a contes
   pepito._usarCliente(claudeFalso([texto('Hola')]));
   await pepito.conversar(ALMACEN, 'hola', 'gestor');
   assert.equal((await recepcion.pendientes(ALMACEN))[0].atendida, false);
+});
+
+// ── Nenuquito: catálogo, dudas, duplicados, etapas, reservas y órdenes de Mercado Libre ──
+const validar = async (...ids) => {
+  const catalogo = require('./catalogo');
+  await catalogo.leer();
+  ids.forEach(id => { db.cols.catalogo_vehiculos.get(id).validado = true; });
+  catalogo.olvidar();
+};
+const VERSA = { tipo: 'puerta', lado: 'delantera derecha', modelo: 'Versa NG', color: 'plata', estado: 'A' };
+const entradaCatalogo = (id, extra) => db.cols.catalogo_vehiculos.set(id, Object.assign({ marca: 'Nissan', modelo: 'Versa', generacion: '', alias: [], anioDesde: 2012, anioHasta: 2019, validado: true, activo: true }, extra));
+const movimientos = () => [...(db.cols.movimientos || new Map()).values()];
+
+test('Catálogo: se siembran solo los ejemplos del dueño sin validar y no se usan como dato cierto', async () => {
+  const recepcion = require('./recepcion');
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, { tipo: 'puerta', modelo: 'Versa NG' }), e => {
+    for (const x of [/el lado/, /la marca/, /el año del auto/, /todavía no está validado/, /el color/, /el estado: A/]) assert.match(e.message, x);
+    assert.doesNotMatch(e.message, /2020|2025/);
+    return true;
+  });
+  const c = db.cols.catalogo_vehiculos;
+  assert.deepEqual([...c.keys()].sort(), ['semilla_aveo', 'semilla_beat', 'semilla_k3', 'semilla_march', 'semilla_versa']);
+  assert.ok([...c.values()].every(v => v.validado === false && v.activo === true && v.historial.length === 1));
+  assert.deepEqual([...c.values()].map(v => [v.modelo, v.generacion, v.anioDesde, v.anioHasta].join(' ')).sort(),
+    ['Aveo NG 2018 2023', 'Beat  2018 2022', 'K3  2024 2026', 'March  2012 2025', 'Versa NG 2020 2025']);
+  assert.equal(db.cols.skus, undefined);
+  // Varias recepciones: el catálogo se lee una sola vez
+  const antes = db.lecturas.catalogo_vehiculos;
+  await recepcion.recibirPieza(ALMACEN, Object.assign({ marca: 'Nissan', anio: '2021' }, VERSA));
+  assert.equal(db.lecturas.catalogo_vehiculos, antes);
+});
+
+test('Catálogo validado: completa marca y años solo con una coincidencia sin dudas', async () => {
+  await validar('semilla_versa', 'semilla_march');
+  const recepcion = require('./recepcion');
+  const rev = a => recepcion.recibirPieza(ALMACEN, Object.assign({}, VERSA, a), { soloRevisar: true });
+  const r = await rev({});
+  assert.deepEqual([r.args.marca, r.args.modelo, r.args.generacion, r.args.anio, r.args.anio_de_catalogo], ['Nissan', 'Versa', 'NG', '2020-2025', true]);
+  assert.match(recepcion.textoPropuesta('recibir_pieza', r.resumen, 'whatsapp'), /Versa NG; años sugeridos por catálogo: 2020-2025/);
+  assert.equal((await rev({ modelo: 'Versa nueva línea' })).args.anio, '2020-2025');
+  assert.equal((await rev({ modelo: 'march' })).args.anio, '2012-2025');
+  // Sin decir la generación: duda, no se supone
+  await assert.rejects(() => rev({ modelo: 'Versa' }), /¿Es Nissan Versa NG \(2020-2025\) u otra versión\?/);
+  // Con un año dentro del rango sí
+  assert.deepEqual([(await rev({ modelo: 'Versa', anio: '2021' })).args.marca, (await rev({ modelo: 'Versa', anio: '2021' })).args.anio], ['Nissan', '2021']);
+  // Año fuera del rango: se respeta lo dicho, pero se avisa y no se liga
+  const fuera = await rev({ marca: 'Nissan', anio: '2018' });
+  assert.match(fuera.resumen.avisos.join(' '), /catálogo validado dice Nissan Versa NG \(2020-2025\)/);
+  await assert.rejects(() => rev({ anio: '2018' }), /la marca/);
+  // Otro modelo que contiene el nombre, marca que no cuadra o año ilegible: se pregunta
+  await assert.rejects(() => rev({ modelo: 'Grand March' }), /no está en el catálogo/);
+  await assert.rejects(() => rev({ marca: 'Chevrolet' }), /es Nissan, no Chevrolet/);
+  await assert.rejects(() => rev({ anio: 'nuevo' }), /el año del auto/);
+  // Dos versiones validadas y no dijeron cuál
+  entradaCatalogo('v_ant', {});
+  require('./catalogo').olvidar();
+  await assert.rejects(() => rev({ modelo: 'Versa' }), /varias versiones[\s\S]*2020-2025[\s\S]*2012-2019|varias versiones[\s\S]*2012-2019[\s\S]*2020-2025/);
+  assert.equal((await rev({ modelo: 'Versa', anio: '2015' })).args.anio, '2015');
+  assert.equal((await rev({})).args.anio, '2020-2025', 'al decir NG ya no hay duda');
+  // Una entrada sin validar más precisa no deja usar la general validada
+  db.cols.catalogo_vehiculos.set('sin_v', { marca: 'Nissan', modelo: 'Sentra', generacion: 'B17', alias: [], anioDesde: 2013, anioHasta: 2019, validado: false, activo: true });
+  entradaCatalogo('sentra', { modelo: 'Sentra', anioDesde: 2000, anioHasta: 2006 });
+  require('./catalogo').olvidar();
+  await assert.rejects(() => rev({ modelo: 'Sentra B17' }), /el año del auto/);
+});
+
+test('Catálogo: lo que no está queda propuesto sin validar, una sola vez; Pepito propone y consulta', async () => {
+  const recepcion = require('./recepcion');
+  const a = { tipo: 'cofre', marca: 'Mazda', modelo: 'CX-5', anio: '2017 al 2021', color: 'rojo', estado: 'B' };
+  const uno = await recepcion.recibirPieza(ALMACEN, a);
+  const dos = await recepcion.recibirPieza(ALMACEN, Object.assign({ confirmar_repetida: true }, a));
+  assert.equal(uno.catalogo_propuesto, true);
+  assert.equal(dos.catalogo_propuesto, undefined);
+  const nuevas = [...db.cols.catalogo_vehiculos].filter(([id]) => id.startsWith('prop_'));
+  assert.equal(nuevas.length, 1);
+  assert.deepEqual([nuevas[0][1].marca, nuevas[0][1].modelo, nuevas[0][1].anioDesde, nuevas[0][1].anioHasta, nuevas[0][1].validado], ['Mazda', 'CX-5', 2017, 2021, false]);
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, Object.assign({}, a, { marca: undefined, anio: undefined })), /todavía no está validado/);
+  const c = await conectar(ALMACEN);
+  assert.match((await c.llamar('proponer_vehiculo', { marca: 'Kia', modelo: 'Rio' })).error, /los años/);
+  assert.equal((await c.llamar('proponer_vehiculo', { marca: 'Kia', modelo: 'Rio', anios: '2018 al 2023' })).propuesta, true);
+  const q = await c.llamar('consultar_catalogo', { texto: 'rio' });
+  assert.deepEqual([q.entradas[0].validado, q.entradas[0].anios, q.entradas[0].anios_propuestos_sin_validar], [false, undefined, '2018-2023']);
+  await c.cerrar();
+  const v = await conectar(VENDEDOR);
+  assert.ok(!(await v.cliente.listTools()).tools.some(t => ['proponer_vehiculo', 'confirmar_salida', 'recibir_pieza'].includes(t.name)));
+  await v.cerrar();
+  await assert.rejects(() => recepcion.proponerVehiculo(VENDEDOR, a), /no puede proponer/);
+});
+
+test('Nenuquito por WhatsApp: el ejemplo del dueño; un año inventado no pasa y todo se pregunta junto', async () => {
+  await validar('semilla_versa');
+  const pepito = require('./pepito');
+  db.cols.skus = new Map([['000486', { sku: 'COF-00486', numero: 486, productoId: 'x' }]]);
+  const w = webhookDePiezas();
+  try {
+    let aviso;
+    pepito._usarCliente(claudeFalso([
+      params => herramienta('recibir_pieza', { tipo: 'puerta', lado: 'delantera derecha', modelo: 'Versa NG', color: 'plata', color_de_foto: true, fotos: idsDeFotos(params) }),
+      params => { aviso = params.messages.at(-1).content[0].content; return texto('¿En qué estado está: A, B o C?'); },
+      params => herramienta('recibir_pieza', { tipo: 'puerta', lado: 'delantera derecha', modelo: 'Versa NG', color: 'plata', color_de_foto: true, estado: 'A', fotos: (JSON.stringify(params.messages.at(-1).content).match(/f[0-9a-f]{8}/g) || []).slice(0, 1) })
+    ]));
+    await w.foto('p1', 'Puerta delantera derecha Versa NG');
+    assert.match(aviso, /falta: el estado/);
+    assert.doesNotMatch(aviso, /la marca|el año/);
+    await w.texto('A');
+    assert.match(w.textos().at(-1), /Nenuquito[\s\S]*Versa NG; años sugeridos por catálogo: 2020-2025[\s\S]*Color sugerido por la foto: plata[\s\S]*SÍ/);
+    await w.texto('Sí');
+    assert.match(w.textos().at(-1), /^\*Nenuquito:\* Entrada registrada\. SKU \*MAY-00000487\*\. Versa NG; años por catálogo: 2020-2025\. Color plata\. Pendiente de etiquetar\./);
+    const [[, p]] = piezasGuardadas();
+    assert.deepEqual([p.sku, p.catalogoId, p.generacion, p.marca, p.etapaPieza, p.etiquetaPendiente, p.stock, p.recibidoPorUid, p.tieneFoto], ['MAY-00000487', 'semilla_versa', 'NG', 'Nissan', 'recibida', true, 1, 'al-1', true]);
+    assert.deepEqual(p.aplicaciones, [{ marca: 'Nissan', modelo: 'Versa', anioDesde: 2020, anioHasta: 2025 }]);
+    assert.deepEqual([p.historial.length, p.historial[0].etapa, p.historial[0].origen], [1, 'recibida', 'pepito']);
+    // Claude inventa un año que nadie escribió: se quita y se pregunta
+    let pregunta;
+    pepito._usarCliente(claudeFalso([
+      herramienta('recibir_pieza', { tipo: 'cofre', marca: 'Kia', modelo: 'Forte', anio: '2019-2023', color: 'negro', estado: 'B' }),
+      params => { pregunta = params.messages.at(-1).content[0].content; return texto('¿De qué años es el Forte?'); }
+    ]));
+    await w.texto('cofre Kia Forte negro B');
+    assert.match(pregunta, /el año del auto[\s\S]*no está en el catálogo[\s\S]*2019-2023 no lo escribió/);
+    assert.equal(pendienteDe(), null);
+  } finally { w.cerrar(); }
+});
+
+test('Duplicados: mismo mensaje (aunque su id traiga "/"), misma foto reenviada y misma foto en otra pieza', async () => {
+  const pepito = require('./pepito');
+  const recepcion = require('./recepcion');
+  const w = webhookDePiezas();
+  try {
+    const falso = claudeFalso([recibeCon(), recibeCon({ tipo: 'COF', lado: undefined })]);
+    pepito._usarCliente(falso);
+    const foto = JPEG(77);
+    await Promise.all([w.foto('a', 'puerta nissan versa 2018', { bytes: foto }), w.foto('a', 'puerta nissan versa 2018', { bytes: foto })]);
+    assert.equal(falso.llamadas.length, 1);
+    await w.foto('otro', '', { bytes: foto });
+    assert.equal(temporales(), 1, 'la misma foto con otro mensaje no se pega dos veces');
+    assert.match(w.textos().at(-1), /no la pego dos veces/);
+    assert.equal(falso.llamadas.length, 1);
+    await w.texto('sí', 'wamid.a/b+c=');
+    await w.texto('sí', 'wamid.a/b+c='); // reintento de Meta con "/" en el id
+    assert.equal(piezasGuardadas().length, 1);
+    assert.equal(falso.llamadas.length, 1);
+    assert.ok([...db.cols.whatsapp_vistos.keys()].every(k => !k.includes('/')));
+    const [[id, p]] = piezasGuardadas();
+    // La foto de esa puerta vuelve a llegar para "otra" pieza: se avisa y no se pega
+    await w.foto('c', 'cofre nissan versa 2018', { bytes: foto });
+    assert.match(w.textos().at(-1), new RegExp('No pego una foto que ya está en ' + p.sku));
+    assert.deepEqual(pendienteDe().args.fotos, []);
+    const { clave } = await recepcion.guardarTemporal(ALMACEN, { bytes: foto, mime: 'image/jpeg' });
+    const otra = await recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, { tipo: 'FAR', lado: 'derecho', fotos: [clave] }));
+    assert.deepEqual([otra.fotos_guardadas, otra.fotos_repetidas], [0, [p.sku]]);
+    await recepcion.guardarTemporal(ALMACEN, { bytes: foto, mime: 'image/jpeg' });
+    await assert.rejects(() => recepcion.agregarFotos(ALMACEN, { sku: otra.sku, fotos: [clave] }), /ya está en/);
+    assert.equal(db.cols.productosFotos.size, 1);
+    assert.equal(db.cols.productosFotos.get(id).huella.length, 40);
+  } finally { w.cerrar(); }
+});
+
+test('Duplicados: una pieza igual recién capturada se avisa; diez unidades dan diez SKU y reintentar no duplica', async () => {
+  const recepcion = require('./recepcion');
+  const primera = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, PUERTA), new RegExp('Parece la misma pieza que ' + primera.sku));
+  const rev = await recepcion.recibirPieza(ALMACEN, PUERTA, { soloRevisar: true });
+  assert.match(recepcion.textoPropuesta('recibir_pieza', rev.resumen, 'whatsapp'), /Parece la misma pieza recién capturada[\s\S]*OTRA unidad/);
+  assert.equal(piezasGuardadas().length, 1);
+  const otra = await recepcion.recibirPieza(ALMACEN, rev.args);
+  assert.notEqual(otra.sku, primera.sku);
+  // Diez unidades; la sexta falla a medias y la confirmación se repite
+  const diez = (await recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, { tipo: 'COF', cantidad: 10 }), { soloRevisar: true })).args;
+  const crear = db.crear;
+  let n = 0;
+  db.crear = async function (c, id, d) { if (c === 'productos' && ++n === 6) throw new Error('sin red'); return crear.call(this, c, id, d); };
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, diez), /Se guardaron 5 de 10/);
+  db.crear = crear;
+  const r = await recepcion.recibirPieza(ALMACEN, diez);
+  assert.equal(new Set(r.skus).size, 10);
+  assert.ok(r.skus.every(s => /^MAY-\d{8}$/.test(s)));
+  assert.equal(piezasGuardadas().filter(([, p]) => p.tipoPieza === 'COF').length, 10);
+  assert.deepEqual((await recepcion.recibirPieza(ALMACEN, diez)).skus, r.skus);
+  assert.equal(piezasGuardadas().length, 12);
+  assert.match(await recepcion.textoResultado(ALMACEN, 'recibir_pieza', r, 'whatsapp'), /10 entradas registradas\. SKU \*MAY-/);
+  await assert.rejects(() => recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, { cantidad: 50 })), /de 1 a 20/);
+});
+
+test('Etapas: avanzar según las reglas, motivos, correcciones solo de Dirección y salida con movimiento', async () => {
+  const recepcion = require('./recepcion');
+  const almacen = require('./almacen');
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  const p = () => db.cols.productos.get(hecha.id);
+  const ir = (etapa, extra, u = ALMACEN) => almacen.cambiarEtapa(u, Object.assign({ sku: hecha.sku, etapa }, extra));
+  await assert.rejects(() => ir('reservada'), /primero tiene que estar Etiquetada|Primero tiene que estar Etiquetada/);
+  await assert.rejects(() => ir('devuelta', { motivo: 'x' }), /solo la hace Dirección/);
+  await assert.rejects(() => ir('fotos_listas', { evidencia_sku: true }), /primero tiene que estar Etiquetada/);
+  await ir('etiquetada');
+  assert.deepEqual([p().etiquetaPendiente, p().etiquetaConfirmadaPor], [false, 'Beto Almacén']);
+  await assert.rejects(() => ir('fotos_listas', { evidencia_sku: true }), /no tiene fotos/);
+  p().tieneFoto = true;
+  await assert.rejects(() => ir('fotos_listas'), /etiqueta con el SKU/);
+  await assert.rejects(() => ir('validada'), /Dirección o Facturación/);
+  await assert.rejects(() => ir('validada', {}, ADMIN), /Fotos listas/);
+  await ir('Fotos listas', { evidencia_sku: true });
+  assert.deepEqual([p().evidenciaSku, p().fotosFinalesPor], [true, 'Beto Almacén']);
+  await assert.rejects(() => ir('publicada'), /Validada/);
+  await assert.rejects(() => ir('validada'), /Dirección o Facturación/);
+  await ir('validada', {}, ADMIN);
+  await ir('publicada');
+  await assert.rejects(() => ir('etiquetada'), /solo la hace Dirección/);
+  await assert.rejects(() => ir('etiquetada', {}, ADMIN), /dime el motivo/);
+  await assert.rejects(() => ir('incidencia'), /Dime el motivo/);
+  await ir('reservada', { orden: 'NV #9' });
+  assert.deepEqual([p().stock, p().reserva.origen, p().reserva.orden], [1, 'manual', 'NV #9'.replace(/^#/, '')]);
+  assert.equal(require('../public/diseno/piezas.js').disponible(p()), false);
+  const dos = await Promise.allSettled([almacen.confirmarSalida(ALMACEN, { sku: hecha.sku }), almacen.confirmarSalida(ADMIN, { sku: hecha.sku })]);
+  assert.equal(dos.filter(x => x.status === 'fulfilled').length, 1);
+  assert.deepEqual([p().etapaPieza, p().stock], ['salida', 0]);
+  assert.deepEqual(movimientos().filter(m => m.tipo === 'salida').map(m => [m.cantidad, m.stockDespues]), [[-1, 0]]);
+  await ir('devuelta', { motivo: 'El cliente la regresó' });
+  assert.deepEqual([p().etapaPieza, p().stock, p().incidencia.motivo], ['devuelta', 0, 'El cliente la regresó']);
+  await assert.rejects(() => ir('publicada'), /solo la hace Dirección/);
+  await ir('etiquetada', { motivo: 'Revisada, está bien' }, ADMIN);
+  assert.deepEqual([p().etapaPieza, p().stock, p().incidencia, p().reserva], ['etiquetada', 1, null, null]);
+  assert.equal(movimientos().filter(m => m.tipo === 'entrada').length, 1);
+  assert.ok(p().historial.length >= 9 && p().historial.every(h => h.etapa && h.fecha && h.origen));
+  assert.ok(p().historial.some(h => /Corrección: Revisada/.test(h.nota)));
+});
+
+test('Reservas a la vez: dos personas no apartan la misma pieza', async () => {
+  const recepcion = require('./recepcion');
+  const almacen = require('./almacen');
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  await almacen.cambiarEtapa(ALMACEN, { sku: hecha.sku, etapa: 'etiquetada' });
+  const r = await Promise.allSettled(['A', 'B', 'C'].map(orden => almacen.reservar({ uid: orden, nombre: orden, rol: 'almacen' }, { sku: hecha.sku, orden })));
+  assert.equal(r.filter(x => x.status === 'fulfilled').length, 1);
+  assert.match(r.find(x => x.status === 'rejected').reason.message, /ya está en "Reservada"/);
+});
+
+test('Pepito: reservar, salida y ligar publicación se proponen y solo se guardan con el SÍ', async () => {
+  const pepito = require('./pepito');
+  const recepcion = require('./recepcion');
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  const w = webhookDePiezas();
+  try {
+    pepito._usarCliente(claudeFalso([
+      herramienta('marcar_pieza', { sku: hecha.sku, etapa: 'etiquetada' }),
+      herramienta('ligar_publicacion', { sku: hecha.sku, publicacion: 'https://articulo.mercadolibre.com.mx/MLM-123456789-puerta-_JM?variation=555' }),
+      herramienta('confirmar_salida', { sku: hecha.sku })
+    ]));
+    const p = () => db.cols.productos.get(hecha.id);
+    await w.texto('ya pegué la etiqueta ' + hecha.sku);
+    assert.equal(p().etapaPieza, 'recibida');
+    await w.texto('sí');
+    assert.match(w.textos().at(-1), /Nenuquito[\s\S]*quedó como \*Etiquetada\*/);
+    await w.texto('liga la publicación');
+    assert.match(w.textos().at(-1), /MLM123456789[\s\S]*variación 555[\s\S]*Mercado Libre no cambio nada/);
+    assert.equal(p().ml, undefined);
+    await w.texto('sí');
+    assert.deepEqual([p().ml.itemId, p().ml.variacionId, p().ml.por, p().etapaPieza], ['MLM123456789', '555', 'Beto Almacén', 'etiquetada']);
+    await w.texto('ya salió ' + hecha.sku);
+    assert.match(w.textos().at(-1), /¿Confirmas que ya salió físicamente\?/);
+    await w.texto('sí');
+    assert.deepEqual([p().etapaPieza, p().stock], ['salida', 0]);
+  } finally { w.cerrar(); }
+  assert.throws(() => require('./almacen').leerPublicacion('https://www.mercadolibre.com.mx/puerta/p/MLM111222333'), /No reconozco/);
+  assert.equal(require('./almacen').leerPublicacion('https://www.mercadolibre.com.mx/x/p/MLM1112223?wid=MLM999888777').itemId, 'MLM999888777');
+});
+
+test('Almacén: entradas del día y pendientes sin leer todo el inventario', async () => {
+  const recepcion = require('./recepcion');
+  const almacen = require('./almacen');
+  const a = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  const b = await recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, { tipo: 'COF' }));
+  db.cols.productos.set('vieja', { sku: 'PUE-00001', codigo: 'PUE-00001', descripcion: 'de antes', stock: 1, etapaPieza: 'con_fotos', recibidoEn: Date.parse('2026-01-05T12:00:00-06:00') });
+  await almacen.cambiarEtapa(ALMACEN, { sku: b.sku, etapa: 'etiquetada' });
+  await almacen.cambiarEtapa(ALMACEN, { sku: b.sku, etapa: 'incidencia', motivo: 'Golpe' });
+  db.lecturas = {};
+  const c = await conectar(ALMACEN);
+  const hoy = await c.llamar('entradas_almacen', {});
+  assert.deepEqual([hoy.total, hoy.por_etiquetar], [2, 1]);
+  assert.equal((await c.llamar('entradas_almacen', { fecha: '2026-01-05' })).piezas[0].sku, 'PUE-00001');
+  assert.deepEqual((await c.llamar('entradas_almacen', { vista: 'etiquetar' })).piezas.map(p => p.sku), [a.sku]);
+  assert.deepEqual((await c.llamar('entradas_almacen', { vista: 'validar' })).piezas.map(p => p.sku), ['PUE-00001']);
+  assert.equal((await c.llamar('entradas_almacen', { vista: 'alertas' })).piezas[0].motivo, 'Golpe');
+  assert.equal((await c.llamar('entradas_almacen', { vista: 'pendientes' })).listas.etiquetar.total, 1);
+  assert.equal(db.lecturas.productos > 0, true);
+  assert.equal((await c.llamar('ver_pieza', { sku: 'PUE-00001' })).etapa, 'Fotos listas');
+  await c.cerrar();
+});
+
+// Mercado Libre simulado: solo se permite leer
+function mercadoDeOrdenes() {
+  const wa = whatsappFalso();
+  const envio = global.fetch;
+  const m = { lista: [], escrituras: [], cerrar() { global.fetch = envio; wa.cerrar(); } };
+  global.fetch = async (url, op) => {
+    const u = String(url);
+    if (!u.startsWith('https://api.mercadolibre.com')) return envio(url, op);
+    if (op && op.method && op.method !== 'GET') m.escrituras.push(u);
+    const una = /\/orders\/(\d+)$/.exec(u);
+    const j = una ? m.lista.find(o => String(o.id) === una[1]) : { results: m.lista, paging: { total: m.lista.length } };
+    return { ok: !!j, status: j ? 200 : 404, json: async () => structuredClone(j), text: async () => 'no' };
+  };
+  db.cols.ml_tokens = new Map([['123456', { access_token: 'tok', refresh_token: 'ref', expires_at: new Date(Date.now() + 3600000) }]]);
+  db.cols.usuarios.set('alm', { uid: 'a-1', nombre: 'Almacén Uno', rol: 'almacen' });
+  return m;
+}
+const ordenML = (id, item, extra) => Object.assign({ id, status: 'paid', date_created: new Date(Date.now() - 3600000 + (id % 1000) * 1000).toISOString(), total_amount: 1160, buyer: { id: 1, nickname: 'X' },
+  order_items: [{ item: Object.assign({ id: 'MLM500', title: 'Puerta' }, item), quantity: 1, unit_price: 1160 }], tags: [] }, extra);
+const unaPieza = (id, extra) => db.cols.productos.set(id, Object.assign({ sku: id, codigo: id, descripcion: 'Pieza ' + id, tipo: 'existencia', stock: 1, etapaPieza: 'publicada', numeroSku: Number(id.slice(-3)) }, extra));
+const pz = id => db.cols.productos.get(id);
+const avisosDe = uid => ((db.cols.avisos_usuario && db.cols.avisos_usuario.get(uid)) || { lista: [] }).lista.map(a => a.texto);
+
+test('Órdenes de ML: reservan por SKU o publicación, una sola vez; segunda venta y cancelación quedan como incidencia', async () => {
+  const ml = require('./mercadolibre');
+  const m = mercadoDeOrdenes();
+  try {
+    unaPieza('MAY-00000001');
+    unaPieza('PUE-00002', { etapaPieza: undefined });
+    unaPieza('MAY-00000003', { ml: { itemId: 'MLM700', variacionId: '11' } });
+    unaPieza('MAY-00000004', { ml: { itemId: 'MLM700', variacionId: '22' } });
+    m.lista = [ordenML(7001, { seller_sku: 'may-00000001' }), ordenML(7002, { seller_sku: 'PUE-00002' }), ordenML(7003, { id: 'MLM700', variation_id: 22 }), ordenML(7004, { id: 'MLM999' }), ordenML(7005, { id: 'MLM700', variation_id: 33 })];
+    const r = await ml.importar();
+    assert.deepEqual(r.almacen.reservadas.sort(), ['MAY-00000001', 'MAY-00000004', 'PUE-00002']);
+    assert.deepEqual(r.almacen.incidencias, []);
+    assert.deepEqual([pz('MAY-00000001').etapaPieza, pz('MAY-00000001').stock, pz('MAY-00000001').reserva.origen, pz('MAY-00000001').reserva.orden], ['reservada', 1, 'ml', '7001']);
+    assert.ok(db.cols.ventas.get(pz('MAY-00000001').reserva.ventaId).mlOrderId === '7001');
+    assert.equal(pz('MAY-00000003').etapaPieza, 'publicada');
+    // Sin órdenes nuevas: ni una lectura de piezas, ventas o usuarios
+    db.lecturas = {};
+    await ml.importar();
+    await ml.importar();
+    assert.deepEqual([db.lecturas.productos, db.lecturas.ventas, db.lecturas.usuarios], [undefined, undefined, undefined]);
+    // Aviso repetido de la misma orden y configuración perdida: nada cambia
+    const historial = pz('MAY-00000001').historial.length;
+    await ml.notificacion({ topic: 'orders_v2', resource: '/orders/7001' });
+    delete db.cols.config.get('ml_importacion').piezas;
+    await ml.importar();
+    assert.equal(pz('MAY-00000001').historial.length, historial);
+    assert.equal(pz('MAY-00000001').stock, 1);
+    // Otra orden por la misma pieza
+    m.lista.push(ordenML(7006, { seller_sku: 'MAY-00000001' }));
+    const d = await ml.importar();
+    assert.deepEqual(d.almacen.incidencias, ['MAY-00000001']);
+    assert.deepEqual([pz('MAY-00000001').etapaPieza, pz('MAY-00000001').reserva.orden, pz('MAY-00000001').stock], ['incidencia', '7001', 1]);
+    assert.match(pz('MAY-00000001').incidencia.motivo, /Posible doble venta[\s\S]*7006/);
+    assert.ok(avisosDe('a-1').some(t => /MAY-00000001[\s\S]*doble venta/i.test(t)));
+    // Cancelan la primera orden de otra pieza: queda para revisar, no se libera
+    m.lista[1].status = 'cancelled';
+    const c = await ml.notificacion({ topic: 'orders_v2', resource: '/orders/7002' });
+    assert.deepEqual(c.piezas.incidencias, ['PUE-00002']);
+    assert.deepEqual([pz('PUE-00002').etapaPieza, pz('PUE-00002').reserva.orden, pz('PUE-00002').stock], ['incidencia', '7002', 1]);
+    const veces = pz('PUE-00002').historial.length;
+    await ml.importar();
+    await ml.importar();
+    assert.equal(pz('PUE-00002').historial.length, veces);
+    // Reembolso después de la salida: conserva "salida" y queda la alerta
+    await require('./almacen').confirmarSalida(ADMIN, { sku: 'MAY-00000004' });
+    m.lista[2].payments = [{ status: 'refunded' }];
+    await ml.importar();
+    assert.deepEqual([pz('MAY-00000004').etapaPieza, pz('MAY-00000004').stock], ['salida', 0]);
+    assert.match(pz('MAY-00000004').incidencia.motivo, /se canceló o reembolsó/);
+    await assert.rejects(() => require('./almacen').confirmarSalida(ALMACEN, { sku: 'MAY-00000004' }), /Su alerta la cierra Dirección/);
+    // Dirección revisa la doble venta: regresa a reservada y la cancelación tardía de la segunda orden ya no la toca
+    await require('./almacen').cambiarEtapa(ADMIN, { sku: 'MAY-00000001', etapa: 'reservada', motivo: 'Es de la primera orden' });
+    assert.equal(pz('MAY-00000001').reserva.orden, '7001');
+    m.lista.find(x => x.id === 7006).status = 'cancelled';
+    await ml.importar();
+    assert.deepEqual([pz('MAY-00000001').etapaPieza, pz('MAY-00000001').incidencia], ['reservada', null]);
+    await require('./almacen').cambiarEtapa(ADMIN, { sku: 'MAY-00000004', etapa: 'salida', motivo: 'Reembolso acordado' });
+    assert.equal(pz('MAY-00000004').incidencia, null);
+    assert.deepEqual(m.escrituras, [], 'nada se escribe en Mercado Libre');
+  } finally { m.cerrar(); }
+});
+
+test('Órdenes de ML a la vez: la misma orden aparta una sola unidad y dos órdenes no toman la misma pieza', async () => {
+  const ml = require('./mercadolibre');
+  const reservas = require('./reservas');
+  const m = mercadoDeOrdenes();
+  try {
+    unaPieza('MAY-00000011', { ml: { itemId: 'MLM800', variacionId: '' } });
+    unaPieza('MAY-00000012', { ml: { itemId: 'MLM800', variacionId: '' } });
+    const o = ordenML(8001, { id: 'MLM800' });
+    await Promise.all([reservas.procesarOrden(o), reservas.procesarOrden(o), reservas.procesarOrden(o)]);
+    await reservas.procesarOrden(o);
+    assert.equal([pz('MAY-00000011'), pz('MAY-00000012')].filter(p => p.etapaPieza === 'reservada').length, 1);
+    unaPieza('MAY-00000013');
+    const r = await Promise.all([8002, 8003].map(id => reservas.procesarOrden(ordenML(id, { seller_sku: 'MAY-00000013' }))));
+    assert.equal(r.flatMap(x => x.reservadas).length, 1);
+    assert.equal(r.flatMap(x => x.incidencias).length, 1);
+    assert.equal(pz('MAY-00000013').etapaPieza, 'incidencia');
+    // Falla a media orden: se reintenta sin apartar de más
+    unaPieza('MAY-00000021', { ml: { itemId: 'MLM900' } });
+    unaPieza('MAY-00000022', { ml: { itemId: 'MLM900' } });
+    unaPieza('MAY-00000023', { ml: { itemId: 'MLM900' } });
+    const doble = ordenML(8004, { id: 'MLM900' });
+    doble.order_items[0].quantity = 2;
+    const modificar = db.modificar;
+    db.modificar = async function (c, id, fn) { if (id === 'MAY-00000022') { db.modificar = modificar; throw new Error('UNAVAILABLE'); } return modificar.call(this, c, id, fn); };
+    m.lista = [doble];
+    const mal = await ml.importar();
+    assert.equal(mal.almacen.errores, 1);
+    assert.deepEqual(db.cols.config.get('ml_importacion').piezas, []);
+    await ml.importar();
+    assert.deepEqual(['MAY-00000021', 'MAY-00000022', 'MAY-00000023'].map(x => pz(x).etapaPieza), ['reservada', 'reservada', 'publicada']);
+    assert.deepEqual(db.cols.config.get('ml_importacion').piezas, ['8004:pagada']);
+    // Orden de prueba o sin pagar: nada
+    assert.deepEqual(reservas.pasosDe(ordenML(1, {}, { status: 'payment_required' })), []);
+    assert.deepEqual(reservas.pasosDe(ordenML(1, {}, { tags: ['test_order'] })), []);
+  } finally { m.cerrar(); }
+});
+
+test('Pepito: "son diez" con un solo SÍ crea diez entradas, cada una con su SKU', async () => {
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    pepito._usarCliente(claudeFalso([herramienta('recibir_pieza', Object.assign({}, PUERTA, { cantidad: 10 }))]));
+    await w.texto('llegaron 10 puertas delanteras izquierdas nissan versa 2018 blancas B');
+    assert.match(w.textos().at(-1), /Cantidad: 10 unidades/);
+    await w.texto('sí');
+    assert.equal(piezasGuardadas().length, 10);
+    assert.equal(new Set(piezasGuardadas().map(([, p]) => p.sku)).size, 10);
+    assert.match(w.textos().at(-1), /10 entradas registradas/);
+    assert.equal(pendienteDe(), null);
+  } finally { w.cerrar(); }
+});
+
+test('Permisos del almacén como en la pantalla: validar, cambiar liga, existencia a mano y SÍ sobre una etapa que cambió', async () => {
+  const recepcion = require('./recepcion');
+  const almacen = require('./almacen');
+  const escritura = require('./escritura');
+  const hecha = await recepcion.recibirPieza(ALMACEN, PUERTA);
+  const p = () => db.cols.productos.get(hecha.id);
+  await almacen.ligarPublicacion(ALMACEN, { sku: hecha.sku, publicacion: 'MLM111111111' });
+  await assert.rejects(() => almacen.ligarPublicacion(ALMACEN, { sku: hecha.sku, publicacion: 'MLM222222222' }), /Solo Dirección cambia/);
+  await almacen.ligarPublicacion(ADMIN, { sku: hecha.sku, publicacion: 'MLM222222222' });
+  // La propuesta recuerda la etapa: si salió mientras tanto, el SÍ de una reserva no la regresa
+  await almacen.cambiarEtapa(ALMACEN, { sku: hecha.sku, etapa: 'etiquetada' });
+  const rev = await almacen.reservar(ADMIN, { sku: hecha.sku, motivo: 'cliente' }, { soloRevisar: true });
+  await almacen.confirmarSalida(ALMACEN, { sku: hecha.sku });
+  await assert.rejects(() => almacen.cambiarEtapa(ADMIN, rev.args), /cambió mientras confirmabas/);
+  assert.deepEqual([p().etapaPieza, p().stock], ['salida', 0]);
+  await assert.rejects(() => escritura.guardarProducto(ADMIN, { id: hecha.id, ajuste_stock: 1 }), /está en "Salida confirmada"/);
+  // Anotada por error: se conserva la fecha de la salida; la devolución suelta la reserva
+  const salio = p().salidaEn;
+  await almacen.cambiarEtapa(ALMACEN, { sku: hecha.sku, etapa: 'devuelta', motivo: 'regresó' });
+  assert.equal(p().reserva, null);
+  await almacen.cambiarEtapa(ADMIN, { sku: hecha.sku, etapa: 'salida', motivo: 'no regresó' });
+  assert.equal(p().salidaEn, salio);
+  const otra = await recepcion.recibirPieza(ALMACEN, Object.assign({}, PUERTA, { tipo: 'COF' }));
+  await assert.rejects(() => escritura.guardarProducto(ADMIN, { id: otra.id, ajuste_stock: 3 }), /una sola pieza/);
+  await assert.rejects(() => almacen.cambiarEtapa(ADMIN, { sku: otra.sku, etapa: 'devuelta', motivo: 'x' }), /ya salió/);
+  // Impresa pero sin confirmar que está pegada: sigue pendiente de etiquetar, igual que en la pantalla
+  db.cols.productos.get(otra.id).etiquetaPendiente = false;
+  assert.deepEqual((await almacen.entradas(ALMACEN, { vista: 'etiquetar' })).piezas.map(x => x.sku), [otra.sku]);
+});
+
+test('Órdenes de ML: reserva a mano con el número de orden o de paquete, reposición posterior y reembolso de una devolución', async () => {
+  const reservas = require('./reservas');
+  const almacen = require('./almacen');
+  const m = mercadoDeOrdenes();
+  try {
+    unaPieza('MAY-00000031', { etapaPieza: 'reservada', reserva: { origen: 'manual', orden: 'Orden 2000009999888777', ventaId: '', fecha: 1, por: 'x' } });
+    const o = ordenML(9001, { seller_sku: 'MAY-00000031' }, { pack_id: 2000009999888777n.toString() });
+    const r = await reservas.procesarOrden(o);
+    assert.deepEqual([r.reservadas, r.incidencias, pz('MAY-00000031').etapaPieza], [[], [], 'reservada']);
+    assert.deepEqual((await reservas.procesarOrden(Object.assign({}, o, { status: 'cancelled' }))).incidencias, ['MAY-00000031']);
+    // Una orden anterior a que llegara la reposición no la aparta
+    unaPieza('MAY-00000032', { ml: { itemId: 'MLM600' }, recibidoEn: Date.now() });
+    const vieja = ordenML(9002, { id: 'MLM600' }, { date_created: new Date(Date.now() - 86400000).toISOString() });
+    assert.deepEqual((await reservas.procesarOrden(vieja)).reservadas, []);
+    assert.equal(pz('MAY-00000032').etapaPieza, 'publicada');
+    // Salió, la devolvieron y luego llega el reembolso: queda anotado
+    unaPieza('MAY-00000033');
+    const v = ordenML(9003, { seller_sku: 'MAY-00000033' });
+    await reservas.procesarOrden(v);
+    await almacen.confirmarSalida(ALMACEN, { sku: 'MAY-00000033' });
+    await almacen.cambiarEtapa(ALMACEN, { sku: 'MAY-00000033', etapa: 'devuelta', motivo: 'regresó' });
+    const c = await reservas.procesarOrden(Object.assign({}, v, { status: 'cancelled' }));
+    assert.deepEqual([c.incidencias, pz('MAY-00000033').etapaPieza, pz('MAY-00000033').stock], [['MAY-00000033'], 'devuelta', 0]);
+    assert.deepEqual(m.escrituras, []);
+  } finally { m.cerrar(); }
+});
+
+test('Pepito: ni los años de la pieza anterior ni una generación supuesta pasan como dichos', async () => {
+  await validar('semilla_versa');
+  const pepito = require('./pepito');
+  const w = webhookDePiezas();
+  try {
+    let uno, dos, tres;
+    pepito._usarCliente(claudeFalso([
+      herramienta('recibir_pieza', PUERTA),
+      herramienta('recibir_pieza', { tipo: 'cofre', marca: 'Kia', modelo: 'Forte', anio: '2018', color: 'negro', estado: 'B' }),
+      params => { uno = params.messages.at(-1).content[0].content; return texto('¿Años?'); },
+      herramienta('recibir_pieza', { tipo: 'cofre', modelo: 'Versa NG', generacion: 'NG', color: 'negro', estado: 'B' }),
+      params => { dos = params.messages.at(-1).content[0].content; return texto('¿Qué versión?'); },
+      herramienta('proponer_vehiculo', { marca: 'Kia', modelo: 'Rio', anios: '2012-2017' }),
+      params => { tres = params.messages.at(-1).content[0].content; return texto('¿Años del Rio?'); }
+    ]));
+    await w.texto('puerta delantera izquierda nissan versa 2018 blanca B');
+    await w.texto('sí');
+    await w.texto('cofre kia forte negro B');
+    assert.match(uno, /2018 no lo escribió/);
+    await w.texto('cofre versa negro B');
+    assert.match(dos, /¿Es Nissan Versa NG \(2020-2025\) u otra versión\?/);
+    await w.texto('agrega el kia rio al catálogo');
+    assert.match(tres, /los años[\s\S]*2012-2017 no lo escribió/);
+    assert.equal(piezasGuardadas().length, 1);
+    assert.equal(pendienteDe(), null);
+  } finally { w.cerrar(); }
 });

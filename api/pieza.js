@@ -1,6 +1,6 @@
 // Ficha pública de una pieza: lo que ve quien escanea el QR de la etiqueta SIN cuenta (public/diseno/ficha-publica.js).
-//   GET /api/pieza?pieza=PUE-00001&k=ID           → datos de la pieza y cuántas fotos tiene
-//   GET /api/pieza?pieza=PUE-00001&k=ID&foto=0..5 → una foto (van una por una: las 6 juntas no caben en una respuesta)
+//   GET /api/pieza?pieza=MAY-00000487&k=ID           → datos de la pieza y cuántas fotos tiene (también SKU anteriores, PUE-00001)
+//   GET /api/pieza?pieza=MAY-00000487&k=ID&foto=0..5 → una foto (van una por una: las 6 juntas no caben en una respuesta)
 // "k" es el id del documento en "productos" (aleatorio). Los SKU son consecutivos: con solo el SKU no se entrega nada,
 // para que nadie pueda recorrer el inventario. Solo lee, y solo sale lo de la lista de publica(): nunca precio, costo,
 // proveedor, existencias ni quién la recibió. La ubicación y las notas de daños sí salen (pedido de la operación).
@@ -8,7 +8,6 @@
 const { fb } = require('../mcp/firebase');
 const piezas = require('../public/diseno/piezas.js');
 
-const SKU = /^[A-Z]{3}-\d{5,7}$/;
 const ID = /^(?!__)[A-Za-z0-9_-]{20,64}$/; // sin barras ni rutas
 const ID_FOTO = /^[A-Za-z0-9_-]{1,200}$/;
 const MAX_FOTOS = 6;
@@ -46,7 +45,8 @@ function publica(id, p) {
     ubicacion: texto(p.ubicacion, 60),
     detalle: texto(p.detalle, 500),
     estado: estado ? { clave: estado.clave, nombre: estado.nombre, significado: estado.ayuda } : null,
-    disponible: !p.archivado && p.tipo !== 'bajo_pedido' && Number(p.stock) > 0,
+    // Reservada, entregada, con incidencia o devuelta sin revisar no se ofrece (la etapa, la reserva y ML no salen)
+    disponible: piezas.disponible(p),
     fotos: fotosDe(id, p).length
   };
 }
@@ -155,7 +155,7 @@ module.exports = async (req, res) => {
     const q = req.query || {};
     const { pieza: sku, k: id, foto } = q;
     // Un parámetro repetido llega como lista: tampoco pasa
-    if (typeof sku !== 'string' || typeof id !== 'string' || !SKU.test(sku) || !ID.test(id)) return noEsta(res);
+    if (typeof sku !== 'string' || typeof id !== 'string' || !piezas.SKU_VALIDO.test(sku) || !ID.test(id)) return noEsta(res);
     if (foto !== undefined && !(typeof foto === 'string' && /^[0-5]$/.test(foto))) return noEsta(res);
 
     const p = await fb().obtener('productos', id);

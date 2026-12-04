@@ -6,7 +6,10 @@
 import { icono } from './iconos.js';
 import { textoAplicaciones, aplicacionesDe, comprimirFoto, MAX_FOTOS } from './inventario.js';
 import { abrirImpresion } from './etiquetas.js';
-import { compacto, esPieza, OTROS_NOMBRES, MARCAS, MODELOS, nuevoBorrador, empezado, pasoPendiente, descripcionBorrador, armarProducto, mayorEn, registrarPieza, motivoError } from './recibir-datos.js';
+import { compacto, esPieza, OTROS_NOMBRES, MARCAS, MODELOS, nuevoBorrador, empezado, pasoPendiente, modeloCon, descripcionBorrador, armarProducto, mayorEn, registrarPieza, motivoError } from './recibir-datos.js';
+import { registrarImpresion } from './oficina-inventario-pasos.js';
+import { cargarCatalogo, catalogoEnMemoria, abrirCatalogo, sugerencias, rangoDe } from './catalogo.js';
+import { abrirEscaneo } from './escaneo.js';
 
 const URL_FIRESTORE = 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 const $ = (s, r = document) => r.querySelector(s);
@@ -31,7 +34,6 @@ const miNombre = () => {
   return (u && u.nombre) || (window.miPerfil && window.miPerfil.nombre) || (window.auth && window.auth.currentUser && window.auth.currentUser.email) || '';
 };
 const ref = (col, id) => window.doc(window.db, col, id);
-const sello = () => ({ updatedAt: window.serverTimestamp(), updatedBy: uid() });
 const nuevoId = () => Array.from(crypto.getRandomValues(new Uint8Array(20)), b => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'[b % 62]).join('');
 const conRed = () => navigator.onLine !== false;
 
@@ -69,8 +71,8 @@ const escribirBorrador = (u, b) => enBase('readwrite', s => s.put(b, u)).catch(n
 const quitarBorrador = u => enBase('readwrite', s => s.delete(u)).catch(() => {});
 const claveCarro = () => 'maya.recibir.carro.' + uid();
 function ultimoCarro() { try { const c = JSON.parse(localStorage.getItem(claveCarro())); return c && (c.marca || c.modelo) ? c : null; } catch (e) { return null; } }
-function recordarCarro(c) { try { localStorage.setItem(claveCarro(), JSON.stringify({ marca: c.marca, modelo: c.modelo, anio: c.anio })); } catch (e) { /* modo privado */ } }
-const nombreCarro = c => [c.marca, c.modelo, String(c.anio || '').replace('-', ' al ')].filter(Boolean).join(' ');
+function recordarCarro(c) { try { localStorage.setItem(claveCarro(), JSON.stringify({ marca: c.marca, modelo: c.modelo, anio: c.anio, generacion: c.generacion, catalogoId: c.catalogoId })); } catch (e) { /* modo privado */ } }
+const nombreCarro = c => [c.marca, modeloCon(c.modelo, c.generacion), String(c.anio || '').replace('-', ' al ')].filter(Boolean).join(' ');
 
 // ══ Estado ══
 let P = null;
@@ -117,11 +119,12 @@ function abrirSelector(e) {
 function htmlFila(p, casilla) {
   const e = p.estadoPieza || '';
   const dentro = '<span class="rec-estado e-' + esc(e) + '">' + esc(e || '?') + '</span><span class="rec-fila-texto"><b>' + esc(p.sku) + '</b><span>' + esc(p.descripcion) + '</span>' +
-    '<small>' + esc([p.recibidoEn ? new Date(p.recibidoEn).toLocaleString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '', p.recibidoPor, p.origen === 'pepito' ? 'por Pepito' : ''].filter(Boolean).join(' · ')) + '</small></span>';
+    '<small>' + esc([p.recibidoEn ? new Date(p.recibidoEn).toLocaleString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '', p.recibidoPor, porWhatsApp(p) ? 'por Nenuquito' : ''].filter(Boolean).join(' · ')) + '</small></span>';
   return casilla
     ? '<li><label class="rec-fila"><input type="checkbox" data-marcar="' + esc(p.id) + '"' + (marcadas.has(p.id) ? ' checked' : '') + '>' + dentro + '</label></li>'
     : '<li><button type="button" class="rec-fila" data-rec="ficha" data-id="' + esc(p.id) + '">' + dentro + '</button></li>';
 }
+const porWhatsApp = p => p.origen === 'pepito' || p.origen === 'nenuquito';
 const delTiempo = (a, c) => (Number(c.recibidoEn) || 0) - (Number(a.recibidoEn) || 0);
 const piezas = () => productos().filter(p => esPieza(p) && !p.archivado).sort(delTiempo);
 const pendientes = () => piezas().filter(p => p.etiquetaPendiente === true);
@@ -144,13 +147,15 @@ function pintarModulo() {
       (guardando ? '' : '<button type="button" class="rec-liga" data-rec="descartar">Descartarla y empezar otra</button>') + '</section>'
     : '<label class="rec-grande" tabindex="0" for="rec-in-inicio">' + icono('camera', 34) + '<span><b>Recibir pieza</b><small>Toca para tomar la foto</small></span></label>' +
       '<button type="button" class="rec-liga" data-rec="empezar">Empezar sin cámara (elegir fotos o sin foto)</button>') +
+    '<div class="rec-atajos"><button type="button" class="btn btn-secondary" data-rec="escanear">' + icono('search', 18) + '<span>Escanear etiqueta</span></button>' +
+    (document.getElementById('mod-oficina-inventario') ? '<button type="button" class="btn btn-secondary" data-rec="oficina">' + icono('list-checks', 18) + '<span>Oficina de inventario</span></button>' : '') + '</div>' +
     '<section class="rec-seccion rec-pendientes"><h3>Etiquetas pendientes <b>' + pend.length + '</b></h3>' +
     (pend.length
       ? '<div class="rec-acciones"><button type="button" class="btn btn-primary" data-rec="imprimir">' + icono('printer', 18) + '<span>' + (marcadas.size ? 'Imprimir las elegidas (' + marcadas.size + ')' : 'Imprimir todas (' + pend.length + ')') + '</span></button>' +
         (marcadas.size ? '<button type="button" class="btn btn-secondary" data-rec="ninguna">Quitar selección</button>' : '') + '</div><ul class="rec-lista">' + pend.map(p => htmlFila(p, true)).join('') + '</ul>'
       : '<p class="rec-suave">Todo está etiquetado.</p>') + '</section>' +
     (todas.length
-      ? '<section class="rec-seccion"><h3>Avance de las piezas</h3><div class="rec-avance">' + P.ETAPAS.map(e => '<button type="button" data-rec="etapa" data-etapa="' + e.clave + '"><b>' + todas.filter(p => (p.etapaPieza || 'recibida') === e.clave && Number(p.stock) > 0).length + '</b><span>' + e.nombre + '</span></button>').join('') + '</div></section>' +
+      ? '<section class="rec-seccion"><h3>Avance de las piezas</h3><div class="rec-avance">' + P.ETAPAS.concat(P.APARTE).map(e => '<button type="button" data-rec="etapa" data-etapa="' + e.clave + '"><b>' + todas.filter(p => P.etapaDe(p) === e.clave && (Number(p.stock) > 0 || ['salida', 'devuelta', 'incidencia'].includes(e.clave))).length + '</b><span>' + e.nombre + '</span></button>').join('') + '</div></section>' +
         '<section class="rec-seccion"><h3>Últimas recibidas</h3><ul class="rec-lista">' + todas.slice(0, 8).map(p => htmlFila(p)).join('') + '</ul></section>'
       : '');
 }
@@ -161,20 +166,15 @@ function programarModulo() {
 }
 
 async function marcarImpresas(ids) {
-  if (!conRed()) throw new Error('unavailable: sin internet');
-  for (let i = 0; i < ids.length; i += 400) {
-    const lote = window.writeBatch(window.db);
-    ids.slice(i, i + 400).forEach(id => lote.update(ref('productos', id), Object.assign({ etiquetaPendiente: false, etiquetaImpresaEn: Date.now() }, sello())));
-    await lote.commit();
-  }
+  await registrarImpresion(ids);
   ids.forEach(id => marcadas.delete(id));
   if (listo && ids.includes(listo.id)) listo.etiquetaPendiente = false;
   avisar(ids.length === 1 ? 'Etiqueta marcada como impresa' : 'Etiquetas marcadas como impresas', 'success');
   programarModulo();
 }
 function imprimir(lista) {
-  // Solo quien puede cambiar el inventario puede marcarlas como impresas
-  abrirImpresion(lista, { alConfirmar: puede() ? marcarImpresas : null });
+  // Solo quien puede cambiar el inventario puede marcarlas como impresas (y las reimpresiones quedan anotadas)
+  abrirImpresion(lista, { alConfirmar: puede() ? marcarImpresas : null, alReimprimir: puede() ? registrarImpresion : null });
 }
 
 // ══ Captura ══
@@ -259,7 +259,26 @@ const apps = () => productos().flatMap(aplicacionesDe);
 const marcasSugeridas = () => unicos(porUso(apps().map(a => a.marca)).concat(MARCAS));
 function modelosSugeridos(marca) {
   const fija = Object.keys(MODELOS).find(k => norm(k) === norm(marca));
-  return unicos(porUso(apps().filter(a => norm(a.marca) === norm(marca)).map(a => a.modelo)).concat(fija ? MODELOS[fija] : []));
+  const delCatalogo = (catalogoEnMemoria() || []).filter(x => x.validado && x.activo !== false && norm(x.marca) === norm(marca)).map(x => x.modelo);
+  return unicos(porUso(apps().filter(a => norm(a.marca) === norm(marca)).map(a => a.modelo)).concat(delCatalogo, fija ? MODELOS[fija] : []));
+}
+
+// ── Sugerencias del catálogo de vehículos (solo lo validado; con un toque; nunca impide escribirlo a mano) ──
+function htmlDelCatalogo() {
+  const lista = catalogoEnMemoria();
+  if (!lista || !b || !b.modelo) return '';
+  const s = sugerencias(lista, b.marca, b.modelo, P);
+  if (!s.validas.length) return s.porValidar ? '<p class="rec-duda">El catálogo tiene este auto <b>sin validar</b>: no se usa. Si no sabes los años, pregunta.</p>' : '';
+  return (s.validas.length > 1 ? '<p class="rec-duda">Hay ' + s.validas.length + ' en el catálogo. ¿Cuál es? Si dudas, pregunta.</p>' : '') +
+    s.validas.map(x => '<button type="button" class="rec-del-catalogo" data-catalogo="' + esc(x.id) + '">' + icono('circle-check', 24) + '<span><small>Según el catálogo</small><b>' + esc(modeloCon(x.modelo, x.generacion) + ' · ' + rangoDe(x)) + '</b></span></button>').join('');
+}
+// El catálogo se lee una vez por sesión; si llega con la pantalla abierta, solo se pinta su cuadro
+function pedirCatalogo() {
+  if (catalogoEnMemoria()) return;
+  cargarCatalogo().then(() => {
+    const caja = v && $('.rec-catalogo', v);
+    if (caja && b && b.paso === 'anio') caja.innerHTML = htmlDelCatalogo();
+  }).catch(e => console.warn('Catálogo:', e.message));
 }
 
 const PANTALLAS = {
@@ -304,6 +323,7 @@ const PANTALLAS = {
     return [cuerpo, ''];
   },
   modelo() {
+    pedirCatalogo();
     const lista = modelosSugeridos(b.marca);
     const cuerpo = '<p class="rec-de">' + esc(b.marca) + '</p>' +
       '<div class="rec-libre"><input type="text" id="rec-modelo" maxlength="40" placeholder="Buscar o escribir el modelo" aria-label="Modelo del carro" autocomplete="off"><button type="button" class="btn btn-secondary" data-rec="otro-modelo" data-enter hidden>Usar</button></div>' +
@@ -312,16 +332,19 @@ const PANTALLAS = {
     return [cuerpo, ''];
   },
   anio() {
+    pedirCatalogo();
     const hoy = new Date().getFullYear();
     const anios = Array.from({ length: hoy + 1 - 1999 }, (x, i) => hoy + 1 - i);
     const r = String(b.anio || '').split('-');
     const caja = (id, nombre, ejemplo, valor) => '<input type="text" id="' + id + '" inputmode="numeric" maxlength="4" placeholder="' + ejemplo + '" aria-label="' + nombre + '" value="' + esc(valor || '') + '">';
     const cuerpo = '<p class="rec-de">' + esc([b.marca, b.modelo].filter(Boolean).join(' ')) + '</p>' +
+      '<div class="rec-catalogo">' + htmlDelCatalogo() + '</div>' +
       '<p class="rec-suave">¿Son varios años? Escribe del primero al último (2011 o 11)</p>' +
       '<div class="rec-libre rec-rango"><span>Del</span>' + caja('rec-desde', 'Desde el año', '2011', r[1] ? r[0] : '') + '<span>al</span>' + caja('rec-hasta', 'Hasta el año', '2016', r[1]) + '<button type="button" class="btn btn-secondary" data-rec="otro-anio" data-enter>Usar</button></div>' +
       '<p class="rec-suave">¿Un solo año? Tócalo</p><div class="rec-rejilla anios">' +
       anios.map(a => opcion('anio', a, a, elegida(Number(b.anio) === a))).join('') + '</div>' +
-      '<button type="button" class="rec-liga" data-anio="">No sé el año</button>';
+      '<button type="button" class="rec-liga" data-anio="">No sé el año</button>' +
+      '<button type="button" class="rec-liga" data-rec="proponer">Proponer este auto al catálogo</button>';
     return [cuerpo, ''];
   },
   color() {
@@ -548,7 +571,7 @@ function alTocarVentana(e) {
     if (d.rec === 'copiar') return navigator.clipboard ? navigator.clipboard.writeText(listo.sku).then(() => avisar('SKU copiado', 'success'), () => avisar('No se pudo copiar', 'error')) : null;
     if (d.rec === 'ver') { const id = listo.id; window.closeModal(v.id); return setTimeout(() => window.mayaInventario && window.mayaInventario.abrir(id), 260); }
     if (d.rec === 'otra-pieza') { pasar(); return nuevaCaptura(); }
-    if (d.rec === 'mismo-auto') { pasar(); const a = aplicacionesDe(listo)[0] || {}; return nuevaCaptura({ marca: a.marca, modelo: a.modelo, anio: a.anioHasta && a.anioHasta !== a.anioDesde ? a.anioDesde + '-' + a.anioHasta : a.anioDesde || '' }); }
+    if (d.rec === 'mismo-auto') { pasar(); const a = aplicacionesDe(listo)[0] || {}; return nuevaCaptura({ marca: a.marca, modelo: a.modelo, generacion: listo.generacion, catalogoId: listo.catalogoId, anio: a.anioHasta && a.anioHasta !== a.anioDesde ? a.anioDesde + '-' + a.anioHasta : a.anioDesde || '' }); }
     return;
   }
   if (!b) return;
@@ -576,17 +599,26 @@ function alTocarVentana(e) {
     return conocida && conocida.prefijo !== 'OTR' ? elegirTipo(conocida.prefijo) : elegirTipo('OTR', nombre.charAt(0).toUpperCase() + nombre.slice(1));
   }
   if (d.lado !== undefined) { b.lado = d.lado; pasar(); return avanzar(); }
-  if (d.rec === 'mismo') { const c = ultimoCarro(); if (!c) return; Object.assign(b, { marca: c.marca || '', modelo: c.modelo || '', anio: c.anio || '', carroListo: true }); pasar(); return avanzar(); }
-  if (d.rec === 'sin-carro') { Object.assign(b, { marca: '', modelo: '', anio: '', carroListo: true }); pasar(); return avanzar(); }
+  if (d.rec === 'mismo') { const c = ultimoCarro(); if (!c) return; Object.assign(b, { marca: c.marca || '', modelo: c.modelo || '', anio: c.anio || '', generacion: c.generacion || '', catalogoId: c.catalogoId || '', carroListo: true }); pasar(); return avanzar(); }
+  if (d.rec === 'sin-carro') { Object.assign(b, { marca: '', modelo: '', anio: '', generacion: '', catalogoId: '', carroListo: true }); pasar(); return avanzar(); }
+  if (d.catalogo) {
+    const x = (catalogoEnMemoria() || []).find(y => y.id === d.catalogo);
+    if (!x || x.validado !== true) return;
+    Object.assign(b, { modelo: x.modelo, generacion: x.generacion || '', catalogoId: x.id, anio: x.anioHasta && x.anioHasta !== x.anioDesde ? x.anioDesde + '-' + x.anioHasta : x.anioDesde, carroListo: true });
+    pasar(); return avanzar();
+  }
+  if (d.rec === 'proponer') return abrirCatalogo({ proponer: { marca: b.marca, modelo: b.modelo } });
   const conocido = (lista, x) => lista.find(y => norm(y) === norm(x)) || x;
   if (d.marca !== undefined || d.rec === 'otra-marca') {
     const m = d.marca !== undefined ? d.marca : conocido(marcasSugeridas(), texto($('#rec-marca', v).value));
     if (!m) return;
-    if (norm(m) !== norm(b.marca)) { b.modelo = ''; b.anio = ''; b.carroListo = false; }
+    if (norm(m) !== norm(b.marca)) { b.modelo = ''; b.anio = ''; b.generacion = ''; b.catalogoId = ''; b.carroListo = false; }
     b.marca = m; pasar(); return irA('modelo');
   }
   if (d.modelo !== undefined || d.rec === 'otro-modelo') {
-    b.modelo = d.modelo !== undefined ? d.modelo : conocido(modelosSugeridos(b.marca), texto($('#rec-modelo', v).value));
+    const modelo = d.modelo !== undefined ? d.modelo : conocido(modelosSugeridos(b.marca), texto($('#rec-modelo', v).value));
+    if (norm(modelo) !== norm(b.modelo)) { b.generacion = ''; b.catalogoId = ''; }
+    b.modelo = modelo;
     pasar(); return irA('anio');
   }
   if (d.anio !== undefined || d.rec === 'otro-anio') {
@@ -597,6 +629,8 @@ function alTocarVentana(e) {
       if (!rango) return avisar('Revisa los años: por ejemplo del 2011 al 2016, o del 11 al 16', 'error');
       a = rango.desde === rango.hasta ? rango.desde : rango.desde + '-' + rango.hasta;
     }
+    // Años escritos a mano: ya no son los del catálogo
+    if (String(a) !== String(b.anio)) { b.generacion = ''; b.catalogoId = ''; }
     b.anio = a; b.carroListo = true; pasar(); return avanzar();
   }
   if (d.color) { b.color = d.color; pasar(); return avanzar(); }
@@ -675,6 +709,8 @@ async function iniciar() {
         b = null; quitarBorrador(dueno || uid()); pintarModulo(); break;
       case 'imprimir': { const l = pendientes(); imprimir(marcadas.size ? l.filter(p => marcadas.has(p.id)) : l); break; }
       case 'ninguna': marcadas.clear(); pintarModulo(); break;
+      case 'escanear': abrirEscaneo('etiqueta'); break;
+      case 'oficina': window.showModule('oficina-inventario'); break;
       case 'ficha': if (window.mayaInventario) window.mayaInventario.abrir(t.dataset.id); break;
       case 'etapa':
         window.showModule('inventario');

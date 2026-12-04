@@ -1,6 +1,7 @@
 // Datos que consulta el servidor MCP. Notas de entrega (NE) y de venta (NV) se arman con la misma lógica
 // del historial de notas de public/index.html (sección NOTAS DE ENTREGA): si cambia una, cambia la otra.
 const { fb } = require('./firebase');
+const piezas = require('../public/diseno/piezas.js');
 
 const pad = n => String(n).padStart(2, '0');
 
@@ -336,7 +337,7 @@ async function productos(texto, soloBajoStock, limite) {
       const stock = Number(p.stock) || 0;
       const minimo = Number(p.stockMin) || 0;
       // Piezas recibidas (una por SKU): además su estado, color, etapa y ubicación
-      const pieza = p.sku ? { sku: p.sku, estado_pieza: p.estadoPieza || null, color: p.color || null, lado: p.lado || null, etapa: p.etapaPieza || null, ubicacion: p.ubicacion || null } : {};
+      const pieza = p.sku ? { sku: p.sku, estado_pieza: p.estadoPieza || null, color: p.color || null, lado: p.lado || null, etapa: piezas.nombreEtapa(piezas.etapaDe(p)), disponible: piezas.disponible(p), ubicacion: p.ubicacion || null } : {};
       return {
         ...pieza,
         id: p.id,

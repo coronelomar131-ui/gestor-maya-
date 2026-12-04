@@ -3,7 +3,7 @@
 (function (raiz) {
   // Lo que ve todo el equipo: las ventas y todo su seguimiento (de la nota al pago). Facturación y Cobranza son de consulta
   // para quien no factura: subir facturas, registrar pagos y cancelarlas es de ACCIONES.facturar.
-  const TODOS_VEN = ['pepito', 'oficina', 'seguimiento', 'notas-entrega', 'ventas', 'busqueda-ventas', 'documentos', 'facturacion', 'cobranza'];
+  const TODOS_VEN = ['pepito', 'checador', 'oficina', 'seguimiento', 'notas-entrega', 'ventas', 'busqueda-ventas', 'documentos', 'facturacion', 'cobranza'];
   const ROLES = {
     admin: {
       nombre: 'Dirección (administrador)',
@@ -18,7 +18,7 @@
     almacen: {
       nombre: 'Almacén',
       descripcion: 'Recibe las piezas que llegan (foto, SKU y etiqueta) y las prepara; lleva inventario, compras y proveedores, y despacha envíos y ventas de Mercado Libre. Ve las ventas y su seguimiento hasta el pago (Facturación y Cobranza solo consulta).',
-      modulos: TODOS_VEN.concat(['dashboard', 'recibir', 'inventario', 'compras', 'proveedores', 'mercadolibre', 'entregas', 'envios', 'visitas-talleres'])
+      modulos: TODOS_VEN.concat(['dashboard', 'recibir', 'oficina-inventario', 'inventario', 'compras', 'proveedores', 'mercadolibre', 'entregas', 'envios', 'visitas-talleres'])
     },
     entregas: {
       nombre: 'Entregas (chofer / mensajería)',

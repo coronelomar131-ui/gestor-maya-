@@ -22,8 +22,15 @@ const real = {
     const snap = await app().firestore().collection(nombre).get();
     return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
   },
-  async buscarIgual(coleccion, campo, valor) {
-    const snap = await app().firestore().collection(coleccion).where(campo, '==', valor).get();
+  async buscarIgual(coleccion, campo, valor, limite) {
+    let q = app().firestore().collection(coleccion).where(campo, '==', valor);
+    if (limite) q = q.limit(limite);
+    const snap = await q.get();
+    return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+  },
+  // Documentos con desde <= campo < hasta, los más nuevos primero (consultas puntuales: no se lee la colección entera)
+  async rango(coleccion, campo, desde, hasta, limite) {
+    const snap = await app().firestore().collection(coleccion).where(campo, '>=', desde).where(campo, '<', hasta).orderBy(campo, 'desc').limit(limite || 50).get();
     return snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
   },
   async obtener(coleccion, id) {

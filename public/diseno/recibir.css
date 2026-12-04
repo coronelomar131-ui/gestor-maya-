@@ -51,6 +51,8 @@
 .rec-fila-texto b { font: 700 18px var(--m-f-titulo); }
 .rec-fila-texto > span { font-size: 14px; color: var(--m-texto-2); overflow-wrap: anywhere; }
 .rec-fila-texto small { font-size: 12.5px; color: var(--m-texto-3); }
+.rec-atajos { display: flex; gap: 8px; flex-wrap: wrap; }
+.rec .rec-atajos .btn { flex: 1 1 150px; }
 .rec-avance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .rec-avance button { display: grid; gap: 2px; justify-items: center; min-height: 70px; padding: 8px 2px; cursor: pointer; border-radius: var(--m-r); background: var(--m-relleno); border: 1px solid var(--m-panel-borde); color: var(--m-niebla); font-family: var(--m-f-texto); }
 .rec-avance b { font: 800 24px var(--m-f-titulo); }
@@ -162,6 +164,8 @@
 .rec-etq-hojas { display: grid; gap: 4mm; justify-content: center; }
 .rec-etq-hojas .et-pagina { background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
 .rec-etq-nota { font-size: 13px; color: var(--m-texto-3); margin: 10px 0 0; }
+.rec-etq-motivo { display: grid; gap: 5px; margin: 0 0 12px; padding: 10px 12px; border-radius: 12px; background: rgba(245, 185, 66, 0.14); border: 1px solid rgba(245, 185, 66, 0.5); font-size: 14px; font-weight: 600; text-transform: none; letter-spacing: 0; }
+.rec-etq-motivo select { min-height: 46px; width: 100%; margin: 0; }
 .rec-etq .modal-footer { display: grid; gap: 10px; }
 .rec-etq-confirmar, .rec-etq-botones { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; align-items: center; }
 .rec-etq-confirmar p { margin: 0; font-weight: 700; flex: 1 1 100%; text-align: right; }
@@ -189,41 +193,49 @@
 .et-auto > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .et-100x50 { display: flex; gap: 2mm; padding: 3mm; }
-.et-100x50 .et-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.9mm; }
-.et-100x50 .et-sku { font-size: 27pt; }
+.et-100x50 .et-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.7mm; }
+.et-100x50 .et-sku { font-size: 22pt; }
+.et-100x50 .et-barras { justify-content: flex-start; margin-top: auto; }
+.et-100x50 .et-barras svg { height: 9mm; }
 .et-100x50 .et-desc { font-size: 9.5pt; margin: 0.6mm 0; }
 .et-100x50 .et-dato { font-size: 9.5pt; }
-.et-100x50 .et-fecha { font-size: 7.5pt; margin-top: auto; }
+.et-100x50 .et-fecha { font-size: 7.5pt; }
 .et-100x50 .et-lado { width: 24mm; flex: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; }
 .et-100x50 .et-estado { width: 100%; padding: 1mm 0; }
 .et-100x50 .et-estado small { font-size: 7pt; }
 .et-100x50 .et-estado b { font-size: 33pt; }
 .et-100x50 .et-qr { width: 23mm; height: 23mm; }
 
-.et-50x30 { display: flex; flex-direction: column; gap: 0.8mm; padding: 1.5mm 2mm; }
-.et-50x30 .et-sku { font-size: 18pt; }
+/* Las barras: el ancho en milímetros lo pone etiquetas.js; aquí solo la altura */
+.et-barras { flex: none; overflow: hidden; display: flex; justify-content: center; }
+.et-barras svg { display: block; max-width: 100%; fill: #000; }
+.et-50x30 { display: flex; flex-direction: column; gap: 0.4mm; padding: 0.8mm 2mm; }
+.et-50x30 .et-sku { flex: none; font-size: 14pt; text-align: center; }
+.et-50x30 .et-barras svg { height: 6.4mm; }
 .et-50x30 .et-fila { flex: 1; min-height: 0; display: flex; gap: 1mm; }
-.et-50x30 .et-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.4mm; }
+.et-50x30 .et-texto { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.15mm; overflow: hidden; line-height: 1.08; }
 .et-50x30 .et-desc { font-size: 6.5pt; }
 .et-50x30 .et-desc.una { -webkit-line-clamp: 1; }
 .et-50x30 .et-posicion { font-size: 6.5pt; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .et-50x30 .et-carro { font-size: 6.5pt; }
 .et-50x30 .et-dato { font-size: 5.8pt; }
-.et-50x30 .et-estado { margin-top: auto; align-self: flex-start; display: flex; align-items: center; gap: 1.2mm; padding: 0.5mm 1.5mm; }
-.et-50x30 .et-estado small { font-size: 5.5pt; }
-.et-50x30 .et-estado b { font-size: 14pt; }
-/* El QR lleva SKU e id (41 cuadros con margen): a 18.5 mm cada cuadro mide 0.45 mm, más de 3 puntos a 203 dpi */
-.et-50x30 .et-qr { width: 18.5mm; height: 18.5mm; flex: none; align-self: flex-end; }
+.et-50x30 .et-estado { flex: none; margin-top: auto; align-self: flex-start; display: flex; align-items: center; gap: 1mm; padding: 0.2mm 1.2mm; }
+.et-50x30 .et-estado small { font-size: 4.5pt; }
+.et-50x30 .et-estado b { font-size: 11pt; }
+/* El QR lleva SKU e id (41 cuadros con margen): a 15.5 mm cada cuadro mide 0.38 mm, 3 puntos a 203 dpi */
+.et-50x30 .et-qr { width: 15.5mm; height: 15.5mm; flex: none; align-self: center; }
 
 .et-4x6 { display: flex; flex-direction: column; gap: 3mm; padding: 6mm 5mm; }
-.et-4x6 .et-sku { font-size: 43pt; text-align: center; }
+.et-4x6 .et-sku { font-size: 30pt; text-align: center; }
+.et-4x6 .et-barras { margin-bottom: 1mm; }
+.et-4x6 .et-barras svg { height: 17mm; }
 .et-4x6 .et-desc { font-size: 17pt; -webkit-line-clamp: 3; text-align: center; margin-bottom: 2mm; }
 .et-4x6 .et-dato { font-size: 16pt; white-space: normal; flex: none; }
 .et-4x6 .et-fila { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 5mm; }
-.et-4x6 .et-estado { flex: 1; height: 48mm; align-content: center; gap: 2mm; }
+.et-4x6 .et-estado { flex: 1; height: 42mm; align-content: center; gap: 2mm; }
 .et-4x6 .et-estado small { font-size: 14pt; }
 .et-4x6 .et-estado b { font-size: 88pt; }
-.et-4x6 .et-qr { width: 48mm; height: 48mm; flex: none; }
+.et-4x6 .et-qr { width: 42mm; height: 42mm; flex: none; }
 .et-4x6 .et-fecha { font-size: 10pt; text-align: center; }
 
 #rec-impresion { display: none; }

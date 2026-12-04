@@ -1,0 +1,51 @@
+// Checador: entradas y salidas del equipo (la lógica está en mcp/checador.js; la pantalla, en public/diseno/checador.js).
+// Todo por POST { accion, ... }:
+//   Cualquier persona con sesión:  reto (da el gesto de la foto) · estado · checar
+//   Solo Dirección:                admin_config · admin_guardar · admin_red · admin_liberar · admin_kiosco · admin_corregir · admin_reporte · admin_foto
+//   Pantalla de la oficina:        codigos (con sesión de Dirección, o con el enlace de pantalla, que no sirve para nada más)
+const acceso = require('../mcp/acceso');
+const checador = require('../mcp/checador');
+
+const ADMIN = {
+  admin_config: checador.adminConfig, admin_guardar: checador.adminGuardar, admin_red: checador.adminRed, admin_liberar: checador.adminLiberar,
+  admin_kiosco: checador.adminKiosco, admin_corregir: checador.adminCorregir, admin_reporte: checador.adminReporte, admin_foto: checador.adminFoto
+};
+
+function cuerpo(req) {
+  if (req.body && typeof req.body === 'object') return req.body;
+  try { return JSON.parse(req.body || '{}'); } catch (e) { return {}; }
+}
+function responder(res, status, datos) {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(status).json(datos);
+}
+
+module.exports = async (req, res) => {
+  if (req.method !== 'POST') return responder(res, 405, { error: 'Usa POST' });
+  try {
+    const d = cuerpo(req) || {};
+    const accion = String(d.accion || '');
+    if (accion === 'codigos' && d.kiosco !== undefined) return responder(res, 200, await checador.codigos(null, String(d.kiosco)));
+
+    const quien = await acceso.porToken(req);
+    if (!quien) return responder(res, 401, { error: 'Inicia sesión de nuevo' });
+    // El nombre sale del perfil, que la app puede cambiar: siempre texto corto
+    quien.nombre = (typeof quien.nombre === 'string' && checador.texto(quien.nombre, 80)) || checador.texto(quien.email, 80) || 'Usuario';
+    if (accion === 'reto') return responder(res, 200, await checador.reto(quien, d));
+    if (accion === 'estado') return responder(res, 200, await checador.estado(quien));
+    if (accion === 'checar') return responder(res, 200, await checador.checar(quien, d, req));
+    if (accion === 'codigos') return responder(res, 200, await checador.codigos(quien));
+    if (Object.prototype.hasOwnProperty.call(ADMIN, accion)) {
+      if (quien.rol !== 'admin') return responder(res, 403, { error: 'Esto es solo de Dirección', motivo: 'permiso' });
+      return responder(res, 200, await ADMIN[accion](quien, d, req));
+    }
+    return responder(res, 400, { error: 'Acción no válida' });
+  } catch (e) {
+    if (e && e.status) return responder(res, e.status, { error: e.message, motivo: e.motivo || '', distancia: e.distancia });
+    console.error('checador:', e);
+    if (e && (e.code === 8 || /RESOURCE_EXHAUSTED|quota/i.test(e.message || ''))) {
+      return responder(res, 503, { error: 'Por hoy se acabó la cuota gratis de Firebase. Avísale a Dirección tu hora para que la capture mañana.', motivo: 'cuota' });
+    }
+    return responder(res, 500, { error: 'El checador no pudo responder. Inténtalo de nuevo.' });
+  }
+};

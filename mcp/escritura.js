@@ -18,6 +18,7 @@ class ErrorUsuario extends Error {}
 const duplicados = require('../public/diseno/duplicados.js');
 const sat = require('../public/diseno/sat.js');
 const candados = require('../public/diseno/alertas.js');
+const piezas = require('../public/diseno/piezas.js');
 
 // Candados antes de guardar (public/diseno/alertas.js): venta repetida, siniestro, precio contra costo y contra lo de antes.
 // Pepito los corre como ensayo (soloRevisar) y se los enseña a la persona antes del SÍ; quien llama directo al MCP
@@ -522,6 +523,13 @@ async function guardarProducto(u, a) {
     if (!a.id) delete cambios.codigo;
     // El SKU va pegado en la etiqueta de la pieza: su código no se cambia
     if (existente.sku && cambios.codigo !== undefined && cambios.codigo !== existente.codigo) throw new ErrorUsuario('El código de una pieza con SKU no se puede cambiar (' + existente.sku + ')');
+    // Una pieza con SKU es una sola, y si está apartada su existencia solo la mueve su camino (como en Inventario)
+    if (existente.sku) {
+      const queda = cambios.stock !== undefined ? Number(cambios.stock) : antes + (Number(a.ajuste_stock) || 0);
+      const etapa = piezas.etapaDe(existente);
+      if (queda !== antes && ['reservada', 'salida', 'incidencia', 'devuelta'].includes(etapa)) throw new ErrorUsuario(existente.sku + ' está en "' + piezas.nombreEtapa(etapa) + '": su existencia se cambia con su etapa (salida, revisión), no a mano.');
+      if (queda > 1 && queda > antes) throw new ErrorUsuario(existente.sku + ' es una sola pieza: la existencia no puede ser mayor que 1. Si llegó otra igual, recíbela aparte.');
+    }
     if (Object.keys(cambios).length || a.ajuste_stock) await fb().actualizar('productos', existente.id, Object.assign(cambios, { updatedAt: fb().marcaTiempo(), updatedBy: u.uid || '' }));
     if (a.ajuste_stock) await fb().incrementar('productos', existente.id, 'stock', a.ajuste_stock);
     const despues = await fb().obtener('productos', existente.id);

@@ -11,6 +11,7 @@ export const COLECCIONES = [
   ['clientes', 'Clientes', 'negocio'],
   ['productos', 'Productos (inventario)', 'negocio'],
   ['skus', 'Números de SKU apartados', 'negocio'],
+  ['catalogo_vehiculos', 'Catálogo de vehículos', 'negocio'],
   ['movimientos', 'Movimientos de existencias', 'negocio'],
   ['proveedores', 'Proveedores', 'negocio'],
   ['compras', 'Compras', 'negocio'],
@@ -39,8 +40,9 @@ export const COLECCIONES = [
   ['productosFotos', 'Fotos de productos', 'fotos'],
   ['visitasTalleresFotos', 'Fotos de visitas', 'fotos']
 ];
-// Llaves y accesos: nunca salen en un respaldo. "roles" es una copia de "usuarios" que el servidor vuelve a crear
-export const EXCLUIDAS = ['ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens', 'roles'];
+// Llaves y accesos: nunca salen en un respaldo. "roles" es una copia de "usuarios" que el servidor vuelve a crear.
+// Las del checador (checador_*) están cerradas al navegador: las asistencias se descargan en Excel desde el Checador
+export const EXCLUIDAS = ['ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens', 'roles', 'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'];
 // Si las reglas no dejan listar "config", se lee documento por documento (agregar aquí los nuevos)
 export const CONFIG_IDS = ['datos_fiscales', 'comisiones', 'geraldine', 'grupo_entregas_cobranza', 'ml_global', 'ml_firmas', 'ml_ultima_sync', 'ml_importacion',
   'pepito', 'pepito_actividad', 'pepito_fuera_rol', 'buzon_pepito', 'whatsapp_estado', 'avisos_turno', 'avisos_ultimo', 'respaldo'];
@@ -318,7 +320,7 @@ function pantalla() {
           <button type="button" class="btn btn-secondary" data-respaldo="excel">Excel para consultar</button>
         </div>
         <p class="m-respaldo-nota">El respaldo (.json) es el que sirve para restaurar. El Excel solo trae ventas, notas, clientes y productos, para leerlos.
-          El archivo tiene datos de clientes: guárdalo en un lugar seguro. Las llaves de Mercado Libre y de Pepito no se incluyen.</p>
+          El archivo tiene datos de clientes: guárdalo en un lugar seguro. Las llaves de Mercado Libre y de Pepito no se incluyen. Las asistencias se descargan aparte, desde el Checador.</p>
         <div class="m-respaldo-avance" hidden><progress max="100" value="0"></progress><span aria-live="polite"></span></div>
         <div class="m-respaldo-resultado" aria-live="polite"></div>
       </div>`;

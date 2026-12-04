@@ -1,0 +1,1024 @@
+// Checador: pantalla de entradas y salidas. Aquí NO se decide nada ni se escribe en la base: todo se manda a
+// /api/checador y el servidor pone la hora y revisa las pruebas (ubicación, teléfono, código de pantalla, internet,
+// foto con el gesto que él pide). La ubicación y la cámara solo se usan en el momento de checar. También dibuja la "pantalla de la oficina" (kiosco) y lo de
+// Dirección: quién llegó hoy, reporte con Excel, correcciones y ajustes. Sin escuchas: lee solo cuando se abre.
+import { icono } from './iconos.js';
+
+const URL_QR = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const aviso = (m, t) => window.toast && window.toast(String(m).replace(/</g, '‹').replace(/>/g, '›'), t);
+
+const NOMBRE = { entrada: 'Entrada', comida_sale: 'Salida a comer', comida_regresa: 'Regreso de comer', salida: 'Salida', justificante: 'Justificante' };
+const SITUACION = { a_tiempo: ['A tiempo', 'bien'], retardo: ['Retardo', 'ojo'], falta: ['No ha llegado', 'mal'], por_llegar: ['Por llegar', ''], justificado: ['Justificado', ''], descanso: ['Descanso', ''], sin_entrada: ['Sin entrada', 'ojo'] };
+const MOTIVOS = { sin_foto: 'Sin foto', foto: 'Foto no válida', reto: 'Foto o solicitud caducada o ya usada', aviso: 'No aceptó el aviso de la foto', lejos: 'Intentó checar lejos de la oficina', precision: 'GPS impreciso', ubicacion_vieja: 'Ubicación vieja', sin_ubicacion: 'Sin ubicación', otro_telefono: 'Con otro teléfono', sin_telefono: 'Teléfono no identificado', red: 'Fuera del internet de la oficina', codigo: 'Código de pantalla equivocado o caducado', sin_codigo: 'Sin código de pantalla', telefono_ajeno: 'Con el teléfono de otra persona', muchas_fotos: 'Mandó demasiadas fotos en el día' };
+const DIAS = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']];
+const ZONA = 'America/Mexico_City';
+
+// ── Lo que viene en la dirección (se lee al cargar, antes de que otra parte la limpie) ──
+const enlaceKiosco = (/^#kiosco=([A-Za-z0-9._-]+)$/.exec(location.hash) || [])[1] || '';
+let codigoDelQr = '';
+try {
+  const q = new URLSearchParams(location.search);
+  if (q.has('checar')) {
+    codigoDelQr = q.get('checar').replace(/\D/g, '').slice(0, 6);
+    q.delete('checar');
+    history.replaceState(history.state, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
+  }
+} catch (e) { /* dirección rara */ }
+
+// ── Hablar con el servidor ──
+async function api(datos, conSesion = true) {
+  const cab = { 'Content-Type': 'application/json' };
+  if (conSesion) {
+    const u = window.auth && window.auth.currentUser;
+    if (!u) throw Object.assign(new Error('Inicia sesión de nuevo'), { status: 401 });
+    try { cab.Authorization = 'Bearer ' + await u.getIdToken(); } catch (e) {
+      throw Object.assign(new Error('No hay conexión con el sistema. Revisa tu internet y vuelve a intentar.'), { motivo: 'red_caida' });
+    }
+  }
+  let r, j;
+  const corte = new AbortController();
+  const reloj = setTimeout(() => corte.abort(), 25000);
+  try {
+    r = await fetch('/api/checador', { method: 'POST', headers: cab, body: JSON.stringify(datos), signal: corte.signal });
+    j = await r.json();
+  } catch (e) {
+    throw Object.assign(new Error('No hay conexión con el sistema. Revisa tu internet y vuelve a intentar.'), { motivo: 'red_caida' });
+  } finally { clearTimeout(reloj); }
+  if (!r.ok) throw Object.assign(new Error(j.error || 'No se pudo. Inténtalo de nuevo.'), { status: r.status, motivo: j.motivo });
+  return j;
+}
+
+// ── Fechas ──
+let desfase = 0; // hora del servidor menos la del aparato
+const ahora = () => Date.now() + desfase;
+const horaDe = (t, segundos) => new Date(t).toLocaleTimeString('es-MX', Object.assign({ timeZone: ZONA, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, segundos ? { second: '2-digit' } : {}));
+const fechaDe = t => new Date(t).toLocaleDateString('en-CA', { timeZone: ZONA });
+const fechaLarga = f => { const s = new Date(f + 'T12:00:00Z').toLocaleDateString('es-MX', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }); return s.charAt(0).toUpperCase() + s.slice(1); };
+const fechaCorta = f => new Date(f + 'T12:00:00Z').toLocaleDateString('es-MX', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+const minutos = n => (n >= 60 ? Math.floor(n / 60) + ' h ' + (n % 60) + ' min' : n + ' min');
+
+// ── La llave de este teléfono: se genera aquí y no se puede copiar a otro (el navegador no deja sacarla) ──
+function base64url(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function abrirLlavero() {
+  return new Promise((si, no) => {
+    const r = indexedDB.open('maya-checador', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('llave');
+    r.onsuccess = () => si(r.result);
+    r.onerror = () => no(r.error);
+  });
+}
+async function enLlavero(modo, accion) {
+  const db = await abrirLlavero();
+  try {
+    return await new Promise((si, no) => {
+      const t = db.transaction('llave', modo);
+      const r = accion(t.objectStore('llave'));
+      t.oncomplete = () => si(r.result);
+      t.onerror = t.onabort = () => no(t.error);
+    });
+  } finally { db.close(); }
+}
+async function llaveDelTelefono() {
+  let par = await enLlavero('readonly', s => s.get('par'));
+  if (!par) {
+    const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const jwk = await crypto.subtle.exportKey('jwk', k.publicKey);
+    // add: si otra pestaña ya la creó, se usa la suya
+    await enLlavero('readwrite', s => s.add({ privada: k.privateKey, jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y } }, 'par')).catch(() => {});
+    par = await enLlavero('readonly', s => s.get('par'));
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+  return par;
+}
+function nombreAparato() {
+  const u = navigator.userAgent;
+  const equipo = /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? 'Android' : /Windows/.test(u) ? 'Computadora Windows' : /Mac OS/.test(u) ? 'Mac' : 'Aparato';
+  const nav = /SamsungBrowser/.test(u) ? 'Samsung' : /Edg/.test(u) ? 'Edge' : /Firefox|FxiOS/.test(u) ? 'Firefox' : /CriOS|Chrome/.test(u) ? 'Chrome' : /Safari/.test(u) ? 'Safari' : '';
+  return (equipo + ' ' + nav).trim();
+}
+
+// ── Ubicación: solo en este momento. Espera unos segundos a que el GPS se afine ──
+const AYUDA_PERMISO = /iPhone|iPad/.test(navigator.userAgent)
+  ? 'En tu iPhone: Ajustes > Privacidad y seguridad > Localización > (tu navegador) > "Al usar la app" y activa "Ubicación precisa". Luego recarga.'
+  : 'Toca el candado junto a la dirección de la página > Permisos > Ubicación > Permitir. Luego recarga.';
+function pedirUbicacion(buena) {
+  return new Promise((si, no) => {
+    if (!navigator.geolocation) return no(new Error('Este aparato no puede dar su ubicación.'));
+    let mejor = null, listo = false, id = null, ultimoError = null;
+    const t0 = Date.now();
+    const fin = () => {
+      if (listo) return;
+      listo = true;
+      clearTimeout(tope); clearTimeout(corto);
+      if (id !== null) navigator.geolocation.clearWatch(id);
+      if (mejor) return si({ lat: mejor.coords.latitude, lng: mejor.coords.longitude, precision: mejor.coords.accuracy, edad: Math.max(0, Date.now() - mejor.timestamp), tomada: mejor.timestamp });
+      const c = ultimoError && ultimoError.code;
+      no(Object.assign(new Error(c === 1 ? 'No diste permiso de ubicación y sin ella no se puede checar. ' + AYUDA_PERMISO
+        : 'Tu teléfono no pudo obtener la ubicación. Prende la ubicación (GPS), acércate a una ventana o a la puerta y vuelve a intentar.'), { motivo: c === 1 ? 'permiso_ubicacion' : 'sin_ubicacion' }));
+    };
+    const tope = setTimeout(fin, 20000);
+    let corto = null;
+    id = navigator.geolocation.watchPosition(p => {
+      if (!mejor || p.coords.accuracy <= mejor.coords.accuracy) mejor = p;
+      if (mejor.coords.accuracy <= Math.min(35, buena)) fin();
+      else if (mejor.coords.accuracy <= buena && !corto) corto = setTimeout(fin, Math.max(500, 5000 - (Date.now() - t0)));
+    }, e => { ultimoError = e; if (e.code === 1) fin(); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    if (listo) navigator.geolocation.clearWatch(id);
+  });
+}
+
+// ── La foto: solo cámara en vivo (no hay forma de escoger un archivo), con el gesto que pide el servidor ──
+const ENTRADA_O_SALIDA = t => t === 'entrada' || t === 'salida';
+const A_MANO = ' Si tu cámara no funciona, pide a Dirección que registre tu hora a mano.';
+const AYUDA_CAMARA = /iPhone|iPad/.test(navigator.userAgent)
+  ? 'En tu iPhone: Ajustes > Safari > Cámara > "Permitir" (si usas Chrome: Ajustes > Chrome > Cámara). Luego cierra la página y vuelve a abrirla.'
+  : 'Toca el candado junto a la dirección de la página > Permisos > Cámara > Permitir. Luego recarga.';
+const parar = flujo => { if (flujo) flujo.getTracks().forEach(t => t.stop()); };
+const falloCamara = (texto, motivo) => Object.assign(new Error(texto + A_MANO), { motivo });
+async function abrirCamara() {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    throw falloCamara('Este navegador no deja usar la cámara. Abre el gestor en Safari (iPhone) o Chrome, no desde dentro de WhatsApp o Facebook.', 'sin_camara');
+  }
+  let tarde = false, reloj = null;
+  const pedida = navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+  pedida.then(f => { if (tarde) parar(f); }, () => {});
+  try {
+    return await Promise.race([pedida, new Promise((si, no) => { reloj = setTimeout(() => { tarde = true; no(Object.assign(new Error(), { name: 'Espera' })); }, 60000); })]);
+  } catch (e) {
+    const n = (e && e.name) || '';
+    if (/NotAllowed|Security|PermissionDenied/.test(n)) throw falloCamara('No diste permiso para usar la cámara y sin foto no se puede checar. ' + AYUDA_CAMARA, 'permiso_camara');
+    if (/NotFound|DevicesNotFound|Overconstrained/.test(n)) throw falloCamara('No encontré ninguna cámara en este aparato. Checa desde tu teléfono.', 'sin_camara');
+    if (/NotReadable|TrackStart|Abort/.test(n)) throw falloCamara('No se pudo prender la cámara: puede que otra app la esté usando. Ciérrala (o reinicia el teléfono) y vuelve a intentar.', 'sin_camara');
+    if (n === 'Espera') throw falloCamara('La cámara no respondió. Acepta el permiso cuando aparezca. ' + AYUDA_CAMARA, 'sin_camara');
+    throw falloCamara('No se pudo abrir la cámara. Vuelve a intentar.', 'sin_camara');
+  } finally { clearTimeout(reloj); }
+}
+// Comprime el cuadro que se está viendo hasta que pese poco (objetivo 20 a 40 KB)
+function comprimir(video) {
+  const w = video.videoWidth, h = video.videoHeight;
+  const lienzo = document.createElement('canvas');
+  const x = lienzo.getContext('2d');
+  let url = '';
+  const cabe = () => (url.length - url.indexOf(',')) * 0.75 <= 40000;
+  for (const lado of [480, 400, 320]) {
+    const k = Math.min(1, lado / Math.max(w, h));
+    lienzo.width = Math.round(w * k); lienzo.height = Math.round(h * k);
+    x.drawImage(video, 0, 0, lienzo.width, lienzo.height);
+    for (const calidad of [0.75, 0.62, 0.5, 0.4]) {
+      url = lienzo.toDataURL('image/jpeg', calidad);
+      if (cabe()) break;
+    }
+    if (cabe()) break;
+  }
+  // ¿Casi todo negro? Mejor decirlo aquí que mandar una foto que no sirve
+  const mini = document.createElement('canvas');
+  mini.width = 32; mini.height = 24;
+  const m = mini.getContext('2d');
+  m.drawImage(lienzo, 0, 0, 32, 24);
+  const p = m.getImageData(0, 0, 32, 24).data;
+  let luz = 0;
+  for (let i = 0; i < p.length; i += 4) luz += p[i] * 0.3 + p[i + 1] * 0.59 + p[i + 2] * 0.11;
+  return { url, oscura: luz / (p.length / 4) < 20 };
+}
+function ventana(id, titulo, cuerpo, pie) {
+  const v = document.createElement('div');
+  v.className = 'modal-overlay open';
+  v.id = id;
+  v.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="${id}-t" style="max-width:520px">
+    <div class="modal-head"><h3 id="${id}-t">${esc(titulo)}</h3><button type="button" class="modal-close" aria-label="Cerrar">×</button></div>
+    <div class="modal-body chk-form">${cuerpo}</div>
+    <div class="modal-footer">${pie}</div></div>`;
+  document.body.appendChild(v);
+  return v;
+}
+// Avisa cuando la ventana deja de verse, por lo que sea (botón Atrás, cambio de módulo, la quitaron)
+function alCerrar(v, fn) {
+  const mirar = setInterval(() => { if (!v.isConnected || !v.classList.contains('open')) { clearInterval(mirar); fn(); } }, 200);
+  return () => clearInterval(mirar);
+}
+const textoAviso = dias => `<p>Para comprobar que eres tú, al checar tu <b>entrada</b> y tu <b>salida</b> se toma una <b>foto en ese momento</b> con la cámara de enfrente, haciendo un gesto que te pide el sistema.</p>
+  <ul class="chk-puntos"><li>Solo la ve <b>Dirección</b>.</li><li>Se usa únicamente para el control de asistencia.</li><li>Se guarda en el sistema de Maya Autopartes y <b>se borra sola después de ${Number(dias) || 60} días</b>.</li>
+  <li>No hay reconocimiento automático de caras: la revisa una persona.</li><li>La cámara solo se prende cuando tocas el botón de checar. No graba video ni sonido.</li></ul>
+  <p class="chk-suave">Si tienes dudas, o quieres ver, corregir o pedir que se borre tu información, habla con Dirección.</p>`;
+function aceptarAviso(dias) {
+  return new Promise(si => {
+    const v = ventana('chk-m-aviso', 'Antes de tu primera foto', textoAviso(dias),
+      '<button type="button" class="btn btn-secondary" data-cerrar>Cancelar</button><button type="button" class="btn btn-primary" data-acepto style="width:auto">Entendido, tomar mi foto</button>');
+    let listo = false;
+    const fin = r => { if (listo) return; listo = true; dejar(); v.remove(); si(r); };
+    const dejar = alCerrar(v, () => fin(false));
+    v.addEventListener('click', e => {
+      if (e.target.closest('[data-acepto]')) fin(true);
+      else if (e.target.closest('.modal-close, [data-cerrar]')) fin(false);
+    });
+  });
+}
+// Muestra la cámara con el gesto y regresa la foto en JPEG (null si se canceló)
+function tomarFoto(flujo, gesto, tipo, vida, ubicacion) {
+  return new Promise((si, no) => {
+    const v = ventana('chk-m-foto', 'Foto para checar tu ' + NOMBRE[tipo].toLowerCase(),
+      `<p class="chk-gesto"><small>Haz este gesto y toma la foto:</small><b>${esc(gesto)}</b></p>
+      <div class="chk-visor"><video playsinline muted autoplay></video><img alt="Tu foto" hidden></div>
+      <p class="chk-suave">Que se vean tu cara y tu mano. La imagen se ve como en un espejo: tu izquierda es tu izquierda.</p>
+      <p class="chk-mensaje mal" role="alert"></p>`,
+      '<button type="button" class="btn btn-secondary" data-cerrar>Cancelar</button><button type="button" class="btn btn-secondary" data-repetir hidden>Repetir</button><button type="button" class="btn btn-primary" data-tomar style="width:auto" disabled>Tomar foto</button><button type="button" class="btn btn-primary" data-enviar style="width:auto" hidden>Enviar y checar</button>');
+    const video = $('video', v), img = $('img', v), nota = $('.chk-mensaje', v), tomar = $('[data-tomar]', v);
+    let foto = '', listo = false, imagen = null, tope = null;
+    const oculta = () => { if (document.hidden) fin(null, new Error('Se cerró la cámara porque saliste de la pantalla. Toca el botón otra vez.')); };
+    function fin(r, error) {
+      if (listo) return;
+      listo = true;
+      dejar(); clearTimeout(tope); clearInterval(imagen);
+      document.removeEventListener('visibilitychange', oculta);
+      parar(flujo); video.srcObject = null; v.remove();
+      if (error) no(error); else si(r);
+    }
+    const dejar = alCerrar(v, () => fin(null));
+    document.addEventListener('visibilitychange', oculta);
+    tope = setTimeout(() => fin(null, new Error('Se acabó el tiempo para la foto. Toca el botón otra vez.')), Math.max(30000, (vida || 180000) - 10000));
+    // Si el aparato apaga la cámara (una llamada, otra app, un tropiezo del navegador), se vuelve a prender una vez
+    let reabierta = false;
+    const vigilar = () => flujo.getVideoTracks()[0].addEventListener('ended', async () => {
+      if (listo) return;
+      if (reabierta) return fin(null, falloCamara('La cámara se apagó. Vuelve a intentar.', 'sin_camara'));
+      reabierta = true;
+      tomar.disabled = true;
+      try {
+        await new Promise(ok => setTimeout(ok, 800));
+        if (listo) return;
+        const nuevo = await abrirCamara();
+        if (listo) return parar(nuevo);
+        parar(flujo);
+        flujo = nuevo; video.srcObject = flujo; video.play().catch(() => {});
+        vigilar(); esperarImagen();
+      } catch (e) { fin(null, e); }
+    });
+    // Si la ubicación falla (sin permiso, apagada) no tiene caso seguir con la foto
+    if (ubicacion) ubicacion.catch(e => fin(null, e));
+    video.muted = true;
+    video.srcObject = flujo;
+    video.play().catch(() => {});
+    function esperarImagen() {
+      clearInterval(imagen);
+      imagen = setInterval(() => { if (video.videoWidth && video.readyState >= 2) { tomar.disabled = false; clearInterval(imagen); } }, 200);
+    }
+    vigilar(); esperarImagen();
+    const ver = tomada => {
+      video.hidden = tomada; img.hidden = !tomada;
+      tomar.hidden = tomada; $('[data-repetir]', v).hidden = !tomada; $('[data-enviar]', v).hidden = !tomada;
+    };
+    v.addEventListener('click', e => {
+      if (e.target.closest('.modal-close, [data-cerrar]')) return fin(null);
+      if (e.target.closest('[data-tomar]') && !tomar.disabled) {
+        const f = comprimir(video);
+        if (f.oscura) { nota.textContent = 'Se ve muy oscura o la cámara está tapada. Busca más luz y vuelve a tomarla.'; return; }
+        nota.textContent = '';
+        foto = f.url; img.src = foto; ver(true);
+      } else if (e.target.closest('[data-repetir]')) { foto = ''; ver(false); video.play().catch(() => {}); }
+      else if (e.target.closest('[data-enviar]') && foto) fin(foto.slice(foto.indexOf(',') + 1));
+    });
+  });
+}
+const huellaDe = async base64 => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(atob(base64), c => c.charCodeAt(0))))).map(b => b.toString(16).padStart(2, '0')).join('');
+
+// ── Librería del QR (la misma de las etiquetas) ──
+let pidiendoQr = null;
+function cargarQr() {
+  if (window.qrcode) return Promise.resolve(true);
+  if (!pidiendoQr) {
+    pidiendoQr = new Promise(ok => {
+      const s = document.createElement('script');
+      const fin = bien => { pidiendoQr = null; if (!bien) s.remove(); ok(bien); };
+      s.src = URL_QR; s.onload = () => fin(!!window.qrcode); s.onerror = () => fin(false);
+      document.head.appendChild(s);
+    });
+  }
+  return pidiendoQr;
+}
+function svgQr(texto) {
+  if (!window.qrcode) return '';
+  const q = window.qrcode(0, 'M');
+  q.addData(texto); q.make();
+  return q.createSvgTag({ cellSize: 4, margin: 8, scalable: true });
+}
+
+// ══ Pantalla de la oficina (kiosco) ══
+let kiosco = null;
+function abrirPantalla(token) {
+  if (kiosco) return;
+  const capa = document.createElement('div');
+  capa.className = 'chk-kiosco';
+  capa.setAttribute('role', 'dialog');
+  capa.setAttribute('aria-label', 'Pantalla del checador');
+  capa.innerHTML = `<div class="chk-k-barra"><button type="button" data-k="completa">Pantalla completa</button>${token ? '' : '<button type="button" data-k="cerrar" data-cerrar>Cerrar</button>'}</div>
+    <h1>Maya Autopartes · Checador</h1>
+    <p class="chk-k-hora"></p><p class="chk-k-fecha"></p>
+    <div class="chk-k-qr" aria-hidden="true"></div>
+    <p class="chk-k-codigo" aria-live="off">··· ···</p>
+    <div class="chk-k-tiempo"><i></i></div>
+    <p class="chk-k-nota">Al llegar, abre <b>Checador</b> en tu teléfono y escribe este código (cambia cada 30 segundos). También puedes escanearlo con la cámara. Para la salida no se necesita.</p>
+    <p class="chk-k-error" role="alert"></p>
+    <p class="chk-k-ojo"></p>`;
+  // Lo de atrás queda apagado: ni con el teclado se llega al sistema mientras se muestra la pantalla
+  const apagados = Array.from(document.body.children).filter(x => !x.inert && x.tagName !== 'SCRIPT');
+  apagados.forEach(x => { x.inert = true; });
+  document.body.appendChild(capa);
+  const foco = e => { if (!capa.contains(e.target) && e.target.blur) e.target.blur(); };
+  const teclas = e => {
+    if (capa.contains(e.target) && ['Tab', 'Enter', ' '].includes(e.key)) return;
+    e.stopImmediatePropagation();
+    if (!/^(F\d+|Tab)$/.test(e.key) && !e.ctrlKey && !e.metaKey) e.preventDefault();
+  };
+  document.addEventListener('focusin', foco, true);
+  window.addEventListener('keydown', teclas, true);
+  const k = kiosco = { codigos: [], paso: 30000, visto: '', pidiendo: false, reintentar: 0, muerto: false, candado: null };
+  const despierto = async () => { try { k.candado = await navigator.wakeLock.request('screen'); } catch (e) { /* el aparato no deja */ } };
+  const alVolver = () => { if (!document.hidden) despierto(); };
+  despierto();
+  document.addEventListener('visibilitychange', alVolver);
+  async function pedir() {
+    k.pidiendo = true;
+    try {
+      const antes = Date.now();
+      const r = await api(token ? { accion: 'codigos', kiosco: token } : { accion: 'codigos' }, !token);
+      desfase = r.ahora - (antes + Date.now()) / 2;
+      k.codigos = r.codigos; k.paso = r.paso;
+      $('.chk-k-error', capa).textContent = '';
+      cargarQr().then(() => { k.visto = ''; });
+    } catch (e) {
+      $('.chk-k-error', capa).textContent = e.message;
+      // Un enlace quitado no vuelve a preguntar: no gasta la cuota. Lo demás se reintenta sin prisa
+      if (e.status === 401) { k.muerto = true; k.codigos = []; }
+      const permiso = e.status === 403 || e.status === 409;
+      if (permiso) k.codigos = [];
+      k.reintentar = Date.now() + (e.motivo === 'cuota' ? 10 * 60000 : permiso ? 5 * 60000 : 30000);
+    }
+    k.pidiendo = false;
+  }
+  function latido() {
+    const t = ahora();
+    $('.chk-k-hora', capa).textContent = horaDe(t, true);
+    $('.chk-k-fecha', capa).textContent = fechaLarga(fechaDe(t));
+    const i = k.codigos.findIndex(c => t >= c.desde && t < c.desde + k.paso);
+    const c = k.codigos[i];
+    if ((c ? c.codigo : '-') !== k.visto) {
+      k.visto = c ? c.codigo : '-';
+      $('.chk-k-codigo', capa).textContent = c ? c.codigo.slice(0, 3) + ' ' + c.codigo.slice(3) : '··· ···';
+      $('.chk-k-qr', capa).innerHTML = c ? svgQr(location.origin + '/?checar=' + c.codigo) : '';
+    }
+    $('.chk-k-tiempo i', capa).style.width = c ? Math.max(0, 100 - (t - c.desde) / k.paso * 100) + '%' : '0';
+    const ojo = !token ? 'Aquí está abierta tu cuenta: quien toque "Cerrar" puede usarla. Si esta pantalla se va a quedar sola, usa el enlace de pantalla en un aparato sin sesión.'
+      : window.auth && window.auth.currentUser ? 'Ojo: en este aparato hay una cuenta abierta. Ciérrala antes de dejar la pantalla sola.' : '';
+    if ($('.chk-k-ojo', capa).textContent !== ojo) $('.chk-k-ojo', capa).textContent = ojo;
+    // Pide códigos para varios minutos de una vez
+    if (!k.muerto && !k.pidiendo && Date.now() >= k.reintentar && (i < 0 || k.codigos.length - i <= 2)) { k.reintentar = Date.now() + 15000; pedir(); }
+  }
+  const reloj = setInterval(latido, 500);
+  latido();
+  capa.addEventListener('click', e => {
+    const b = e.target.closest('[data-k]');
+    if (!b) return;
+    if (b.dataset.k === 'completa') {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (capa.requestFullscreen) capa.requestFullscreen().catch(() => {});
+    } else {
+      clearInterval(reloj);
+      document.removeEventListener('visibilitychange', alVolver);
+      document.removeEventListener('focusin', foco, true);
+      window.removeEventListener('keydown', teclas, true);
+      apagados.forEach(x => { x.inert = false; });
+      if (k.candado) k.candado.release().catch(() => {});
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+      capa.remove(); kiosco = null;
+    }
+  });
+}
+if (enlaceKiosco) abrirPantalla(enlaceKiosco);
+// Pegar el enlace en una pestaña que ya tenía el gestor abierto solo cambia lo de después del #
+window.addEventListener('hashchange', () => {
+  const m = /^#kiosco=([A-Za-z0-9._-]+)$/.exec(location.hash);
+  if (m) abrirPantalla(m[1]);
+});
+
+// ══ Módulo ══
+let mod = $('#mod-checador');
+if (!mod) {
+  mod = document.createElement('div');
+  mod.className = 'module-view';
+  mod.id = 'mod-checador';
+  ($('.content') || document.body).appendChild(mod);
+}
+let uid = null, est = null, errorEstado = '', cargadoEn = 0, cargando = false, trabajando = false;
+let pestana = 'mio', mensaje = null, codigo = '';
+let avisoAceptado = ''; // quién aceptó el aviso de la foto en esta sesión (el servidor lo guarda al checar)
+const vistas = new Map(); // fotos ya pedidas por Dirección, para no volver a gastar lecturas
+let hoy = null, rango = null, ajustes = null, errorDir = '';
+const pidiendo = new Set(); // qué se está pidiendo: hoy, rango, ajustes, guardar
+const activo = () => mod.classList.contains('active');
+const sesionUid = () => (window.auth && window.auth.currentUser && window.auth.currentUser.uid) || '';
+
+function olvidar() { est = null; hoy = rango = ajustes = null; mensaje = null; vistas.clear(); avisoAceptado = ''; errorEstado = errorDir = ''; pestana = 'mio'; cargadoEn = 0; codigo = ''; }
+
+async function cargarEstado(forzar) {
+  if (cargando || (!forzar && Date.now() - cargadoEn < 15000)) return;
+  cargando = true;
+  const quien = sesionUid();
+  try {
+    const r = await api({ accion: 'estado' });
+    if (quien !== sesionUid()) return;
+    est = r; errorEstado = ''; desfase = r.ahora - Date.now(); cargadoEn = Date.now();
+  } catch (e) { errorEstado = e.message; }
+  finally { cargando = false; }
+  pintar();
+}
+function alAbrir() {
+  if (sesionUid() !== uid) { uid = sesionUid(); olvidar(); }
+  if (codigoDelQr) { codigo = codigoDelQr; codigoDelQr = ''; pestana = 'mio'; }
+  pintar();
+  cargarEstado();
+}
+
+// ── Mi pantalla ──
+function siguiente() {
+  const r = {};
+  (est.registros || []).forEach(x => { r[x.tipo] = x; });
+  if (!r.entrada) return { principal: 'entrada', otros: [], r };
+  if (r.salida) return { principal: null, otros: [], r };
+  if (est.comida && r.comida_sale && !r.comida_regresa) return { principal: 'comida_regresa', otros: ['salida'], r };
+  return { principal: 'salida', otros: est.comida && !r.comida_sale ? ['comida_sale'] : [], r };
+}
+// El código de pantalla es opcional y, si Dirección lo activa, nunca se pide a la salida
+const pideCodigo = (exige, tipo) => !!exige.qr && tipo !== 'salida';
+const TEXTO_BOTON = { entrada: 'Checar entrada', salida: 'Checar salida', comida_sale: 'Salgo a comer', comida_regresa: 'Regreso de comer' };
+
+function htmlHistorial() {
+  const dias = new Map();
+  (est.historial || []).forEach(h => { if (!dias.has(h.fecha)) dias.set(h.fecha, []); dias.get(h.fecha).push(h); });
+  const filas = [...dias.entries()].sort((a, b) => b[0].localeCompare(a[0])).slice(0, 20).map(([f, l]) => {
+    const orden = l.slice().sort((a, b) => a.t - b.t);
+    return `<li><b>${esc(fechaCorta(f))}</b><span>${orden.map(x => `${esc(NOMBRE[x.tipo])} ${esc(x.hora)}${x.manual ? ' <em class="chk-etq">manual</em>' : ''}`).join(' · ')}</span></li>`;
+  });
+  return `<section class="table-card chk-caja chk-historial"><h3>Mi historial</h3>
+    ${filas.length ? `<ul>${filas.join('')}</ul>` : '<p class="chk-suave">Todavía no tienes registros.</p>'}</section>`;
+}
+function olvidoReciente() {
+  const antes = (est.historial || []).filter(h => h.fecha < est.hoy).map(h => h.fecha).sort().pop();
+  if (!antes) return '';
+  const l = est.historial.filter(h => h.fecha === antes);
+  return l.some(h => h.tipo === 'entrada') && !l.some(h => h.tipo === 'salida') ? antes : '';
+}
+function htmlMio() {
+  if (!est) return `<section class="table-card chk-caja">${errorEstado ? `<p class="chk-alerta" role="alert">${esc(errorEstado)}</p><button type="button" class="btn btn-secondary" data-chk="recargar">Reintentar</button>` : '<p class="chk-suave">Cargando…</p>'}</section>`;
+  if (!est.configurado) {
+    const roto = est.estadoConfig !== 'nueva';
+    return `<section class="table-card chk-caja"><p class="${roto ? 'chk-alerta' : 'chk-suave'}">${roto ? 'La configuración del checador fue modificada o borrada por fuera del sistema. ' : 'El checador todavía no está configurado. '}${est.direccion ? 'Configúralo en Ajustes.' : 'Avísale a Dirección.'}</p>
+      ${est.direccion ? '<button type="button" class="btn btn-primary" data-pestana="ajustes">Ir a Ajustes</button>' : ''}</section>`;
+  }
+  if (!est.checa) return '<section class="table-card chk-caja"><p class="chk-suave">Dirección marcó que tú no necesitas checar.</p></section>';
+  const s = siguiente();
+  const olvido = olvidoReciente();
+  const exige = est.requiere || {};
+  const botonesHoy = [s.principal].concat(s.otros).filter(Boolean);
+  const campoCodigo = botonesHoy.some(t => pideCodigo(exige, t));
+  const registrados = (est.registros || []).map(r => `<li><b>${esc(r.hora)}</b> ${esc(NOMBRE[r.tipo])}${r.manual ? ' <em class="chk-etq">manual</em>' : ''}</li>`).join('');
+  return `<section class="table-card chk-caja chk-principal">
+      <p class="chk-fecha">${esc(fechaLarga(est.hoy))}${est.laboral ? '' : ' · día de descanso'}</p>
+      <p class="chk-reloj">${esc(horaDe(ahora()))}</p>
+      ${registrados ? `<ul class="chk-hoy">${registrados}</ul>` : '<p class="chk-suave">Hoy todavía no checas.</p>'}
+      ${olvido ? `<p class="chk-aviso">El ${esc(fechaCorta(olvido))} no checaste salida. Si trabajaste, pide a Dirección una corrección.</p>` : ''}
+      ${est.faltaOficina ? '<p class="chk-aviso">Dirección todavía no registra la ubicación de la oficina.</p>' : ''}
+      ${campoCodigo ? `<label class="chk-codigo">Código de la pantalla de la oficina${botonesHoy.includes('salida') ? ' (para la salida no se pide)' : ''}
+        <input type="text" id="chk-codigo" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000" value="${esc(codigo)}"></label>` : ''}
+      ${s.principal ? `<button type="button" class="chk-boton ${s.principal === 'salida' ? 'salida' : ''}" data-checar="${s.principal}"${trabajando ? ' disabled' : ''}>${icono(s.principal === 'salida' ? 'log-out' : 'clock', 30)}<span>${TEXTO_BOTON[s.principal]}</span></button>`
+      : '<p class="chk-listo">' + icono('circle-check', 24) + ' Ya checaste tu salida. Hasta mañana.</p>'}
+      ${s.otros.length ? `<div class="chk-otros">${s.otros.map(t => `<button type="button" class="btn btn-secondary" data-checar="${t}"${trabajando ? ' disabled' : ''}>${TEXTO_BOTON[t]}</button>`).join('')}</div>` : ''}
+      <p class="chk-mensaje ${mensaje ? mensaje.tipo : ''}" role="${mensaje && mensaje.tipo === 'mal' ? 'alert' : 'status'}">${mensaje ? esc(mensaje.texto) : ''}</p>
+      ${est.foto && ENTRADA_O_SALIDA(s.principal) ? '<p class="chk-suave">Se va a abrir la cámara para una foto con un gesto.</p>' : ''}
+      <p class="chk-privacidad">${est.foto ? icono('camera', 14) + ' La foto de tu entrada y salida solo la ve Dirección y se borra después de ' + Number(est.fotoDias) + ' días. <button type="button" class="chk-enlace" data-chk="aviso">Ver aviso</button><br>' : ''}${exige.ubicacion ? icono('map-pin', 14) + ' Tu ubicación se pide solo en el momento de checar, para comprobar que estás en la oficina. No se te sigue.' : 'No se pide tu ubicación.'}
+        ${exige.telefono ? (est.telefono ? '<br>Tu teléfono ligado: ' + esc(est.telefono.equipo) + '. Si cambias de teléfono, pide a Dirección que lo libere.' : '<br>El primer teléfono con el que cheques queda ligado a ti: hazlo desde el tuyo, sin modo incógnito.') : ''}</p>
+    </section>${htmlHistorial()}`;
+}
+
+function decir(texto, tipo) {
+  mensaje = texto ? { texto, tipo: tipo || '' } : null;
+  const p = $('.chk-mensaje', mod);
+  if (p) { p.textContent = texto || ''; p.className = 'chk-mensaje ' + (tipo || ''); p.setAttribute('role', tipo === 'mal' ? 'alert' : 'status'); }
+}
+async function checar(tipo) {
+  if (trabajando || !est) return;
+  const entrada = (est.registros || []).find(r => r.tipo === 'entrada');
+  if (tipo === 'salida' && entrada && ahora() - entrada.t < 60 * 60000 && !window.confirm('Tu entrada fue hace ' + Math.max(1, Math.round((ahora() - entrada.t) / 60000)) + ' min. ¿Seguro que ya sales?')) return;
+  const exige = est.requiere || {};
+  const campo = $('#chk-codigo', mod);
+  const conCodigo = pideCodigo(exige, tipo);
+  const cod = conCodigo && campo ? campo.value.replace(/\D/g, '') : '';
+  if (conCodigo && cod.length !== 6) { decir('Escribe los 6 números que salen en la pantalla de la oficina.', 'mal'); if (campo) campo.focus(); return; }
+  trabajando = true;
+  $$('[data-checar]', mod).forEach(b => { b.disabled = true; });
+  const quien = sesionUid();
+  let flujo = null;
+  const cancelado = () => { mensaje = { tipo: '', texto: 'No se checó nada.' }; };
+  try {
+    const conFoto = est.foto && ENTRADA_O_SALIDA(tipo);
+    const avisar = async () => {
+      if (est.avisoFoto || avisoAceptado === quien) return true;
+      if (!(await aceptarAviso(est.fotoDias))) return false;
+      avisoAceptado = quien;
+      return true;
+    };
+    if (conFoto && !(await avisar())) return cancelado();
+    let llave = null;
+    try { llave = await llaveDelTelefono(); } catch (e) { console.warn('checador: sin llave del teléfono', e); }
+    if (!llave && exige.telefono) throw new Error('No se pudo identificar tu teléfono. No uses modo incógnito y actualiza tu navegador.');
+    // Primero el permiso de cámara (puede tardar) y luego el gesto, que dura pocos minutos
+    if (conFoto) { decir('Abriendo la cámara…'); flujo = await abrirCamara(); }
+    const r1 = await api({ accion: 'reto', tipo });
+    // Por si la foto se activó con esta pantalla ya abierta: primero el aviso
+    if (r1.foto && !(await avisar())) return cancelado();
+    if (r1.foto && !flujo) { decir('Abriendo la cámara…'); flujo = await abrirCamara(); }
+    // La ubicación se va buscando mientras te tomas la foto
+    const buscando = exige.ubicacion ? pedirUbicacion(est.precisionMax) : null;
+    if (buscando) buscando.catch(() => {});
+    let foto = '', camara = '';
+    if (r1.foto) {
+      decir('Toma tu foto…');
+      const pista = flujo.getVideoTracks()[0];
+      camara = String((pista && pista.label) || '').slice(0, 60);
+      foto = await tomarFoto(flujo, r1.gesto, tipo, r1.vence, buscando);
+      if (!foto) return cancelado();
+    }
+    parar(flujo);
+    let ubicacion = null;
+    if (buscando) {
+      decir('Revisando tu ubicación…');
+      let u = await buscando;
+      // Si te tardaste con la foto, se pide una ubicación fresca
+      if (Date.now() - u.tomada > 40000) u = await pedirUbicacion(est.precisionMax);
+      ubicacion = { lat: u.lat, lng: u.lng, precision: u.precision, edad: Math.max(0, Date.now() - u.tomada) };
+    }
+    if (quien !== sesionUid()) return;
+    decir('Registrando…');
+    const d = { accion: 'checar', tipo, reto: r1.reto, codigo: cod, ubicacion, equipo: nombreAparato() };
+    if (foto) Object.assign(d, { foto, camara, aviso: 1 });
+    if (llave) {
+      const texto = ['maya-checador', d.reto, d.tipo, ubicacion ? ubicacion.lat : '', ubicacion ? ubicacion.lng : '', ubicacion ? ubicacion.precision : '', d.codigo, foto ? await huellaDe(foto) : ''].join('|');
+      d.aparato = { jwk: llave.jwk, firma: base64url(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, llave.privada, new TextEncoder().encode(texto))) };
+    }
+    const r = await api(d);
+    if (quien !== sesionUid()) return;
+    codigo = '';
+    if (campo) campo.value = '';
+    const actual = $('#chk-codigo', mod);
+    if (actual) actual.value = '';
+    const x = r.registro;
+    mensaje = { tipo: 'bien', texto: (r.repetido ? 'Ya estaba registrada: ' : 'Listo: ') + NOMBRE[x.tipo].toLowerCase() + ' a las ' + x.hora + '.' };
+    if (foto) est.avisoFoto = true;
+    aviso(mensaje.texto, 'success');
+    if (navigator.vibrate) navigator.vibrate(80);
+    // Se muestra de una vez; luego se confirma con el servidor
+    est.registros = (est.registros || []).filter(y => y.tipo !== x.tipo).concat(x);
+    est.historial = (est.historial || []).filter(y => y.id !== x.id).concat(x);
+    hoy = null;
+    pintar();
+    // Un respiro antes de ofrecer el siguiente botón: un segundo toque no debe checar otra cosa
+    $$('[data-checar]', mod).forEach(b => { b.disabled = true; });
+    await new Promise(ok => setTimeout(ok, 2500));
+    trabajando = false;
+    await cargarEstado(true);
+  } catch (e) {
+    trabajando = false;
+    mensaje = { tipo: 'mal', texto: e.message };
+    if (['config', 'orden', 'excluido', 'sin_foto', 'aviso'].includes(e.motivo)) await cargarEstado(true);
+  } finally {
+    parar(flujo); // la cámara nunca se queda prendida
+    trabajando = false;
+    pintar();
+  }
+}
+
+// ── Dirección ──
+async function pedirDir(que) {
+  if (pidiendo.has(que)) return;
+  pidiendo.add(que); errorDir = ''; pintar();
+  const quien = sesionUid();
+  try {
+    // Sin fechas = hoy según el servidor (aunque esta pantalla lleve abierta desde ayer)
+    if (que === 'hoy') hoy = Object.assign(await api({ accion: 'admin_reporte' }), { en: Date.now() });
+    else if (que === 'rango') rango = Object.assign(await api({ accion: 'admin_reporte', desde: rangoPedido.desde, hasta: rangoPedido.hasta }), { en: Date.now() });
+    else ajustes = await api({ accion: 'admin_config' });
+    if (quien !== sesionUid()) olvidar();
+  } catch (e) { errorDir = e.message; }
+  pidiendo.delete(que);
+  pintar();
+}
+let rangoPedido = null;
+const rangoInicial = () => rangoPedido || { desde: est.hoy.slice(0, 8) + '01', hasta: est.hoy };
+
+function irA(p) {
+  pestana = p; errorDir = ''; mensaje = null;
+  pintar();
+  if (p === 'hoy' && (!hoy || Date.now() - hoy.en > 60000)) pedirDir('hoy');
+  if (p === 'ajustes') { ajustes = null; pintar(); pedirDir('ajustes'); }
+}
+
+const htmlAlertas = r => (r.alertas.length ? `<div class="chk-alerta" role="alert"><b>${icono('triangle-alert', 16)} Posible manipulación</b><ul>${r.alertas.slice(0, 40).map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : '');
+function htmlDetalle(f) {
+  const lineas = f.registros.map(r => r.alterado
+    ? `<li class="mal">${esc(NOMBRE[r.tipo] || 'Registro')} ${esc(r.hora)}: alterado o falso, no cuenta.</li>`
+    : `<li><b>${esc(r.hora)}</b> ${esc(NOMBRE[r.tipo])}${r.manual ? ` <em class="chk-etq">manual</em> por ${esc(r.porNombre)}: ${esc(r.motivo)}` : (r.dist != null ? ` · a ${r.dist} m` : '') + (r.precision != null ? ` (GPS ±${Math.round(r.precision)} m)` : '') + (r.equipo ? ' · ' + esc(r.equipo) : '')}
+      ${r.gesto ? `<span class="chk-foto-linea">Gesto pedido: <b>${esc(r.gesto)}</b> ${r.foto === 'vencida' ? '<em class="chk-etq">foto ya borrada por antigüedad</em>' : `<button type="button" class="btn btn-sm btn-secondary" data-foto="${esc(r.id)}" data-fecha="${esc(r.fecha)}">${icono('camera', 14)} Ver foto</button>`}</span>` : ''}
+      ${r.sosp.map(s => `<small class="chk-sosp">${esc(s)}</small>`).join('')}</li>`);
+  return lineas.length ? `<ul class="chk-detalle">${lineas.join('')}</ul>` : '';
+}
+function htmlFila(f, fecha) {
+  const [txt, clase] = SITUACION[f.situacion] || [f.situacion, ''];
+  const etq = [
+    `<em class="chk-etq ${clase}">${txt}${f.situacion === 'retardo' ? ' ' + minutos(f.retardo) : ''}</em>`,
+    f.sinSalida ? '<em class="chk-etq mal">sin salida</em>' : '', f.manual ? '<em class="chk-etq">manual</em>' : '',
+    f.sospechas.length ? '<em class="chk-etq ojo">revisar</em>' : '', f.alterado ? '<em class="chk-etq mal">alterado</em>' : ''
+  ].join('');
+  const horas = [f.entrada ? 'Entró ' + f.entrada : '', f.comidaSale ? 'Comida ' + f.comidaSale + (f.comidaRegresa ? ' a ' + f.comidaRegresa : '') : '', f.salida ? 'Salió ' + f.salida : '', f.justificante].filter(Boolean).join(' · ');
+  return `<li class="chk-persona"><div><b>${esc(f.nombre)}</b> ${etq}<small>${esc(horas || 'Sin registros')}</small></div>
+    <button type="button" class="btn btn-sm btn-secondary" data-corregir="${esc(f.uid)}" data-fecha="${esc(fecha)}">Corregir</button>
+    ${f.registros.length ? `<details data-clave="${esc(fecha + '|' + f.uid)}"${f.sospechas.length || f.alterado ? ' data-ojo' : ''}><summary>Detalle${f.sospechas.length ? ' y señales' : ''}</summary>${htmlDetalle(f)}</details>` : ''}</li>`;
+}
+function htmlRechazos(r) {
+  if (!r.rechazos.length) return '';
+  return `<details class="chk-rechazos"><summary>Intentos que no se dejaron pasar (${r.rechazos.length})</summary><ul>${r.rechazos.map(x => `<li><b>${esc(x.nombre)}</b> ${esc(fechaCorta(x.fecha))} ${esc(x.hora)}: ${esc(MOTIVOS[x.motivo] || x.motivo)}${x.motivo === 'lejos' && x.dist != null ? ' (a ' + (x.dist >= 1000 ? (x.dist / 1000).toFixed(1) + ' km' : x.dist + ' m') + ')' : ''}${x.con ? ' (ligado a ' + esc(x.con) + ')' : ''}</li>`).join('')}</ul></details>`;
+}
+function htmlHoy() {
+  if (!hoy) return `<section class="table-card chk-caja"><p class="chk-suave">${pidiendo.has('hoy') ? 'Cargando…' : ''}</p>${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}<button type="button" class="btn btn-secondary" data-chk="hoy">Actualizar</button></section>`;
+  const d = hoy.dias[hoy.dias.length - 1];
+  const n = s => d.filas.filter(f => s.includes(f.situacion)).length;
+  const orden = { falta: 0, retardo: 1, sin_entrada: 2, por_llegar: 3, a_tiempo: 4, justificado: 5, descanso: 6 };
+  return `<section class="table-card chk-caja">
+      <div class="chk-cab"><h3>${esc(fechaLarga(d.fecha))}</h3><button type="button" class="btn btn-sm btn-secondary" data-chk="hoy"${pidiendo.has('hoy') ? ' disabled' : ''}>${icono('refresh-cw', 15)} Actualizar</button></div>
+      <p class="chk-suave">Actualizado a las ${esc(horaDe(hoy.ahora))} · entrada ${esc(hoy.horaEntrada)} (tolerancia ${hoy.tolerancia} min)${d.laboral ? '' : ' · hoy es día de descanso'}</p>
+      ${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}
+      <div class="chk-cuentas"><span class="bien"><b>${n(['a_tiempo'])}</b>a tiempo</span><span class="ojo"><b>${n(['retardo'])}</b>retardos</span><span class="mal"><b>${n(['falta'])}</b>faltan</span><span><b>${n(['por_llegar'])}</b>por llegar</span></div>
+      ${htmlAlertas(hoy)}
+      ${fotosDe(d).length ? `<button type="button" class="btn btn-primary chk-revisar" data-chk="fotos">${icono('camera', 16)} Revisar las fotos de hoy (${fotosDe(d).length})</button>` : ''}
+      <ul class="chk-lista">${d.filas.slice().sort((a, b) => orden[a.situacion] - orden[b.situacion] || (a.entrada || '').localeCompare(b.entrada || '')).map(f => htmlFila(f, d.fecha)).join('') || '<li class="chk-suave">Nadie tiene que checar hoy.</li>'}</ul>
+      ${htmlRechazos(hoy)}
+      <div class="chk-otros"><button type="button" class="btn btn-secondary" data-corregir="">Corrección manual</button>${(est.requiere || {}).qr ? '<button type="button" class="btn btn-secondary" data-chk="pantalla">Pantalla de la oficina</button>' : ''}</div>
+    </section>`;
+}
+
+// Los registros de un día que tienen foto, en orden de hora
+function fotosDe(d) {
+  return d.filas.reduce((a, f) => a.concat(f.registros.filter(g => g.foto === 'si').map(g => Object.assign({ nombre: f.nombre }, g))), []).sort((a, b) => a.t - b.t);
+}
+// Visor de Dirección: cada foto se pide hasta que se va a ver
+function verFotos(lista, desde) {
+  const v = ventana('chk-m-ver', 'Foto del registro', '<div class="chk-ver" aria-live="polite"></div>',
+    (lista.length > 1 ? '<button type="button" class="btn btn-secondary" data-paso="-1">Anterior</button><button type="button" class="btn btn-secondary" data-paso="1">Siguiente</button>' : '') + '<button type="button" class="btn btn-primary" data-cerrar style="width:auto">Cerrar</button>');
+  let i = desde;
+  const quien = sesionUid();
+  async function mostrar() {
+    const mio = i, x = lista[i], clave = x.fecha + '|' + x.id, caja = $('.chk-ver', v);
+    $$('[data-paso]', v).forEach(b => { b.disabled = Number(b.dataset.paso) < 0 ? i === 0 : i === lista.length - 1; });
+    let r = vistas.get(clave);
+    if (!r) {
+      caja.innerHTML = '<p class="chk-suave">Cargando foto…</p>';
+      try {
+        r = await api({ accion: 'admin_foto', fecha: x.fecha, id: x.id });
+        if (quien !== sesionUid()) return v.remove();
+        vistas.set(clave, r);
+        if (vistas.size > 60) vistas.delete(vistas.keys().next().value);
+      } catch (e) { if (mio === i) caja.innerHTML = `<p class="chk-alerta" role="alert">${esc(e.message)}</p>`; return; }
+    }
+    if (mio !== i) return;
+    const sin = { vencida: 'La foto ya se borró por antigüedad. El registro sigue siendo válido.', falta: 'La foto no está: ya se borró por antigüedad o alguien la quitó por fuera. El registro sigue firmado.', alterada: 'ATENCIÓN: la foto guardada no es la que se tomó al checar (la cambiaron por fuera).' }[r.estado];
+    caja.innerHTML = `<p><b>${esc(r.nombre)}</b> · ${esc(NOMBRE[r.tipo])} ${esc(r.hora)} · ${esc(fechaCorta(r.fecha))}${lista.length > 1 ? ` <em class="chk-etq">${i + 1} de ${lista.length}</em>` : ''}</p>
+      <p class="chk-gesto"><small>Gesto que se le pidió:</small><b>${esc(r.gesto)}</b></p>
+      ${r.estado === 'ok' ? `<img class="chk-foto" src="${esc(r.imagen)}" alt="Foto de ${esc(r.nombre)}"><p class="chk-suave">La foto no está en espejo: la izquierda de la persona queda a tu derecha. Revisa que sea quien dice, que haga ese gesto y que no sea una foto de una pantalla o de un papel.</p>` : `<p class="${r.estado === 'vencida' ? 'chk-aviso' : 'chk-alerta'}">${sin}</p>`}
+      ${r.sosp.map(s => `<small class="chk-sosp">${esc(s)}</small>`).join('')}`;
+    // Un envío fabricado puede pasar por JPEG y no ser una imagen: que no se quede como un cuadro vacío
+    const img = $('.chk-foto', caja);
+    if (img) img.addEventListener('error', () => { img.outerHTML = '<p class="chk-alerta" role="alert">ATENCIÓN: lo que se mandó no se puede ver como foto. No parece salido de la cámara: revísalo con la persona.</p>'; });
+  }
+  const dejar = alCerrar(v, () => v.remove());
+  v.addEventListener('click', e => {
+    if (e.target.closest('.modal-close, [data-cerrar]')) { dejar(); return v.remove(); }
+    const b = e.target.closest('[data-paso]');
+    if (b && !b.disabled) { i += Number(b.dataset.paso); mostrar(); }
+  });
+  mostrar();
+}
+
+export function resumirRango(r) {
+  return r.personas.map(p => {
+    const x = { uid: p.uid, nombre: p.nombre, asistencias: 0, retardos: 0, minutos: 0, faltas: 0, justificados: 0, sinSalida: 0, revisar: 0 };
+    r.dias.forEach(d => d.filas.filter(f => f.uid === p.uid).forEach(f => {
+      if (f.entrada) x.asistencias++;
+      if (f.situacion === 'retardo') { x.retardos++; x.minutos += f.retardo; }
+      if (f.situacion === 'falta') x.faltas++;
+      if (f.situacion === 'justificado') x.justificados++;
+      if (f.sinSalida) x.sinSalida++;
+      if (f.sospechas.length || f.alterado) x.revisar++;
+    }));
+    return Object.assign(x, { checa: p.checa });
+  }).filter(x => x.checa || x.asistencias || x.revisar || x.justificados);
+}
+function htmlReporte() {
+  const q = rangoInicial();
+  let cuerpo = '';
+  if (rango) {
+    cuerpo = `${htmlAlertas(rango)}
+      <div class="chk-tabla"><table><thead><tr><th>Persona</th><th>Asistencias</th><th>Retardos</th><th>Min. tarde</th><th>Faltas</th><th>Justif.</th><th>Sin salida</th><th>Por revisar</th></tr></thead>
+      <tbody>${resumirRango(rango).map(x => `<tr><td>${esc(x.nombre)}</td><td>${x.asistencias}</td><td>${x.retardos}</td><td>${x.minutos}</td><td>${x.faltas}</td><td>${x.justificados}</td><td>${x.sinSalida}</td><td>${x.revisar}</td></tr>`).join('') || '<tr><td colspan="8">Sin datos en estas fechas.</td></tr>'}</tbody></table></div>
+      ${rango.dias.slice().reverse().filter(d => d.filas.length).map(d => `<details class="chk-dia"><summary>${esc(fechaLarga(d.fecha))} · ${d.filas.filter(f => f.entrada).length} llegaron${d.filas.some(f => f.situacion === 'falta') ? ' · ' + d.filas.filter(f => f.situacion === 'falta').length + ' faltas' : ''}</summary><ul class="chk-lista">${d.filas.map(f => htmlFila(f, d.fecha)).join('')}</ul></details>`).join('')}
+      ${htmlRechazos(rango)}
+      ${rango.inicio && rango.desde < rango.inicio ? `<p class="chk-suave">Las faltas se cuentan desde que se configuró el checador (${esc(fechaCorta(rango.inicio))}).</p>` : ''}`;
+  }
+  return `<section class="table-card chk-caja">
+      <div class="chk-rango"><label>Desde<input type="date" id="chk-desde" value="${esc(q.desde)}" max="${esc(est.hoy)}"></label><label>Hasta<input type="date" id="chk-hasta" value="${esc(q.hasta)}" max="${esc(est.hoy)}"></label>
+        <button type="button" class="btn btn-primary" data-chk="ver"${pidiendo.has('rango') ? ' disabled' : ''}>${pidiendo.has('rango') ? 'Cargando…' : 'Ver'}</button>
+        ${rango ? `<button type="button" class="btn btn-secondary" data-chk="excel">${icono('file-spreadsheet', 16)} Exportar Excel</button>` : ''}
+        <button type="button" class="btn btn-secondary" data-corregir="">Corrección manual</button></div>
+      ${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}${cuerpo}
+    </section>`;
+}
+
+export function hojasExcel(r) {
+  const resumen = { nombre: 'Resumen', columnas: [['Persona', 30], ['Asistencias', 12], ['Retardos', 10], ['Minutos tarde', 14], ['Faltas', 8], ['Justificados', 12], ['Sin salida', 11], ['Días por revisar', 16]],
+    filas: resumirRango(r).map(x => [x.nombre, x.asistencias, x.retardos, x.minutos, x.faltas, x.justificados, x.sinSalida, x.revisar]) };
+  const dias = { nombre: 'Por día', columnas: [['Fecha', 12], ['Persona', 30], ['Situación', 15], ['Entrada', 9], ['Sale a comer', 13], ['Regresa', 9], ['Salida', 9], ['Min. tarde', 11], ['Sin salida', 10], ['Manual', 8], ['Justificante', 30], ['Señales para revisar', 60]], filas: [] };
+  const detalle = { nombre: 'Registros', columnas: [['Fecha', 12], ['Persona', 30], ['Tipo', 18], ['Hora', 8], ['Manual', 8], ['Capturó', 22], ['Motivo', 35], ['Distancia (m)', 13], ['GPS ± (m)', 10], ['Aparato', 22], ['Señales', 60], ['Válido', 8], ['Gesto de la foto', 45]], filas: [] };
+  r.dias.forEach(d => d.filas.forEach(f => {
+    dias.filas.push([d.fecha, f.nombre, (SITUACION[f.situacion] || [f.situacion])[0], f.entrada, f.comidaSale, f.comidaRegresa, f.salida, f.retardo || '', f.sinSalida ? 'Sí' : '', f.manual ? 'Sí' : '', f.justificante, f.sospechas.concat(f.alterado ? ['Hay registros alterados'] : []).join(' | ')]);
+    f.registros.forEach(g => detalle.filas.push([d.fecha, f.nombre, NOMBRE[g.tipo] || String(g.tipo), g.hora, g.manual ? 'Sí' : '', g.porNombre || '', g.motivo || '', g.dist == null ? '' : g.dist, g.precision == null ? '' : Math.round(g.precision), g.equipo || '', (g.sosp || []).join(' | '), g.alterado ? 'NO' : 'Sí', g.gesto || '']));
+  }));
+  const avisos = { nombre: 'Avisos', columnas: [['Aviso', 100]], filas: r.alertas.map(a => [a]).concat(r.rechazos.map(x => [x.fecha + ' ' + x.hora + ' ' + x.nombre + ': ' + (MOTIVOS[x.motivo] || x.motivo) + (x.dist != null && x.motivo === 'lejos' ? ' (' + x.dist + ' m)' : '') + (x.con ? ' (ligado a ' + x.con + ')' : '')])) };
+  return [resumen, dias, detalle, avisos];
+}
+async function exportar() {
+  const hojas = hojasExcel(rango);
+  const tipo = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  let blob;
+  try {
+    const ExcelJS = await window.cargarExcelJS();
+    const wb = new ExcelJS.Workbook();
+    hojas.forEach(h => {
+      const ws = wb.addWorksheet(h.nombre, { views: [{ state: 'frozen', ySplit: 1 }] });
+      ws.columns = h.columnas.map(([header, width]) => ({ header, width }));
+      h.filas.forEach(f => ws.addRow(f));
+      ws.getRow(1).eachCell(c => { c.font = { bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0D2A4A' } }; });
+    });
+    blob = new Blob([await wb.xlsx.writeBuffer()], { type: tipo });
+  } catch (e) {
+    const X = window.XLSX;
+    if (!X) return aviso('No se pudo generar el Excel. Revisa tu internet.', 'error');
+    const wb = X.utils.book_new();
+    hojas.forEach(h => { const ws = X.utils.aoa_to_sheet([h.columnas.map(c => c[0])].concat(h.filas)); ws['!cols'] = h.columnas.map(c => ({ wch: c[1] })); X.utils.book_append_sheet(wb, ws, h.nombre); });
+    blob = new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })], { type: tipo });
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'checador_Maya_' + rango.desde + '_a_' + rango.hasta + '.xlsx';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+// ── Corrección manual ──
+function ventanaCorregir(persona, fecha) {
+  const gente = (hoy || rango || {}).personas || [];
+  if (!gente.length) return;
+  const v = document.createElement('div');
+  v.className = 'modal-overlay open';
+  v.id = 'chk-m-corregir';
+  v.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="chk-corr-t" style="max-width:520px">
+    <div class="modal-head"><h3 id="chk-corr-t">Corrección manual</h3><button type="button" class="modal-close" aria-label="Cerrar">×</button></div>
+    <div class="modal-body chk-form">
+      <p class="chk-suave">No borra nada: agrega un registro marcado como manual, con tu nombre y el motivo. Úsalo también cuando a alguien no le funcione la cámara (no lleva foto).</p>
+      <label>Persona<select id="chk-c-uid"><option value="">Elige…</option>${gente.filter(p => !p.baja).map(p => `<option value="${esc(p.uid)}"${p.uid === persona ? ' selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select></label>
+      <label>Qué corriges<select id="chk-c-tipo">${['entrada', 'salida', 'comida_sale', 'comida_regresa', 'justificante'].map(t => `<option value="${t}">${t === 'justificante' ? 'Justificar la falta (permiso, vacaciones, festivo)' : NOMBRE[t]}</option>`).join('')}</select></label>
+      <label>Fecha<input type="date" id="chk-c-fecha" value="${esc(fecha || est.hoy)}" max="${esc(est.hoy)}"></label>
+      <label class="chk-c-hora">Hora<input type="time" id="chk-c-hora"></label>
+      <label>Motivo<textarea id="chk-c-motivo" rows="2" maxlength="300" placeholder="Ej. se le olvidó checar la salida"></textarea></label>
+      <p class="chk-mensaje mal" role="alert"></p>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-secondary" data-cerrar>Cancelar</button><button type="button" class="btn btn-primary" data-guardar style="width:auto">Guardar corrección</button></div></div>`;
+  document.body.appendChild(v);
+  $('#chk-c-tipo', v).addEventListener('change', e => { $('.chk-c-hora', v).hidden = e.target.value === 'justificante'; });
+  v.addEventListener('click', async e => {
+    if (e.target.closest('.modal-close, [data-cerrar]')) return v.remove();
+    const b = e.target.closest('[data-guardar]');
+    if (!b) return;
+    const d = { accion: 'admin_corregir', uid: $('#chk-c-uid', v).value, tipo: $('#chk-c-tipo', v).value, fecha: $('#chk-c-fecha', v).value, hora: $('#chk-c-hora', v).value, motivo: $('#chk-c-motivo', v).value };
+    b.disabled = true;
+    try {
+      await api(d);
+      v.remove();
+      aviso('Corrección guardada', 'success');
+      hoy = null; cargadoEn = 0;
+      if (pestana === 'reporte' && rangoPedido) pedirDir('rango'); else pedirDir('hoy');
+    } catch (x) { b.disabled = false; $('.chk-mensaje', v).textContent = x.message; }
+  });
+}
+
+// ── Ajustes ──
+const casilla = (nombre, marcado, titulo, ayuda, valor) => `<label class="chk-casilla"><input type="checkbox" name="${nombre}"${valor != null ? ` value="${esc(valor)}"` : ''}${marcado ? ' checked' : ''}><span><b>${esc(titulo)}</b>${ayuda ? `<small>${esc(ayuda)}</small>` : ''}</span></label>`;
+function htmlAjustes() {
+  if (!ajustes) return `<section class="table-card chk-caja"><p class="chk-suave">${pidiendo.has('ajustes') ? 'Cargando…' : ''}</p>${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p><button type="button" class="btn btn-secondary" data-chk="ajustes">Reintentar</button>` : ''}</section>`;
+  const c = ajustes.config, gente = ajustes.equipo, o = c.oficina;
+  const roto = ajustes.estadoConfig === 'alterada' || ajustes.estadoConfig === 'borrada';
+  return `<form class="chk-ajustes" onsubmit="return false">
+    ${roto ? '<div class="chk-alerta" role="alert">La configuración fue modificada o borrada por fuera del sistema. Revisa todo y guarda. Habrá que volver a ligar teléfonos y crear los enlaces de pantalla.</div>' : ''}
+    ${ajustes.estadoConfig === 'nueva' ? '<p class="chk-aviso">Para empezar: párate en la oficina con tu teléfono y toca "Usar mi ubicación actual como oficina".</p>' : ''}
+    <section class="table-card chk-caja"><h3>Oficina</h3>
+      <p>${o ? `Registrada: <a href="https://www.google.com/maps?q=${o.lat},${o.lng}" target="_blank" rel="noopener">ver en el mapa</a>` : '<b>Todavía no está registrada.</b>'}</p>
+      <button type="button" class="btn btn-primary chk-ancho" data-chk="aqui">${icono('map-pin', 16)} Usar mi ubicación actual como oficina</button>
+      <p class="chk-suave">Hazlo estando dentro de la oficina, de preferencia con el teléfono.</p>
+      <div class="chk-dos"><label>Radio permitido (metros)<input type="number" name="radio" min="30" max="1000" value="${c.radio}"></label>
+      <label>Precisión mínima del GPS (± metros)<input type="number" name="precisionMax" min="20" max="500" value="${c.precisionMax}"></label></div>
+    </section>
+    <section class="table-card chk-caja"><h3>Qué se exige para checar</h3>
+      <p class="chk-suave">Con la ubicación, un teléfono por persona y la foto, cada quien checa entrada y salida solo con su teléfono. Lo demás es opcional.</p>
+      ${casilla('r-ubicacion', c.requiere.ubicacion, 'Ubicación (GPS)', 'Solo deja checar dentro del radio de la oficina.')}
+      ${casilla('r-telefono', c.requiere.telefono, 'Un teléfono por persona', 'El primero queda ligado y no sirve para checar a nadie más; solo Dirección lo libera.')}
+      ${casilla('r-red', c.requiere.red, 'Solo con el wifi del trabajo', 'Pide estar en el wifi del trabajo, a la entrada y a la salida. Se activa solo al registrar la red. Si tu proveedor cambia la dirección, hay que registrarla de nuevo.')}
+      ${casilla('r-qr', c.requiere.qr, 'Código de la pantalla de la oficina (opcional, solo al llegar)', 'Candado extra: al llegar se escribe el código que muestra una computadora o tableta de la oficina. A la salida nunca se pide.')}
+      <ul class="chk-chicas">${c.redes.map(r => `<li><span>${esc(r.nombre)}: ${esc(r.ip)}</span><button type="button" class="btn btn-sm btn-secondary" data-quitar-red="${esc(r.ip)}">Quitar</button></li>`).join('')}</ul>
+      <button type="button" class="btn btn-secondary chk-ancho" data-chk="red">Registrar el wifi del trabajo (${esc(ajustes.ip || 'desconocida')})</button>
+    </section>
+    <section class="table-card chk-caja"><h3>Foto al checar</h3>
+      ${casilla('foto', c.foto, 'Pedir foto en vivo al checar entrada y salida', 'Se toma en ese momento con un gesto al azar. Sirve para descubrir a quien cheque por otro: revisa las fotos en "Hoy".')}
+      <label class="chk-corto">Borrar las fotos después de (días)<input type="number" name="fotoDias" min="7" max="365" value="${c.fotoDias}"></label>
+      <p class="chk-suave">Cada persona ve un aviso de privacidad antes de su primera foto. Las fotos solo las ve quien administra el checador. Al borrarse, el registro sigue valiendo.</p>
+    </section>
+    <section class="table-card chk-caja"><h3>Horario</h3>
+      <div class="chk-dos"><label>Hora de entrada<input type="time" name="horaEntrada" value="${esc(c.horaEntrada)}"></label>
+      <label>Tolerancia (minutos)<input type="number" name="tolerancia" min="0" max="120" value="${c.tolerancia}"></label></div>
+      <p class="chk-etiqueta">Días laborales</p><div class="chk-dias">${DIAS.map(([n, t]) => casilla('dia', c.dias.includes(n), t, '', n)).join('')}</div>
+      ${casilla('comida', c.comida, 'Registrar también la comida', 'Agrega los botones "Salgo a comer" y "Regreso de comer".')}
+    </section>
+    <section class="table-card chk-caja"><h3>Quién checa</h3><div class="chk-gente">${gente.map(u => casilla('checa', !c.excluidos.includes(u.uid), u.nombre, '', u.uid)).join('')}</div>
+      <h3>Quién administra el checador</h3><p class="chk-suave">Solo ellos ven las asistencias y cambian estos ajustes (deben tener rol Dirección).</p>
+      <div class="chk-gente">${gente.filter(u => u.rol === 'admin').map(u => casilla('admin', !c.admins.length || c.admins.includes(u.uid), u.nombre, '', u.uid)).join('')}</div>
+    </section>
+    <p class="chk-mensaje ${errorDir ? 'mal' : ''}" role="alert">${esc(errorDir)}</p>
+    <button type="button" class="btn btn-primary chk-guardar" data-chk="guardar">Guardar ajustes</button>
+    <section class="table-card chk-caja"><h3>Teléfonos ligados</h3>
+      <ul class="chk-chicas">${c.telefonos.map(t => `<li><span><b>${esc(t.nombre)}</b><small>${esc(t.equipo)} · desde ${esc(fechaCorta(fechaDe(t.desde)))}</small></span><button type="button" class="btn btn-sm btn-secondary" data-liberar="${esc(t.uid)}" data-nombre="${esc(t.nombre)}">Liberar</button></li>`).join('') || '<li class="chk-suave">Ninguno todavía.</li>'}</ul>
+    </section>
+    <details class="table-card chk-caja"${c.requiere.qr || c.kioscos.length ? ' open' : ''}><summary>Pantalla de la oficina (opcional)</summary>
+      <p class="chk-suave">No hace falta para checar. Solo sirve si activas el código de pantalla: muestra un código que cambia cada 30 segundos. Ábrela aquí, o crea un enlace para una tableta: ese enlace solo muestra códigos, no entra al sistema. Quien lo tenga puede ver los códigos desde donde sea: no lo compartas. Si la pantalla se va a quedar sola, usa el enlace en un aparato donde nadie haya iniciado sesión.</p>
+      <button type="button" class="btn btn-secondary chk-ancho" data-chk="pantalla">Mostrar la pantalla en este aparato</button>
+      <ul class="chk-chicas">${c.kioscos.map(k => `<li><span><b>${esc(k.nombre)}</b><input type="text" readonly value="${esc(location.origin + '/#kiosco=' + k.token)}" aria-label="Enlace de ${esc(k.nombre)}"></span><button type="button" class="btn btn-sm btn-secondary" data-copiar>Copiar</button><button type="button" class="btn btn-sm btn-secondary" data-quitar-kiosco="${esc(k.id)}">Quitar</button></li>`).join('')}</ul>
+      <button type="button" class="btn btn-secondary chk-ancho" data-chk="enlace">Crear enlace de pantalla</button>
+    </details>
+    <details class="table-card chk-caja"><summary>Historial de cambios</summary><ul class="chk-detalle">${c.bitacora.map(b => `<li><b>${esc(fechaCorta(fechaDe(b.t)))} ${esc(horaDe(b.t))}</b> ${esc(b.por)}: ${esc(b.que)}</li>`).join('') || '<li>Sin cambios.</li>'}</ul></details>
+  </form>`;
+}
+function leerFormulario() {
+  const f = $('.chk-ajustes', mod);
+  const v = n => $(`[name="${n}"]`, f);
+  const marcados = n => $$(`[name="${n}"]`, f).filter(x => x.checked).map(x => x.value);
+  return {
+    radio: Number(v('radio').value), precisionMax: Number(v('precisionMax').value), horaEntrada: v('horaEntrada').value, tolerancia: Number(v('tolerancia').value),
+    dias: marcados('dia').map(Number), comida: v('comida').checked, foto: v('foto').checked, fotoDias: Number(v('fotoDias').value),
+    requiere: { ubicacion: v('r-ubicacion').checked, qr: v('r-qr').checked, telefono: v('r-telefono').checked, red: v('r-red').checked },
+    excluidos: $$('[name="checa"]', f).filter(x => !x.checked).map(x => x.value), admins: marcados('admin')
+  };
+}
+// Guarda y vuelve a pintar con lo que quedó en el servidor. Si falla, lo capturado se queda en pantalla
+async function cambiarAjustes(datos, listo) {
+  if (pidiendo.has('guardar')) return;
+  pidiendo.add('guardar');
+  const botones = $$('.chk-ajustes button', mod);
+  botones.forEach(b => { b.disabled = true; });
+  try {
+    ajustes = await api(datos);
+    errorDir = ''; cargadoEn = 0; hoy = rango = null;
+    pidiendo.delete('guardar');
+    aviso(listo, 'success');
+    await cargarEstado(true);
+    pintar(true);
+  } catch (e) {
+    pidiendo.delete('guardar');
+    errorDir = e.message;
+    botones.forEach(b => { b.disabled = false; });
+    const m = $('.chk-ajustes .chk-mensaje', mod);
+    if (m) { m.textContent = e.message; m.className = 'chk-mensaje mal'; }
+    aviso(e.message, 'error');
+  }
+}
+async function usarAqui() {
+  const m = $('.chk-ajustes .chk-mensaje', mod);
+  const cambios = leerFormulario();
+  m.className = 'chk-mensaje'; m.textContent = 'Buscando tu ubicación…';
+  try {
+    const u = await pedirUbicacion(30);
+    m.textContent = '';
+    if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). Hazlo con un teléfono, cerca de una ventana o de la puerta.');
+    if (!window.confirm('¿Registrar el lugar donde estás ahora como la oficina?\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.')) return;
+    await cambiarAjustes({ accion: 'admin_guardar', cambios: Object.assign(cambios, { oficina: { lat: u.lat, lng: u.lng } }) }, 'Oficina registrada');
+  } catch (e) { m.textContent = e.message; m.className = 'chk-mensaje mal'; }
+}
+
+// ── Pintar ──
+function pintar(forzar) {
+  if (!activo()) return;
+  // No borrar lo que se está capturando en Ajustes
+  if (!forzar && pestana === 'ajustes' && ajustes && mod.dataset.pestana === 'ajustes') return;
+  if (pestana !== 'mio' && !(est && est.direccion)) pestana = 'mio';
+  const campo = $('#chk-codigo', mod);
+  if (campo) codigo = campo.value;
+  const clave = s => s.parentElement.dataset.clave || s.textContent;
+  const abiertos = $$('details[open] > summary', mod).map(clave);
+  const pestanas = est && est.direccion ? `<div class="chk-pestanas" role="tablist">${[['mio', 'Checar'], ['hoy', 'Hoy'], ['reporte', 'Reporte'], ['ajustes', 'Ajustes']].map(([id, t]) => `<button type="button" role="tab" aria-selected="${pestana === id}" class="${pestana === id ? 'activa' : ''}" data-pestana="${id}">${t}</button>`).join('')}</div>` : '';
+  const nota = est && est.adminSinPermiso ? '<p class="chk-aviso">No estás en la lista de quién administra el checador. Pide a quien lo configuró que te agregue en Ajustes.</p>' : '';
+  mod.innerHTML = `<div class="chk">${pestanas}${nota}${pestana === 'hoy' ? htmlHoy() : pestana === 'reporte' ? htmlReporte() : pestana === 'ajustes' ? htmlAjustes() : htmlMio()}</div>`;
+  mod.dataset.pestana = pestana === 'ajustes' && !ajustes ? '' : pestana;
+  $$('details > summary', mod).forEach(s => { if (abiertos.includes(clave(s))) s.parentElement.open = true; });
+}
+
+mod.addEventListener('input', e => {
+  if (e.target.id !== 'chk-codigo') return;
+  codigo = e.target.value.replace(/\D/g, '').slice(0, 6);
+  e.target.value = codigo.length > 3 ? codigo.slice(0, 3) + ' ' + codigo.slice(3) : codigo;
+});
+// Enter en el código toca el botón que sí lo usa (nunca la salida)
+mod.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'chk-codigo') { const b = $('[data-checar]:not([data-checar="salida"])', mod); if (b) b.click(); } });
+mod.addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b || !mod.contains(b) || b.disabled) return;
+  const d = b.dataset;
+  if (d.pestana) return irA(d.pestana);
+  if (d.checar) return checar(d.checar);
+  if (d.foto) {
+    const r = pestana === 'reporte' ? rango : hoy;
+    const dia = r && r.dias.find(x => x.fecha === d.fecha);
+    const lista = dia ? fotosDe(dia) : [];
+    const n = lista.findIndex(x => x.id === d.foto);
+    if (n >= 0) verFotos(lista, n);
+    return;
+  }
+  if (d.corregir !== undefined) return ventanaCorregir(d.corregir, d.fecha);
+  if (d.liberar) { if (window.confirm('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
+  if (d.quitarRed) return cambiarAjustes({ accion: 'admin_red', quitar: d.quitarRed }, 'Red quitada');
+  if (d.quitarKiosco) { if (window.confirm('¿Quitar este enlace? La pantalla que lo use dejará de funcionar.')) cambiarAjustes({ accion: 'admin_kiosco', quitar: d.quitarKiosco }, 'Enlace quitado'); return; }
+  if (d.copiar !== undefined) {
+    const i = $('input', b.parentElement);
+    try { await navigator.clipboard.writeText(i.value); aviso('Enlace copiado', 'success'); } catch (x) { i.select(); aviso('Selecciona el enlace y cópialo', 'info'); }
+    return;
+  }
+  switch (d.chk) {
+    case 'recargar': errorEstado = ''; pintar(); cargarEstado(true); break;
+    case 'hoy': pedirDir('hoy'); break;
+    case 'fotos': { const l = hoy ? fotosDe(hoy.dias[hoy.dias.length - 1]) : []; if (l.length) verFotos(l, 0); break; }
+    case 'aviso': {
+      const v = ventana('chk-m-aviso', 'Aviso de privacidad de la foto', textoAviso(est.fotoDias), '<button type="button" class="btn btn-primary" data-cerrar style="width:auto">Cerrar</button>');
+      v.addEventListener('click', x => { if (x.target.closest('.modal-close, [data-cerrar]')) v.remove(); });
+      break;
+    }
+    case 'ajustes': pedirDir('ajustes'); break;
+    case 'ver': rangoPedido = { desde: $('#chk-desde', mod).value, hasta: $('#chk-hasta', mod).value }; rango = null; pedirDir('rango'); break;
+    case 'excel': exportar().catch(x => { console.error(x); aviso('No se pudo generar el Excel', 'error'); }); break;
+    case 'pantalla': abrirPantalla(''); break;
+    case 'aqui': usarAqui(); break;
+    case 'guardar': cambiarAjustes({ accion: 'admin_guardar', cambios: leerFormulario() }, 'Ajustes guardados'); break;
+    case 'red': if (window.confirm('¿Estás conectado al WIFI DEL TRABAJO en este momento (no con datos del celular)?\n\nDesde ahora solo se podrá checar conectado a esa red.')) cambiarAjustes({ accion: 'admin_red' }, 'Red registrada: ya se exige el wifi del trabajo'); break;
+    case 'enlace': { const n = window.prompt('Nombre de la pantalla (ej. Tableta del mostrador)', 'Pantalla de la oficina'); if (n !== null) cambiarAjustes({ accion: 'admin_kiosco', nombre: n }, 'Enlace creado'); break; }
+    default: break;
+  }
+});
+
+let estabaActivo = false;
+new MutationObserver(() => {
+  const a = activo();
+  if (a && !estabaActivo) { mod.dataset.pestana = ''; alAbrir(); if (pestana !== 'mio' && est) irA(pestana); }
+  estabaActivo = a;
+}).observe(mod, { attributes: true, attributeFilter: ['class'] });
+if (activo()) { estabaActivo = true; alAbrir(); }
+// Si se cierra la sesión (o entra otra persona) no se queda en la página nada de lo que veía la anterior
+setInterval(() => {
+  if (!uid || sesionUid() === uid) return;
+  olvidar(); uid = null; mod.innerHTML = ''; mod.dataset.pestana = '';
+  $$('#chk-m-ver, #chk-m-corregir, #chk-m-aviso, #chk-m-foto').forEach(x => x.remove());
+  if (sesionUid() && activo()) alAbrir();
+}, 1000);
+// Reloj, y al volver al teléfono se revisa de nuevo (puede haber cambiado el día)
+let diaRevisado = '';
+setInterval(() => {
+  const r = $('.chk-reloj', mod);
+  if (r && activo()) r.textContent = horaDe(ahora());
+  // Pasó la medianoche con la pantalla abierta: se pide el día nuevo (una sola vez)
+  const dia = fechaDe(ahora());
+  if (est && activo() && !document.hidden && !trabajando && dia !== est.hoy && dia !== diaRevisado) { diaRevisado = dia; hoy = null; mensaje = null; cargarEstado(true); }
+}, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && activo() && !trabajando && Date.now() - cargadoEn > 120000) cargarEstado(true); });
+
+// Quien llegó escaneando el QR de la pantalla va directo al checador (después de iniciar sesión, si hace falta)
+if (codigoDelQr) {
+  const esperar = setInterval(() => {
+    const app = $('#app');
+    if (!window.currentRole || !sesionUid() || !app || getComputedStyle(app).display === 'none' || typeof window.showModule !== 'function') return;
+    clearInterval(esperar);
+    setTimeout(() => { if (activo()) alAbrir(); else window.showModule('checador'); }, 800);
+  }, 400);
+}

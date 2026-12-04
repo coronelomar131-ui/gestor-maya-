@@ -18,6 +18,9 @@ const negocio = require('./negocio');
 const reportePdf = require('./reportepdf');
 const escritura = require('./escritura');
 const recepcion = require('./recepcion');
+const almacen = require('./almacen');
+const catalogo = require('./catalogo');
+const piezas = require('../public/diseno/piezas.js');
 const rolesDef = require('../public/diseno/roles.js');
 
 const MODELO = process.env.PEPITO_MODELO || 'claude-sonnet-5-5';
@@ -46,11 +49,15 @@ const activo = () => !!process.env.ANTHROPIC_API_KEY;
 // Solo para quien puede recibir piezas
 function reglasRecepcion(canal) {
   return [
-    'Recepción de piezas usadas:',
-    '- Es recepción (no nota) si mandan foto de una autoparte, dicen que llegó o que reciba una pieza, o la describen con su estado A/B/C.' + (canal === 'whatsapp' ? ' Excepción a la regla de las fotos: si la foto es de una autoparte, di en una línea qué pieza y color ves y pide en UNA pregunta lo que falte. Si es un papel o una pantalla, sigue la regla de las notas.' : ''),
-    '- Con todo lo obligatorio llama recibir_pieza directo; el resumen y la pregunta los pone el sistema.',
+    'Recepción de piezas usadas y almacén: en estos temas eres "Nenuquito", el agente de almacén (mismo número de WhatsApp que Pepito); preséntate y contesta con ese nombre.',
+    '- Es recepción (no nota) si mandan foto de una autoparte, dicen que llegó o que reciba una pieza, o la describen ("puerta delantera derecha Versa NG").' + (canal === 'whatsapp' ? ' Excepción a la regla de las fotos: si la foto es de una autoparte, sigue estas reglas. Si es un papel o una pantalla, sigue la regla de las notas.' : ''),
+    '- En cuanto tengas tipo y modelo llama recibir_pieza con SOLO lo que dijo la persona. NUNCA pongas años, generación ni marca de tu propio conocimiento: deja vacío lo que no dijo; el sistema consulta el catálogo validado y te dice qué falta.',
+    '- Color: si no lo dijeron y se ve en la foto, ponlo en color con color_de_foto: true (queda como sugerido y la persona lo confirma). El estado A/B/C nunca se deduce de la foto.',
+    '- Si el sistema dice que falta algo o hay duda (año, versión, marca, lado, estado, color), pregúntalo TODO en un solo mensaje, con las opciones que dio el sistema.',
+    '- Con todo completo el resumen y la pregunta los pone el sistema. Varias unidades iguales: usa cantidad.',
     '- Si hay una pieza sin confirmar y llegan más fotos suyas o una corrección, vuelve a llamar recibir_pieza con todos los datos y todas sus fotos.',
-    '- Para fotos de una pieza ya guardada ("agrégale esta foto al PUE-00123") usa agregar_fotos_pieza.'
+    '- Para fotos de una pieza ya guardada ("agrégale esta foto al MAY-00000487") usa agregar_fotos_pieza.',
+    '- Almacén: entradas_almacen (entradas del día y pendientes), marcar_pieza (etapa; incidencias y devoluciones con motivo), reservar_pieza, confirmar_salida (cuando salga físicamente, p. ej. al escanear su etiqueta), ligar_publicacion (solo guarda el dato; en Mercado Libre no se escribe nada), consultar_catalogo y proponer_vehiculo.'
   ];
 }
 
@@ -282,7 +289,11 @@ async function herramientasDe(usuario, canal) {
         registrar_pago: () => negocio.registrarPago(usuarioHerr, args || {}, { soloRevisar: true }),
         recibir_pieza: () => recepcion.recibirPieza(usuarioHerr, args || {}, { soloRevisar: true }),
         agregar_fotos_pieza: () => recepcion.agregarFotos(usuarioHerr, args || {}, { soloRevisar: true }),
-        marcar_pieza: () => recepcion.marcarPieza(usuarioHerr, args || {}, { soloRevisar: true })
+        marcar_pieza: () => recepcion.marcarPieza(usuarioHerr, args || {}, { soloRevisar: true }),
+        reservar_pieza: () => almacen.reservar(usuarioHerr, args || {}, { soloRevisar: true }),
+        confirmar_salida: () => almacen.confirmarSalida(usuarioHerr, args || {}, { soloRevisar: true }),
+        ligar_publicacion: () => almacen.ligarPublicacion(usuarioHerr, args || {}, { soloRevisar: true }),
+        proponer_vehiculo: () => recepcion.proponerVehiculo(usuarioHerr, args || {}, { soloRevisar: true })
       }[nombre];
       if (!fn) return null;
       try { return await fn(); } catch (e) { if (e instanceof escritura.ErrorUsuario) e.esDeUsuario = true; throw e; }
@@ -313,7 +324,7 @@ const AREA_DE = {
   cobranza: 'cobranza', emparejar_factura: 'facturacion', ligar_factura: 'facturacion',
   buscar_productos: 'entregas', buscar_productos_ml: 'entregas', guardar_producto: 'entregas', guardar_entrega: 'entregas',
   cambiar_estatus_venta: 'entregas', guardar_proveedor: 'entregas',
-  ver_pieza: 'entregas', recibir_pieza: 'entregas', agregar_fotos_pieza: 'entregas', marcar_pieza: 'entregas',
+  ver_pieza: 'entregas', recibir_pieza: 'entregas', agregar_fotos_pieza: 'entregas', marcar_pieza: 'entregas', reservar_pieza: 'entregas', confirmar_salida: 'entregas', ligar_publicacion: 'entregas', entradas_almacen: 'entregas', consultar_catalogo: 'entregas', proponer_vehiculo: 'entregas',
   mandar_pdf: 'facturacion', crear_recordatorio: 'direccion', mis_recordatorios: 'direccion', cancelar_recordatorio: 'direccion', mandar_al_grupo: 'entregas', ver_grupo: 'entregas', buscar_clientes: 'direccion', guardar_cliente: 'direccion', crear_cotizacion: 'direccion', eliminar_registro: 'direccion', enviar_whatsapp: 'direccion'
 };
 async function anotarActividad(usuario, eventos, canal) {
@@ -377,8 +388,60 @@ function sumarUso(total, u) {
   return total;
 }
 
+// Lo que la persona ha escrito (y lo último que se le enseñó): de ahí tienen que salir los años, la generación y la marca.
+// Solo cuenta desde la última pieza guardada o cancelada (salvo que quedara algo pendiente de ese mismo pedido, o que
+// digan "otra igual"): los años de la pieza anterior no se le pegan a la siguiente
+const COMO_LA_ANTERIOR = /\b(igual(es)?|mism[oa]s?|idem|repite)\b/i;
+function loDicho(conv, nuevo) {
+  let previos = (conv.mensajes || []).slice(-HISTORIAL);
+  if (!COMO_LA_ANTERIOR.test(nuevo || '')) previos = previos.slice(previos.map(m => !!m.resuelta && !m.sigue).lastIndexOf(true) + 1);
+  const ultimo = [...previos].reverse().find(m => m.de === 'pepito');
+  const p = conv.propuesta && conv.propuesta.herramienta === 'recibir_pieza' ? conv.propuesta.args : null;
+  const persona = previos.filter(m => m.de === 'persona').map(m => m.texto).concat(nuevo || [], p ? [p.marca, p.generacion, p.anio_de_catalogo ? '' : p.anio] : []).join(' \n ');
+  return { persona, todo: persona + ' \n ' + (ultimo ? ultimo.texto : ''), deCatalogo: p && p.anio_de_catalogo ? p.anio : '' };
+}
+const seDijeron = (anio, texto) => {
+  const r = piezas.leerAnios(anio);
+  return !r || [r.desde, r.hasta].every(y => new RegExp('(^|\\D)(' + y + '|' + String(y % 100).padStart(2, '0') + ')(?!\\d)').test(texto));
+};
+
+const mismosAnios = (a, b) => { const x = piezas.leerAnios(a), y = piezas.leerAnios(b); return !!x && !!y && x.desde === y.desde && x.hasta === y.hasta; };
+
+// Una generación ("NG") que nadie escribió ni vio no pasa: con ella el catálogo daría por cierta una versión
+async function sinGeneracionSupuesta(e, texto) {
+  if (!e.generacion && !e.modelo) return;
+  const lista = await catalogo.leer();
+  const dicha = g => catalogo.contiene(texto, g) || lista.some(v => v.generacion && catalogo.contiene(v.generacion, g) && (v.alias || []).some(x => catalogo.contiene(texto, x)));
+  if (e.generacion && !dicha(e.generacion)) delete e.generacion;
+  for (const g of lista.map(v => v.generacion).filter(Boolean)) {
+    if (e.modelo && catalogo.contiene(e.modelo, g) && !dicha(g)) e.modelo = String(e.modelo).split(/\s+/).filter(x => !catalogo.contiene(g, x)).join(' ');
+  }
+}
+
+// Antes de revisar una recepción: los candados los pone el sistema, y un año que nadie dijo no pasa (se completa con el
+// catálogo validado o se pregunta). Igual al proponer un carro al catálogo
+async function depurar(herramienta, entrada, dicho) {
+  if (herramienta === 'proponer_vehiculo') {
+    const e = Object.assign({}, entrada);
+    let quitado = '';
+    if (dicho && e.anios && !seDijeron(e.anios, dicho.todo)) { quitado = String(e.anios); delete e.anios; }
+    return { entrada: e, quitado };
+  }
+  if (herramienta !== 'recibir_pieza') return { entrada, quitado: '' };
+  const e = Object.assign({}, entrada, { id_recepcion: undefined, confirmar_repetida: undefined, anio_de_catalogo: undefined, marca_sugerida: undefined });
+  let quitado = '';
+  if (dicho) {
+    // Los años que puso el catálogo en la propuesta anterior se vuelven a calcular (el modelo pudo cambiar)
+    if (e.anio && dicho.deCatalogo && mismosAnios(e.anio, dicho.deCatalogo) && !seDijeron(e.anio, dicho.persona)) delete e.anio;
+    if (e.anio && !seDijeron(e.anio, dicho.todo)) { quitado = String(e.anio); delete e.anio; }
+    await sinGeneracionSupuesta(e, dicho.todo).catch(err => console.error('pepito: catálogo', err.message));
+    if (e.marca && !datos.norm(dicho.todo).includes(datos.norm(e.marca))) e.marca_sugerida = true;
+  }
+  return { entrada: e, quitado };
+}
+
 // Ciclo de herramientas: consultas se ejecutan; escrituras quedan como propuesta y cortan el ciclo
-async function ciclo(cli, h, mensajesClaude, canal) {
+async function ciclo(cli, h, mensajesClaude, canal, dicho) {
   const system = [{ type: 'text', text: sistema(h.instrucciones, canal, h.recibe), cache_control: { type: 'ephemeral' } }];
   const usados = [];
   let propuesta = null;
@@ -405,9 +468,10 @@ async function ciclo(cli, h, mensajesClaude, canal) {
         // Ensayo antes del SÍ: si falta algo, no se propone (Pepito lo pide); si algo se ve raro, va en el resumen
         let rev = null;
         // El candado contra duplicados lo pone el sistema: un id inventado por Claude podría repetirse entre dos piezas
-        const entrada = t.name === 'recibir_pieza' ? Object.assign({}, t.input, { id_recepcion: undefined }) : t.input;
+        const depurada = await depurar(t.name, t.input, dicho);
+        const entrada = depurada.entrada;
         try { rev = await h.revisar(t.name, entrada); } catch (e) {
-          if (e && e.esDeUsuario) { quedoAlgo = true; resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'Todavía no se puede proponer: ' + e.message + ' Pídele a la persona lo que falta (todo junto) o corrige el dato y vuelve a proponer.', is_error: true }); continue; }
+          if (e && e.esDeUsuario) { quedoAlgo = true; resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'Todavía no se puede proponer: ' + e.message + (depurada.quitado ? ' (El año ' + depurada.quitado + ' no lo escribió la persona: no lo pongas, pregúntalo.)' : '') + ' Pídele a la persona lo que falta (todo junto) o corrige el dato y vuelve a proponer.', is_error: true }); continue; }
           console.error('pepito: ensayo de ' + t.name, e && e.message);
           // Sin el ensayo una pieza no tendría su candado contra duplicados: no se propone
           if (recepcion.PROPUESTAS.has(t.name)) { resultados.push({ type: 'tool_result', tool_use_id: t.id, content: 'No se pudo revisar la pieza ahorita. Dile que lo intente de nuevo en un momento.', is_error: true }); continue; }
@@ -486,7 +550,7 @@ async function conversar(usuario, texto, canal, opciones) {
         if (extra) nuevo += '\n\n' + extra;
       } catch (e) { console.error('pepito: fotos pendientes', e.message); }
     }
-    const r = await ciclo(cli, h, historialClaude(conv, nuevo, imagenes, opciones && opciones.documentos), canal);
+    const r = await ciclo(cli, h, historialClaude(conv, nuevo, imagenes, opciones && opciones.documentos), canal, loDicho(conv, limpio));
     const fotos = imagenes.map(im => im.fotoId).filter(Boolean);
     // Si en el mismo mensaje también hablan de una pieza, no se borra nada
     if (r.propuesta && DE_PAPEL.has(r.propuesta.herramienta) && !r.usados.some(n => recepcion.CON_FOTOS.has(n))) {
@@ -588,7 +652,7 @@ async function resolverPropuesta(usuario, propuestaId, confirmar, canal) {
         'Confirma en 1 o 2 líneas con el folio o id que venga en el resultado. Si lo que la persona pidió en esta conversación incluía algo más que todavía no se hace, ' +
         'propónlo ahora mismo con los datos que ya dio, sin volver a pedirlos. Si no, no ofrezcas nada más.';
       const lim = await revisarLimite(usuario.uid).catch(() => null);
-      const r = await ciclo(cli, h, historialClaude(conv, aviso), canal);
+      const r = await ciclo(cli, h, historialClaude(conv, aviso), canal, loDicho(conv));
       texto = r.texto || 'Listo, quedó guardado.';
       siguiente = r.propuesta;
       if (lim) await anotarUso(lim.id, lim.uso, r.uso, false);
@@ -632,7 +696,7 @@ async function resolverPieza(usuario, h, p, canal) {
       try {
         const lim = await revisarLimite(usuario.uid);
         const aviso = '(Sistema: se guardó "' + p.titulo + '" y la persona ya vio este recibo: ' + res.texto.slice(0, 2000) + '. No lo repitas. Propón ahora lo demás que pidió, con los datos que ya dio.) ' + await recepcion.contexto(usuario, null);
-        const r = await ciclo(cli, h, historialClaude(conv, aviso), canal);
+        const r = await ciclo(cli, h, historialClaude(conv, aviso), canal, loDicho(conv));
         texto += '\n\n' + r.texto;
         siguiente = r.propuesta;
         await anotarUso(lim.id, lim.uso, r.uso, false);
@@ -647,7 +711,7 @@ async function resolverPieza(usuario, h, p, canal) {
     siguiente = null;
   }
   actual.mensajes = (actual.mensajes || []).concat(Object.assign({ de: 'pepito', texto, ts: Date.now(), canal, propuesta: siguiente ? siguiente.id : null },
-    res.error ? {} : { ejecutada: p.herramienta, resultado: res.texto.slice(0, 4000), resuelta: p.id }));
+    res.error ? {} : Object.assign({ ejecutada: p.herramienta, resultado: res.texto.slice(0, 4000), resuelta: p.id }, p.args.hay_mas_pendiente ? { sigue: true } : {})));
   actual.propuesta = siguiente || (mia ? null : actual.propuesta || null);
   await guardarConversacion(usuario.uid, actual);
   return { texto, resultado: res.error ? null : res.texto, herramienta: p.herramienta, propuesta: siguiente };

@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node backend/server.js",
     "dev": "nodemon backend/server.js",
-    "test": "node --test mcp/mcp.test.js mcp/ml.test.js mcp/pieza.test.js",
+    "test": "node --test mcp/mcp.test.js mcp/ml.test.js mcp/pieza.test.js mcp/checador.test.js",
     "postinstall": "cd backend && npm install"
   },
   "dependencies": {

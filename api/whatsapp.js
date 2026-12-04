@@ -136,8 +136,9 @@ module.exports = async (req, res) => {
   }
   await anotar('llegó mensaje de WhatsApp', 'de ...' + String(msg.from).slice(-4) + ' · tipo ' + msg.type);
 
-  // Meta reintenta si tardamos: no procesar dos veces el mismo mensaje (aunque el reintento llegue al mismo tiempo)
-  if (!(await fb().crear('whatsapp_vistos', msg.id, { de: acceso.diez(msg.from), ts: Date.now() }))) return res.status(200).json({ ok: true, repetido: true });
+  // Meta reintenta si tardamos: no procesar dos veces el mismo mensaje (aunque el reintento llegue al mismo tiempo).
+  // crear() solo gana una vez. Los ids de Meta pueden traer "/", que Firestore tomaría como ruta
+  if (!(await fb().crear('whatsapp_vistos', String(msg.id).replace(/\//g, '_'), { de: acceso.diez(msg.from), ts: Date.now() }))) return res.status(200).json({ ok: true, repetido: true });
 
   const usuario = await acceso.porWhatsApp(msg.from);
   if (!usuario) {
@@ -216,7 +217,16 @@ module.exports = async (req, res) => {
           let guardada = null;
           let lote = null;
           try {
-            guardada = await recepcion.guardarTemporal(usuario, { mensajeId: msg.id, bytes: datos, mime, texto: pie, enviada: msg.timestamp });
+            guardada = await recepcion.guardarTemporal(usuario, { bytes: datos, mime, texto: pie, enviada: msg.timestamp });
+            // La misma foto de la pieza que está esperando el SÍ: se avisa sin volver a revisar todo
+            if (guardada.repetida && !pie) {
+              const enEspera = ((await fb().obtener('pepito_conversacion', usuario.uid)) || {}).propuesta;
+              if (enEspera && recepcion.CON_FOTOS.has(enEspera.herramienta) && (enEspera.args.fotos || []).includes(guardada.clave)) {
+                await anotar('foto repetida', 'no se pegó dos veces');
+                await enviar(msg.from, '*Nenuquito:* esa foto ya está en la pieza pendiente; no la pego dos veces. Responde *SÍ* para guardarla o manda la foto de la otra unidad.');
+                return res.status(200).json({ ok: true, repetida: true });
+              }
+            }
             if (guardada.clave) {
               await esperaFotos();
               lote = await recepcion.tomarLote(usuario, guardada.clave);

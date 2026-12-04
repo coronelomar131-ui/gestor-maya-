@@ -903,7 +903,11 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <link rel="stylesheet" href="/diseno/respaldos.css">
 <link rel="stylesheet" href="/diseno/cancelar.css">
 <link rel="stylesheet" href="/diseno/recibir.css">
+<link rel="stylesheet" href="/diseno/oficina-inventario.css">
+<link rel="stylesheet" href="/diseno/escaneo.css">
+<link rel="stylesheet" href="/diseno/catalogo.css">
 <link rel="stylesheet" href="/diseno/ficha-publica.css">
+<link rel="stylesheet" href="/diseno/checador.css">
 <link rel="stylesheet" href="/diseno/movil.css">
 <script defer src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -1687,8 +1691,14 @@ function escCopia(v) {
       <!-- RECIBIR PIEZA (lo arma /diseno/recibir.js) -->
       <div class="module-view" id="mod-recibir"></div>
 
+      <!-- OFICINA DE INVENTARIO (la arma /diseno/oficina-inventario.js) -->
+      <div class="module-view" id="mod-oficina-inventario"></div>
+
       <!-- PEPITO (buzón; lo arma /diseno/buzon.js) -->
       <div class="module-view" id="mod-pepito"></div>
+
+      <!-- CHECADOR (lo arma /diseno/checador.js) -->
+      <div class="module-view" id="mod-checador"></div>
 
       <!-- OPERACIÓN (los arma /diseno/operacion.js) -->
       <div class="module-view" id="mod-oficina"></div>
@@ -4831,7 +4841,7 @@ window.describirRol = function() {
   const sel = document.getElementById('u-rol'), p = document.getElementById('u-rol-desc');
   if (!sel || !p || !window.mayaRoles) return;
   const r = window.mayaRoles.ROLES[sel.value];
-  const nombres = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
+  const nombres = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', 'oficina-inventario': 'Oficina de inventario', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
   p.textContent = r ? r.descripcion + (r.modulos === '*' ? ' Módulos: todos.' : ' Módulos: ' + r.modulos.map(m => nombres[m] || m).join(', ') + '.') : '';
 };
 document.addEventListener('change', e => { if (e.target && e.target.id === 'u-rol') window.describirRol(); });
@@ -4854,12 +4864,14 @@ window.showModule = function(name) {
   const permissions = {
     dashboard: ['admin', 'vendedor', 'almacen', 'facturacion'],
     pepito: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
+    checador: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
     oficina: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
     seguimiento: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
     facturacion: ['admin', 'facturacion'],
     cobranza: ['admin', 'facturacion'],
     ventas: ['admin', 'vendedor', 'facturacion'],
     recibir: ['admin', 'almacen', 'facturacion'],
+    'oficina-inventario': ['admin', 'almacen', 'facturacion'],
     inventario: ['admin', 'almacen'],
     compras: ['admin', 'almacen'],
     clientes: ['admin', 'vendedor', 'facturacion'],
@@ -4896,12 +4908,14 @@ window.showModule = function(name) {
   const titles = {
     dashboard: ['Dashboard', 'Resumen general del negocio'],
     pepito: ['Pepito', 'Pídele consultas y tareas; te contesta aquí'],
+    checador: ['Checador', 'Entradas y salidas del equipo'],
     oficina: ['Oficina virtual', 'Cada área y su trabajo pendiente'],
     seguimiento: ['Seguimiento de piezas', 'De registrada a pagada'],
     facturacion: ['Facturación', 'Pendientes de facturar y XML de CONTPAQi'],
     cobranza: ['Cobranza', 'Saldos, vencimientos y pagos'],
     ventas: ['Ventas', 'Registro y control de ventas'],
     recibir: ['Recibir pieza', 'Foto, SKU y etiqueta de cada pieza que llega'],
+    'oficina-inventario': ['Oficina de inventario', 'Entradas, pendientes y alertas de las piezas'],
     inventario: ['Inventario', 'Control de piezas y refacciones'],
     clientes: ['Clientes', 'Directorio de clientes'],
     cotizaciones: ['Cotizaciones', 'Genera y gestiona cotizaciones'],
@@ -10627,11 +10641,13 @@ window.previewNotaEntregaPDFById = function(id, sinPrecio, soloActualizar) {
 <script type="module" src="/diseno/operacion.js"></script>
 <script type="module" src="/diseno/avisos.js"></script>
 <script type="module" src="/diseno/presencia.js"></script>
+<script type="module" src="/diseno/checador.js"></script>
 <script type="module" src="/diseno/compras.js"></script>
 <script type="module" src="/diseno/edicion.js"></script>
 <script type="module" src="/diseno/interaccion.js"></script>
 <script type="module" src="/diseno/inventario.js"></script>
 <script type="module" src="/diseno/recibir.js"></script>
+<script type="module" src="/diseno/oficina-inventario.js"></script>
 <script type="module" src="/diseno/permisos.js"></script>
 <script type="module" src="/diseno/respaldos.js"></script>
 <script type="module" src="/diseno/movil.js"></script>

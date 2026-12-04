@@ -4,7 +4,7 @@
 // Se carga como script normal (no módulo) para estar listo antes de que Firebase conteste.
 // Todo se pinta con textContent: ningún dato de la pieza entra como HTML.
 (function () {
-  const SKU = /^[A-Z]{3}-\d{5,7}$/;
+  const SKU = /^[A-Z]{3}-\d{5,8}$/; // MAY-00000487 y los anteriores (PUE-00001)
   let raiz = null, cuerpo = null, visor = null;
   let entro = false; // ya pidió iniciar sesión: no se le vuelve a tapar el inicio
   let tituloAntes = '';
