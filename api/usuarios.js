@@ -10,7 +10,10 @@
 //   Copiar:    POST { accion: 'sincronizar', crearPerfiles }      (admin)
 const admin = require('firebase-admin');
 
-const ROLES = require('../public/diseno/roles.js').LISTA;
+const roles = require('../public/diseno/roles.js');
+const ROLES = roles.LISTA;
+// Marca en la cuenta de quien es "Solo checador": las reglas de Nivel 1 la leen de su sesión (token), sin gastar lecturas
+const MARCA = 'soloChecador';
 // Accesos de Claude (MCP) que se borran al dar de baja (ver mcp/oauth.js)
 const ACCESOS_MCP = ['mcp_codigos', 'mcp_refresh', 'mcp_tokens'];
 // Una baja a medias deja de contar como "en curso" pasado este tiempo
@@ -53,8 +56,31 @@ async function copiarRol(uid, rol, usuarioId) {
   }
 }
 
-// Solo copia lo que diga "usuarios" para quien pregunta; nunca crea perfiles ni da accesos
+// Pone o quita la marca de la cuenta (registro de Firebase Auth) según su rol. Solo escribe si no coincide
+const marcaMal = (claims, rol) => !!(claims && claims[MARCA]) !== roles.soloChecador(rol);
+async function marcarCuenta(cuenta, rol) {
+  if (!marcaMal(cuenta.customClaims, rol)) return;
+  const claims = Object.assign({}, cuenta.customClaims);
+  if (roles.soloChecador(rol)) claims[MARCA] = true; else delete claims[MARCA];
+  await app().auth().setCustomUserClaims(cuenta.uid, claims);
+}
+
+// Mi copia del rol y mi marca. "renovar" le pide a la app una sesión nueva para que la marca aplique de inmediato
 async function miRol(quien) {
+  const r = await copiarMiRol(quien);
+  if (r.rol && marcaMal(quien, r.rol)) {
+    try {
+      await marcarCuenta(await app().auth().getUser(quien.uid), r.rol);
+      r.renovar = true;
+    } catch (e) {
+      console.error('usuarios: no se marcó la cuenta:', e);
+    }
+  }
+  return r;
+}
+
+// Solo copia lo que diga "usuarios" para quien pregunta; nunca crea perfiles ni da accesos
+async function copiarMiRol(quien) {
   const db = app().firestore();
   const ref = db.collection('roles').doc(quien.uid);
   return db.runTransaction(async t => {
@@ -124,12 +150,16 @@ async function sincronizar(quien, aplicar, crearPerfiles) {
     if (!ROLES.includes(rol)) informe.rolNoValido.push({ cuenta: correo, rol });
     if (rol === 'admin') admins++;
     validas.add(c.uid);
-    const copia = copias.get(c.uid);
-    if (copia && copia.rol === rol) informe.listos++;
-    else {
-      escrituras.push({ ref: db.collection('roles').doc(c.uid), datos: copiaRol(rol, usuarioId) });
-      if (!aplicar) informe.pendientes.push(correo);
+    // La marca de "Solo checador" en la cuenta
+    let sinMarca = marcaMal(c.customClaims, rol);
+    if (sinMarca && aplicar) {
+      try { await marcarCuenta(c, rol); sinMarca = false; } catch (e) { console.error('usuarios: no se marcó la cuenta:', e); }
     }
+    const copia = copias.get(c.uid);
+    const copiada = !!copia && copia.rol === rol;
+    if (!copiada) escrituras.push({ ref: db.collection('roles').doc(c.uid), datos: copiaRol(rol, usuarioId) });
+    if (sinMarca || (!copiada && !aplicar)) informe.pendientes.push(correo);
+    else informe.listos++;
   }
   const conCuenta = new Set(todas.map(c => c.uid));
   usuarios.docs.forEach(x => {
@@ -148,7 +178,6 @@ async function sincronizar(quien, aplicar, crearPerfiles) {
     }
     informe.escritas = escrituras.length;
     informe.borradas = sobran.length;
-    informe.listos += escrituras.length;
   }
   const mlGlobal = ml.exists ? ml.data() : null;
   informe.mercadoLibre = !!(mlGlobal && mlGlobal.activo && mlGlobal.mlUserId);
@@ -157,7 +186,16 @@ async function sincronizar(quien, aplicar, crearPerfiles) {
   return Object.assign({ ok: true }, informe);
 }
 
-async function alta(quien, d) {
+// Reactivar pone contraseña nueva: si la cuenta administra el checador, queda marcado allá. Si falla no detiene el alta
+async function avisarChecador(quien, quienPerfil, uid, nombre) {
+  try {
+    await require('../mcp/checador').cuentaReactivada({ uid: quien.uid, nombre: String(quienPerfil.nombre || quien.email || 'Dirección').slice(0, 80) }, uid, nombre);
+  } catch (e) {
+    console.error('usuarios: no se avisó al checador:', e);
+  }
+}
+
+async function alta(quien, quienPerfil, d) {
   const email = String(d.email || '').trim().toLowerCase();
   const nombre = String(d.nombre || '').trim();
   const pass = String(d.pass || '');
@@ -184,14 +222,20 @@ async function alta(quien, d) {
     const ref = await app().firestore().collection('usuarios').add(datos(anterior.uid));
     try {
       await auth.revokeRefreshTokens(anterior.uid);
+      // La marca queda según el rol nuevo antes de que la cuenta pueda volver a entrar
+      await marcarCuenta(anterior, rol);
       await auth.updateUser(anterior.uid, Object.assign({ disabled: false, password: pass }, nombre ? { displayName: nombre } : {}));
     } catch (error) {
       await ref.delete();
       throw error;
     }
     await copiarRol(anterior.uid, rol, ref.id);
+    await avisarChecador(quien, quienPerfil, anterior.uid, nombre || email);
     return { ok: true, uid: anterior.uid, reactivado: true };
   }
+  // Antes de su primer ingreso, para que ya entre marcada. Si falla no se detiene el alta: se reintenta al revisar
+  // permisos (Dirección) y cuando esa persona entra
+  await marcarCuenta(nuevo, rol).catch(e => console.error('usuarios: no se marcó la cuenta:', e));
   const ref = await app().firestore().collection('usuarios').add(datos(nuevo.uid));
   await copiarRol(nuevo.uid, rol, ref.id);
   return { ok: true, uid: nuevo.uid };
@@ -293,7 +337,7 @@ module.exports = async (req, res) => {
     if (accion) return res.status(200).json(await sincronizar(quien, accion === 'sincronizar', d.crearPerfiles === true));
     if (d.accion && !esBaja) return res.status(400).json({ error: 'Acción no válida' });
 
-    return res.status(200).json(esBaja ? await baja(quien, p, d) : await alta(quien, d));
+    return res.status(200).json(esBaja ? await baja(quien, p, d) : await alta(quien, p, d));
   } catch (e) {
     if (e && e.status) return res.status(e.status).json({ error: e.message });
     const codigo = e && e.code ? String(e.code) : '';

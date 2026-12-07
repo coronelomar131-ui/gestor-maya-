@@ -2418,6 +2418,7 @@ function escCopia(v) {
           <option value="almacen">Almacén</option>
           <option value="entregas">Entregas (chofer / mensajería)</option>
           <option value="facturacion">Facturación y cobranza</option>
+          <option value="checador">Solo checador (no usa el sistema)</option>
           <option value="admin">Dirección (administrador)</option>
         </select>
         <p id="u-rol-desc" class="m-rol-desc"></p>
@@ -2606,20 +2607,7 @@ function hideLoading() {
 onAuthStateChanged(auth, async (user) => {
   if (user) {
     currentUser = user;
-
-    // Link Firebase user with ML user ID
-    const mlUserId = localStorage.getItem('ml_user_id');
-    if (mlUserId && db) {
-      try {
-        await updateDoc(doc(db, 'usuarios', user.uid), {
-          ml_user_id: mlUserId,
-          updated_at: new Date()
-        });
-        console.log('ML user ID linked to Firebase user');
-      } catch (e) {
-        console.error('Error linking ML user:', e);
-      }
-    }
+    window.mayaPerfilUid = null; // todavía no se sabe el rol: nada del negocio se pide antes
 
     const acceso = await loadUserProfile(user.uid);
     if (acceso !== true) {
@@ -2635,13 +2623,33 @@ onAuthStateChanged(auth, async (user) => {
       await signOut(auth);
       return;
     }
+    const solo = esSoloChecador();
+    // En esta pestaña ya había datos del negocio de otra sesión: se recarga para que no quede nada en memoria ni escuchando
+    if (solo && window.mayaHuboNegocio) { location.reload(); return; }
+
+    // Link Firebase user with ML user ID
+    const mlUserId = localStorage.getItem('ml_user_id');
+    if (!solo && mlUserId && db) {
+      try {
+        await updateDoc(doc(db, 'usuarios', user.uid), {
+          ml_user_id: mlUserId,
+          updated_at: new Date()
+        });
+        console.log('ML user ID linked to Firebase user');
+      } catch (e) {
+        console.error('Error linking ML user:', e);
+      }
+    }
+
+    window.mayaPerfilUid = user.uid;
     restaurarBotonEntrar();
     document.getElementById('login-pass').value = '';
     showApp();
-    startListeners();
+    if (!solo) startListeners(); // "Solo checador" no carga ninguna colección del negocio
     hideLoading();
   } else {
     currentUser = null;
+    window.mayaPerfilUid = null;
     restaurarBotonEntrar();
     if (typeof window.comprasCerrar === 'function') window.comprasCerrar();
     hideLoading();
@@ -2651,6 +2659,29 @@ onAuthStateChanged(auth, async (user) => {
     document.getElementById('app').style.display = 'none';
   }
 });
+
+// Rol "Solo checador" (/diseno/roles.js): solo ve el Checador
+function esSoloChecador() {
+  return window.mayaRoles ? window.mayaRoles.soloChecador(window.currentRole) : window.currentRole === 'checador';
+}
+
+// Quien dejó de ser "Solo checador" puede traer todavía la marca en su sesión, y las reglas le negarían todo:
+// se le pide al servidor que la quite y se renueva la sesión antes de pedir datos
+async function quitarMarcaChecador() {
+  try {
+    if (esSoloChecador() || typeof currentUser.getIdTokenResult !== 'function') return;
+    const t = await currentUser.getIdTokenResult();
+    if (!t.claims || !t.claims.soloChecador) return;
+    await fetch('/api/usuarios', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + await currentUser.getIdToken() },
+      body: JSON.stringify({ accion: 'mi-rol' })
+    });
+    await currentUser.getIdToken(true);
+  } catch (e) {
+    console.warn('No se pudo renovar la sesión:', e.message);
+  }
+}
 
 // Cuentas creadas antes de esta fecha conservan el acceso que ya tenían (ver loadUserProfile y mcp/oauth.js)
 const CORTE_CUENTAS = Date.parse('2026-11-04T06:00:00Z');
@@ -2663,7 +2694,7 @@ async function loadUserProfile(uid) {
       window.miPerfil = Object.assign({ id: snap.docs[0].id }, profile);
       currentRole = profile.rol || 'vendedor';
       document.getElementById('user-name-display').textContent = profile.nombre || currentUser.email;
-      document.getElementById('user-role-display').textContent = profile.rol || 'Usuario';
+      document.getElementById('user-role-display').textContent = profile.rol === 'checador' ? 'Solo checador' : (profile.rol || 'Usuario');
       document.getElementById('user-avatar').textContent = (profile.nombre || currentUser.email)[0].toUpperCase();
     } else {
       // Sin perfil. Las cuentas creadas antes de cerrar el registro (CORTE_CUENTAS) entraban como admin:
@@ -2692,6 +2723,8 @@ async function loadUserProfile(uid) {
     document.getElementById('nav-compras').style.display = puedeVer('compras') ? 'flex' : 'none';
     // El rol de entregas no ve el Resumen (trae ventas del mes): entra directo a su primer módulo
     window.currentRole = currentRole;
+    document.body.classList.toggle('solo-checador', esSoloChecador());
+    await quitarMarcaChecador();
     if (window.mayaRoles && !window.mayaRoles.puedeModulo(currentRole, 'dashboard')) {
       const dash = document.getElementById('mod-dashboard');
       if (dash) dash.classList.remove('active');
@@ -2758,8 +2791,10 @@ window.doLogin = async function() {
 };
 
 window.doLogout = async function() {
+  const solo = esSoloChecador();
   unsubs.forEach(u => u());
   await signOut(auth);
+  if (solo) location.reload(); // quien entre después empieza con la pantalla limpia
 };
 
 function showApp() {
@@ -2769,6 +2804,7 @@ function showApp() {
 
 // ── FIRESTORE LISTENERS ──
 function startListeners() {
+  window.mayaHuboNegocio = true;
   listenCollection('ventas', 'ventas-body', () => { renderVentas(); renderNotasEntrega(); });
   listenCollection('productos', 'inv-body', renderProductos);
   listenCollection('clientes', 'cli-body', () => { renderClientes(); renderEntregas(); });
@@ -4167,7 +4203,7 @@ window.abrirModalVisitaTaller = async function(id) {
 
   // Sugerencias de colaborador: todos los usuarios (admins incluidos) y quienes ya hicieron visitas
   const nombres = new Set();
-  (data.usuarios || []).forEach(u => { if (u.nombre) nombres.add(u.nombre); });
+  (data.usuarios || []).forEach(u => { if (u.nombre && !(window.mayaRoles && window.mayaRoles.soloChecador(u.rol))) nombres.add(u.nombre); });
   (data[VT_COL] || []).forEach(x => { if (x.colaborador) nombres.add(x.colaborador); });
   const actual = vtNombreUsuarioActual();
   if (actual) nombres.add(actual);
@@ -4841,7 +4877,7 @@ window.describirRol = function() {
   const sel = document.getElementById('u-rol'), p = document.getElementById('u-rol-desc');
   if (!sel || !p || !window.mayaRoles) return;
   const r = window.mayaRoles.ROLES[sel.value];
-  const nombres = { dashboard: 'Resumen', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', 'oficina-inventario': 'Oficina de inventario', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
+  const nombres = { dashboard: 'Resumen', checador: 'Checador', pepito: 'Pepito', oficina: 'Oficina', seguimiento: 'Seguimiento', 'notas-entrega': 'Notas', ventas: 'Ventas', cotizaciones: 'Cotizaciones', clientes: 'Clientes', 'busqueda-ventas': 'Buscar ventas', documentos: 'Documentos', entregas: 'Entregas', envios: 'Envíos', 'visitas-talleres': 'Visitas', recibir: 'Recibir pieza', 'oficina-inventario': 'Oficina de inventario', inventario: 'Inventario', compras: 'Compras', proveedores: 'Proveedores', mercadolibre: 'Mercado Libre', facturacion: 'Facturación', cobranza: 'Cobranza', reportes: 'Reportes' };
   p.textContent = r ? r.descripcion + (r.modulos === '*' ? ' Módulos: todos.' : ' Módulos: ' + r.modulos.map(m => nombres[m] || m).join(', ') + '.') : '';
 };
 document.addEventListener('change', e => { if (e.target && e.target.id === 'u-rol') window.describirRol(); });
@@ -4864,7 +4900,7 @@ window.showModule = function(name) {
   const permissions = {
     dashboard: ['admin', 'vendedor', 'almacen', 'facturacion'],
     pepito: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
-    checador: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
+    checador: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion', 'checador'],
     oficina: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
     seguimiento: ['admin', 'vendedor', 'almacen', 'entregas', 'facturacion'],
     facturacion: ['admin', 'facturacion'],
@@ -6626,6 +6662,9 @@ window.showModule = function(name) {
       return;
     }
   }
+
+  // Sin permiso: solo el aviso y el regreso a su inicio; abajo no se debe cargar nada de ese módulo
+  if (window.mayaRoles && !window.mayaRoles.puedeModulo(window.currentRole || 'vendedor', name)) return originalShowModule(name);
 
   // Detener ML auto-update si se cambia de módulo
   if (name !== 'mercadolibre') {

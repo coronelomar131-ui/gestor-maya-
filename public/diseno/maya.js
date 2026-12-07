@@ -53,13 +53,16 @@ const FIJADOS_INICIALES = {
   facturacion: ['dashboard', 'checador', 'oficina', 'facturacion', 'cobranza', 'seguimiento', 'pepito'],
   entregas: ['seguimiento', 'checador', 'envios', 'entregas', 'oficina', 'pepito'],
   vendedor: ['dashboard', 'checador', 'pepito', 'notas-entrega', 'ventas', 'clientes', 'cotizaciones'],
-  almacen: ['recibir', 'checador', 'dashboard', 'inventario', 'pepito', 'seguimiento', 'notas-entrega', 'compras']
+  almacen: ['recibir', 'checador', 'dashboard', 'inventario', 'pepito', 'seguimiento', 'notas-entrega', 'compras'],
+  checador: ['checador']
 };
 const MAX_FIJADOS = 8;
 const EN_BARRA = 4;
 const porId = id => MODULOS.find(m => m.id === id);
 const rol = () => window.currentRole || 'vendedor';
 const permitidos = () => MODULOS.filter(m => (PERMISOS[m.id] || []).includes(rol()));
+// "Solo checador": un menú con el Checador y la salida de sesión; nada que fijar ni que guardar en la nube
+const soloChecador = () => !!(window.mayaRoles && window.mayaRoles.soloChecador(rol()));
 
 // ── Preferencias por usuario: al instante en este dispositivo y en Firestore (preferencias/{uid}) para los demás ──
 const prefs = { uid: null, datos: { fijados: null, tours: {}, editado: 0 } };
@@ -71,6 +74,7 @@ function guardarPrefs() {
   prefs.datos.editado = Date.now();
   escribirLocal();
   clearTimeout(temporizadorNube);
+  if (soloChecador()) return;
   temporizadorNube = setTimeout(() => {
     try {
       if (!window.setDoc || !window.doc || !window.db || !prefs.uid) return;
@@ -82,12 +86,13 @@ function guardarPrefs() {
 }
 async function traerPrefsNube(uid) {
   try {
-    if (!window.getDoc || !window.doc || !window.db) return null;
+    if (soloChecador() || !window.getDoc || !window.doc || !window.db) return null;
     const s = await window.getDoc(window.doc(window.db, 'preferencias', uid));
     return s && s.exists() ? s.data() : null;
   } catch (e) { return null; }
 }
 function fijados() {
+  if (soloChecador()) return ['checador'];
   const validos = new Set(permitidos().map(m => m.id));
   let lista = Array.isArray(prefs.datos.fijados) ? prefs.datos.fijados : (FIJADOS_INICIALES[rol()] || FIJADOS_INICIALES.vendedor);
   // Quien ya tenía su menú acomodado: a almacén le aparece "Recibir" de primero (hasta que mueva sus fijados)
@@ -98,6 +103,7 @@ function fijados() {
   return lista;
 }
 function alternarFijado(id) {
+  if (soloChecador()) return;
   const lista = fijados();
   const i = lista.indexOf(id);
   if (i >= 0) lista.splice(i, 1);
@@ -265,14 +271,14 @@ function pintarMenu() {
   }
   const fij = fijados();
   const resto = permitidos().filter(m => !fij.includes(m.id));
-  nav.classList.toggle('editando', editandoMenu);
-  nav.innerHTML = `
+  nav.classList.toggle('editando', editandoMenu && !soloChecador());
+  nav.innerHTML = soloChecador() ? `<div class="m-nav-grupo"><div class="m-nav-fila" data-mod="checador"><button type="button" class="m-nav-item" data-ir="checador">${icono('clock', 19)}<span>Checador</span></button></div></div>` : `
     <div class="m-nav-grupo">
       <div class="m-nav-titulo"><span>Fijados</span>${fij.length > 1 ? `<button type="button" data-accion="ordenar-menu">${editandoMenu ? 'Listo' : 'Ordenar'}</button>` : ''}</div>
       <div class="m-lista-fijados">${fij.map(id => filaMenu(porId(id), true)).join('') || '<div class="m-nav-vacio">Fija aquí los módulos que más usas.</div>'}</div>
     </div>
     ${agrupar(resto).map(([g, mods]) => `<div class="m-nav-grupo"><div class="m-nav-titulo"><span>${escapar(g)}</span></div>${mods.map(m => filaMenu(m, false)).join('')}</div>`).join('')}`;
-  if (editandoMenu) hacerOrdenable($('.m-lista-fijados', nav), '.m-nav-fila', ordenarFijados);
+  if (editandoMenu && !soloChecador()) hacerOrdenable($('.m-lista-fijados', nav), '.m-nav-fila', ordenarFijados);
   // Logo y texto de la marca
   const texto = $('.sidebar-logo-text', sidebar);
   if (texto && !texto.dataset.m) { texto.dataset.m = '1'; texto.innerHTML = '<h2>Maya</h2><span>Autopartes</span>'; }
@@ -292,7 +298,9 @@ function pintarBarra() {
   barra.innerHTML = fijados().slice(0, EN_BARRA).map(id => {
     const m = porId(id);
     return `<button type="button" class="m-tab" data-ir="${m.id}">${icono(m.icono, 22)}<span>${escapar(m.corto)}</span></button>`;
-  }).join('') + `<button type="button" class="m-tab" data-accion="abrir-hoja" aria-haspopup="dialog">${icono('layout-grid', 22)}<span>Más</span></button>`;
+  }).join('') + (soloChecador()
+    ? `<button type="button" class="m-tab" data-accion="salir-confirmando">${icono('log-out', 22)}<span>Salir</span></button>`
+    : `<button type="button" class="m-tab" data-accion="abrir-hoja" aria-haspopup="dialog">${icono('layout-grid', 22)}<span>Más</span></button>`);
 }
 function pintarHoja() {
   let fondo = $('#m-hoja-fondo');
@@ -312,9 +320,10 @@ function pintarHoja() {
   const fij = fijados();
   const nombre = escapar(($('#user-name-display') || {}).textContent || '');
   const papel = escapar(($('#user-role-display') || {}).textContent || '');
+  const solo = soloChecador();
   hoja.innerHTML = `
     <div class="m-hoja-asa" aria-hidden="true"></div>
-    <div class="m-hoja-cab"><h3 id="m-hoja-titulo">Módulos</h3><button type="button" class="m-btn-redondo" data-accion="cerrar-hoja" aria-label="Cerrar">${icono('x', 18)}</button></div>
+    <div class="m-hoja-cab"><h3 id="m-hoja-titulo">${solo ? 'Tu cuenta' : 'Módulos'}</h3><button type="button" class="m-btn-redondo" data-accion="cerrar-hoja" aria-label="Cerrar">${icono('x', 18)}</button></div>
     <div class="m-hoja-usuario">
       <span class="m-btn-redondo m-avatar" aria-hidden="true">${escapar((nombre || 'U').charAt(0).toUpperCase())}</span>
       <div><b>${nombre}</b><small>${papel}</small></div>
@@ -323,9 +332,9 @@ function pintarHoja() {
     ${agrupar(permitidos()).map(([g, mods]) => `<div class="m-hoja-grupo"><h4>${escapar(g)}</h4><div class="m-hoja-grid">${mods.map(m => `
       <div class="m-hoja-celda">
         <button type="button" class="m-hoja-mod${fij.includes(m.id) ? ' fijado' : ''}" data-ir="${m.id}">${icono(m.icono, 22)}<span>${escapar(m.nombre)}</span></button>
-        <button type="button" class="m-pin" data-fijar="${m.id}" aria-label="${fij.includes(m.id) ? 'Quitar de fijados' : 'Fijar'}: ${escapar(m.nombre)}" title="${fij.includes(m.id) ? 'Quitar de fijados' : 'Fijar'}">${icono('pin', 13)}</button>
+        ${solo ? '' : `<button type="button" class="m-pin" data-fijar="${m.id}" aria-label="${fij.includes(m.id) ? 'Quitar de fijados' : 'Fijar'}: ${escapar(m.nombre)}" title="${fij.includes(m.id) ? 'Quitar de fijados' : 'Fijar'}">${icono('pin', 13)}</button>`}
       </div>`).join('')}</div></div>`).join('')}
-    <p class="m-hoja-nota">Toca el alfiler para fijar un módulo. Los primeros ${EN_BARRA} aparecen en la barra de abajo del teléfono.</p>`;
+    ${solo ? '' : `<p class="m-hoja-nota">Toca el alfiler para fijar un módulo. Los primeros ${EN_BARRA} aparecen en la barra de abajo del teléfono.</p>`}`;
   marcarActivo(actual);
 }
 let regresoFoco = null;
@@ -859,6 +868,8 @@ document.addEventListener('click', e => {
     case 'editar-accesos': editandoAccesos = !editandoAccesos; pintarResumen(); break;
     case 'ordenar-menu': editandoMenu = !editandoMenu; pintarMenu(); break;
     case 'salir': cerrarHoja(); if (typeof window.doLogout === 'function') window.doLogout(); break;
+    // En la barra de abajo está a un dedo del Checador: se pregunta antes
+    case 'salir-confirmando': if (window.confirm('¿Cerrar tu sesión?') && typeof window.doLogout === 'function') window.doLogout(); break;
     default: break;
   }
 });
@@ -884,7 +895,7 @@ async function alMostrarApp() {
   prefs.datos = Object.assign({ fijados: null, tours: {}, editado: 0 }, leerLocal(uid) || {});
   envolverFunciones();
   const activo = $('.module-view.active');
-  actual = activo ? activo.id.replace(/^mod-/, '') : 'dashboard';
+  actual = activo ? activo.id.replace(/^mod-/, '') : (soloChecador() ? 'checador' : 'dashboard');
   pintarTodo();
   trasCambiarModulo(actual);
   actualizarAvatar();
@@ -900,7 +911,7 @@ async function alMostrarApp() {
     pintarTodo();
   }
   // En el teléfono no se abre solo: tapaba la pantalla y el primer toque no hacía nada. La ayuda sigue en el botón "?"
-  if (!esTelefono() && !tourVisto('bienvenida')) setTimeout(() => { if (!tour && actual === 'dashboard') iniciarTour(BIENVENIDA, 'bienvenida'); }, 1300);
+  if (!soloChecador() && !esTelefono() && !tourVisto('bienvenida')) setTimeout(() => { if (!tour && actual === 'dashboard') iniciarTour(BIENVENIDA, 'bienvenida'); }, 1300);
 }
 
 // Cambios del DOM: íconos, etiquetas de tablas y datos del resumen, agrupados por cuadro de animación

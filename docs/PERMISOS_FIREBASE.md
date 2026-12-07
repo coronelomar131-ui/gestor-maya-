@@ -12,6 +12,7 @@ Hay dos niveles:
 | Exige sesión | Sí | Sí, y además tener perfil con rol |
 | Tokens de Mercado Libre y de Claude cerrados al navegador | Sí | Sí |
 | Nadie se cambia su rol | Sí al editar su perfil (ver "Lo que Nivel 1 no cubre") | Sí |
+| "Solo checador" sin acceso al negocio | Sí, por la marca en su cuenta (ver "Rol Solo checador") | Sí |
 | Cada rol solo hace lo suyo | No | Sí |
 
 Pepito, Claude (MCP), WhatsApp y las tareas programadas trabajan desde el servidor y **no les afectan las reglas**.
@@ -69,6 +70,7 @@ Con la cuenta de Dirección y, si se puede, con un vendedor y alguien de almacé
 - [ ] Configuración: los datos fiscales aparecen y "Descargar respaldo" dice completo (solo Dirección).
 - [ ] Cancelar y reactivar una nota de prueba; con Dirección, borrar definitivamente una cancelada de prueba.
 - [ ] Checador: abre, Dirección ve "Hoy" y "Ajustes"; alguien checa entrada y salida desde su teléfono en la oficina, con su foto, y Dirección ve la foto (lo hace el servidor, las reglas no lo estorban).
+- [ ] Solo checador: una cuenta con ese rol entra, solo ve el Checador y puede checar. En el Área de pruebas de reglas, simula leer `ventas/x` con una sesión que traiga la marca `soloChecador: true`: debe negarlo; sin la marca, permitirlo.
 
 Si algo dice **"No tienes permiso"** y antes funcionaba, regresa las reglas (paso 5) y anota qué pantalla, qué rol y a
 qué hora.
@@ -98,6 +100,25 @@ sesión y conocimientos técnicos todavía podría:
   `allow create: if false;` y publica.
 
 El Nivel 2 cierra todo esto.
+
+### Rol Solo checador
+
+Es para quien no usa el sistema: entra con su cuenta y solo ve el Checador. Dirección lo elige al dar de alta o al
+cambiar el rol en **Usuarios**.
+
+- La app no le pide ninguna colección del negocio (solo su propio perfil) y el servidor no le da herramientas, avisos ni
+  datos: ni Pepito, ni WhatsApp, ni Claude, ni Mercado Libre. El Checador funciona porque todo pasa por el servidor.
+- **En la base de datos (Nivel 1):** el servidor le pone a su cuenta la marca `soloChecador` y las reglas le niegan todo
+  menos leer su perfil y su copia de rol. **Para que el candado exista hay que volver a pegar y publicar
+  `firestore.rules`.** Sin eso, alguien con conocimientos técnicos y esa cuenta podría leer datos.
+- No se usó `roles/{uid}` en Nivel 1 a propósito: obligaba a leer ese documento en cada consulta y guardado de **todo**
+  el equipo (gasta la cuota gratis). La marca viaja dentro de la sesión: no cuesta lecturas y quien no la tiene (también
+  las cuentas sin documento en `roles`) sigue igual.
+- **Cuándo aplica la marca:** en una cuenta nueva, desde su primer ingreso. Si a alguien que ya existe se le cambia a
+  "Solo checador", Dirección debe dejar el gestor abierto unos segundos (o tocar "Preparar permisos") y la persona debe
+  **cerrar sesión y volver a entrar**; si no lo hace, su sesión anterior toma la marca sola en máximo 1 hora.
+- Al quitarle el rol, que vuelva a entrar al gestor: la marca se quita sola.
+- Lo que cualquiera puede ver sin cuenta (la ficha pública de una pieza al escanear su QR) lo sigue viendo.
 
 ---
 
@@ -154,7 +175,8 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/roles/$(request.auth.uid))
         && get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.rol in lista;
     }
-    // Las listas siguen a public/diseno/roles.js: si allá cambia un rol, cambiarlo aquí
+    // Las listas siguen a public/diseno/roles.js: si allá cambia un rol, cambiarlo aquí.
+    // 'checador' (Solo checador) no va en ninguna: no tiene acceso al negocio, solo lee su propio perfil y su copia de rol
     function equipo()     { return es(['admin', 'vendedor', 'almacen', 'entregas', 'facturacion']); }
     function direccion()  { return es(['admin']); }
     function factura()    { return es(['admin', 'facturacion']); }
@@ -331,7 +353,8 @@ service cloud.firestore {
 
 ## Inventario: qué hace el navegador en cada colección
 
-"Todos" = admin, vendedor, almacen, entregas y facturacion. "Inv." = admin, almacen y facturacion.
+"Todos" = admin, vendedor, almacen, entregas y facturacion. "Inv." = admin, almacen y facturacion. "Solo checador" no
+está en ninguno: de esta tabla solo lee su propio perfil en `usuarios`.
 
 | Colección | Lee | Crea / cambia | Borra | De dónde sale |
 |---|---|---|---|---|
@@ -365,6 +388,8 @@ service cloud.firestore {
 | ml_tokens, mcp_* | Solo servidor | Solo servidor | Solo servidor | api/, mcp/ |
 | checador_ajustes, checador_dias, checador_meses, checador_personas | Solo servidor | Solo servidor | Nadie | api/checador.js |
 | checador_fotos | Solo servidor (Dirección las pide una por una) | Solo servidor | Solo servidor (caducadas) | api/checador.js |
+| pepito_vision_uso, pepito_vision_cache | Solo servidor | Solo servidor | Solo servidor | mcp/vision-pieza.js |
+| ia_modelos, ia_estado | Solo servidor | Solo servidor | Solo servidor | mcp/aprendizaje.js |
 
 La pantalla de **Respaldos** (Dirección) lee casi todas las colecciones; en Nivel 2 también puede leer las "propias"
 de cada persona. En Nivel 1, esas colecciones del servidor y la configuración las puede leer cualquiera con sesión
@@ -383,6 +408,18 @@ todo pasa por el servidor). **Hay que volver a pegar y publicar las reglas** (`f
 las usas) para que ese candado quede puesto. Con las reglas anteriores el checador funciona y detecta lo alterado, pero
 alguien con sesión y conocimientos técnicos podría leer esas ubicaciones o borrar registros. El respaldo general no los
 incluye: las asistencias se descargan en Excel desde el propio Checador.
+
+**Memoria de la IA (colecciones `ia_modelos` e `ia_estado`):** la IA "se va nutriendo" de las piezas que las personas confirman.
+`ia_modelos/{marca_modelo}` guarda, por modelo, cuántas veces se vio, los años que la gente escribió (con cuántas piezas y
+cuántas personas distintas, solo como huellas cortas), los colores y tipos más comunes. `ia_estado/resumen` es UN documento
+chico con los aciertos por día, los modelos más comunes y cuántos modelos conoce. **No guardan fotos, nombres, correos ni
+SKU.** Solo las usa el servidor, así que están **cerradas al navegador en los dos niveles** (no se amplía ningún acceso;
+el panel "Cómo va la IA" y la sugerencia de años pasan por `/api/pepito`, que revisa la sesión y el rol). En Nivel 1 ya
+van en la lista de cerradas de `firestore.rules`; en Nivel 2 todo lo no listado ya está cerrado. **Hay que volver a pegar y
+publicar `firestore.rules`** para que el candado quede puesto. Las propuestas que la IA deja en `catalogo_vehiculos`
+(`origen: 'aprendido'`, `validado: false`) usan el mismo permiso de siempre de esa colección: Dirección las valida.
+Costo: al guardar una pieza son 2 escrituras (modelo y resumen) y 2 lecturas, más 1 lectura de la pieza si se guarda desde la app;
+la sugerencia de años es 1 lectura; las pistas para la foto, 1 lectura cada 10 minutos.
 
 **Recibir pieza (colección `skus`):** cada pieza recibida aparta un número en `skus/{número de 6 cifras}` antes de
 existir; ese número no se repite ni se vuelve a usar, aunque la pieza se archive o se borre. En Nivel 1 ya funciona sin

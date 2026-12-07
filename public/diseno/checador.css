@@ -1,12 +1,12 @@
 /* Checador (checador.js): botón grande, historial, vista de Dirección y pantalla de la oficina */
 .chk { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; max-width: 860px; margin: 0 auto; min-width: 0; }
 .chk > * { min-width: 0; }
-.chk [hidden], #chk-m-corregir [hidden], #chk-m-foto [hidden] { display: none !important; }
+.chk [hidden], #chk-m-probar [hidden], #chk-m-corregir [hidden], #chk-m-foto [hidden] { display: none !important; }
 .chk-caja { padding: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 0; overflow-wrap: anywhere; }
 .chk-caja h3 { margin: 0; font: 700 19px var(--m-f-titulo, sans-serif); }
 .chk-caja p, .chk-caja ul { margin: 0; }
 .chk-caja ul { list-style: none; padding: 0; }
-.chk .btn, #chk-m-corregir .btn, #chk-m-foto .btn, #chk-m-aviso .btn, #chk-m-ver .btn { width: auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin: 0; min-height: 44px; }
+.chk .btn, #chk-m-probar .btn, #chk-m-corregir .btn, #chk-m-foto .btn, #chk-m-aviso .btn, #chk-m-ver .btn { width: auto; display: inline-flex; align-items: center; justify-content: center; gap: 8px; margin: 0; min-height: 44px; }
 .chk-suave { color: var(--m-texto-2, #a9bacd); font-size: 14px; }
 .chk-alerta, .chk-aviso { padding: 10px 12px; border-radius: 10px; font-size: 14px; }
 .chk-alerta { background: rgba(226, 59, 63, 0.14); border: 1px solid rgba(226, 59, 63, 0.55); }
@@ -109,6 +109,35 @@ details.chk-caja > summary { font-weight: 600; }
 .m-ir-checador span { flex: 1; display: grid; }
 .m-ir-checador b { font: 700 19px var(--m-f-titulo, sans-serif); }
 .m-ir-checador small { font-size: 13px; opacity: 0.8; }
+
+/* Oficinas */
+.chk-oficina label.chk-corto { max-width: 420px; }
+.chk-asignar { display: grid; gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--m-linea, rgba(255, 255, 255, 0.08)); }
+.chk .chk-asignar input:disabled + span { opacity: 0.65; }
+
+/* Probar mi conexión, pasos para iPhone/VPN, intentos y computadora fija */
+#chk-m-probar .modal-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+#chk-m-probar p, #chk-m-probar ul { margin: 0; }
+.chk-prueba { display: grid; gap: 12px; min-height: 160px; align-content: start; overflow-wrap: anywhere; }
+.chk-candados { list-style: none; padding: 0; display: grid; gap: 8px; }
+.chk-candados li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14); }
+.chk-candados li.bien { background: rgba(61, 214, 140, 0.14); border-color: rgba(61, 214, 140, 0.55); }
+.chk-candados li.mal { background: rgba(226, 59, 63, 0.16); border-color: rgba(226, 59, 63, 0.6); }
+.chk-candados i { font: 700 28px/1 var(--m-f-titulo, sans-serif); font-style: normal; text-align: center; }
+.chk-candados li.bien i { color: #3dd68c; } .chk-candados li.mal i { color: #ff8a8c; }
+.chk-candados li > span { display: grid; gap: 3px; font-size: 14.5px; line-height: 1.4; }
+.chk-candados em { font-style: normal; font-weight: 600; }
+.chk-pasos { text-align: left; justify-self: stretch; padding: 12px 14px; border-radius: 14px; background: rgba(245, 185, 66, 0.12); border: 1px solid rgba(245, 185, 66, 0.55); font-size: 18px; line-height: 1.45; overflow-wrap: anywhere; }
+.chk-pasos ol { margin: 8px 0 0; padding-left: 26px; display: grid; gap: 10px; list-style: decimal; }
+.chk-pasos li { list-style: decimal; }
+.chk-ayuda-oficina:empty { display: none; }
+.chk-caja .chk-wifis em { justify-self: start; margin: 0; white-space: normal; }
+.chk-tecnico code { overflow-wrap: anywhere; }
+.chk-pc { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px dashed rgba(255, 255, 255, 0.2); }
+.chk-sobre-pc > ul, .chk-sobre-pc > p, .chk-sobre-pc > details { margin-top: 10px; }
+details.chk-sobre-pc ul.chk-puntos { list-style: disc; padding-left: 18px; }
+.chk-pc-avisos ul { margin: 6px 0 0; padding-left: 18px; list-style: disc; }
+.chk-intentos { display: grid; gap: 4px; }
 
 /* Pantalla de la oficina */
 .chk-kiosco { position: fixed; inset: 0; z-index: 100000; overflow: auto; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 1.4vh; padding: 64px 16px 24px; text-align: center; background: #070f1c; color: #e8f0f8; font-family: var(--m-f-texto, system-ui, sans-serif); }

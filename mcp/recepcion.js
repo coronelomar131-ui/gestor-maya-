@@ -6,6 +6,7 @@ const { fb } = require('./firebase');
 const datos = require('./datos');
 const escritura = require('./escritura');
 const catalogo = require('./catalogo');
+const aprendizaje = require('./aprendizaje');
 const almacen = require('./almacen');
 const piezas = require('../public/diseno/piezas.js');
 const { ErrorUsuario } = escritura;
@@ -30,6 +31,7 @@ const puede = almacen.puede;
 // Lo que se propone y se guarda hasta el SÍ, con textos que arma el sistema
 const PROPUESTAS = new Set(['recibir_pieza', 'agregar_fotos_pieza', 'marcar_pieza', 'reservar_pieza', 'confirmar_salida', 'ligar_publicacion', 'proponer_vehiculo']);
 const CON_FOTOS = new Set(['recibir_pieza', 'agregar_fotos_pieza']);
+const DE_FOTO = ['tipo', 'lado', 'color', 'marca', 'modelo']; // lo único que la IA puede sugerir de una foto
 
 const limpio = (s, max) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max || 120);
 const norm = s => datos.norm(limpio(s, 200));
@@ -226,6 +228,14 @@ async function revisarDatos(a) {
   let anios = aniosDe(a.anio);
   const ilegible = !!limpio(a.anio) && !anios;
   const cat = modelo ? catalogo.resolver(await catalogo.leer(), { marca, modelo, generacion, anios }) : { entrada: null, duda: '', aviso: '', nueva: false };
+  // Lo aprendido de piezas anteriores solo se OFRECE (a confirmar): manda siempre el catálogo validado
+  let deMemoria = false, ofrecida = null;
+  if (marca && modelo && !cat.entrada && !cat.validas && (!anios || a.anio_de_memoria === true)) ofrecida = await aprendizaje.sugerirAnios(marca, modelo, generacion).catch(() => null);
+  if (a.anio_de_memoria === true && anios) {
+    // Solo vale si es justo lo que ofrece la memoria de ESTE modelo; si cambió el modelo, el año se vuelve a preguntar
+    if (ofrecida && ofrecida.desde === anios.desde && ofrecida.hasta === anios.hasta) deMemoria = true;
+    else anios = null;
+  }
   let catalogoId = '', deCatalogo = false;
   if (cat.entrada && !ilegible) {
     const e = cat.entrada;
@@ -239,14 +249,15 @@ async function revisarDatos(a) {
   const duda = (!marca || !anios) && cat.duda ? ' (' + cat.duda + ')' : '';
   if (!marca) faltan.push('la marca del auto' + (anios ? duda : ''));
   if (!modelo) faltan.push('el modelo');
-  if (!anios) faltan.push('el año del auto (ej. 2018, o 2011 al 2016)' + duda);
+  const oferta = !anios && ofrecida ? ' ' + ofrecida.frase + ' Pregúntaselo tal cual; solo si dice que sí, vuelve a llamar con anio: "' + ofrecida.texto + '" y anio_de_memoria: true. Si dice otro año, usa ese.' : '';
+  if (!anios) faltan.push('el año del auto (ej. 2018, o 2011 al 2016)' + duda + oferta);
   const color = colorDe(a.color);
   if (!color) faltan.push('el color (' + piezas.COLORES.join(', ') + '; si se ve en la foto, proponlo con color_de_foto: true para que lo confirme)');
   const estado = piezas.estadoDe(a.estado);
   if (!estado) faltan.push('el estado: A (la mejor), B (regular) o C (la más dañada)');
   if (faltan.length) throw new ErrorUsuario('Para recibir la pieza falta: ' + faltan.join('; ') + '.');
   return { tipo, otra, lado, sinLado, marca, modelo, generacion, anios, color, estado: estado.clave, estadoNombre: estado.nombre, ubicacion: limpio(a.ubicacion, 60), detalle: limpio(a.detalle, 300),
-    catalogoId, deCatalogo, avisoCatalogo: cat.aviso, nuevoEnCatalogo: cat.nueva };
+    catalogoId, deCatalogo, deMemoria, piezasMemoria: deMemoria ? ofrecida.piezas : 0, avisoCatalogo: cat.aviso, nuevoEnCatalogo: cat.nueva };
 }
 
 const modeloCompleto = (modelo, generacion) => (generacion && !catalogo.contiene(modelo, generacion) ? modelo + ' ' + generacion : modelo || '');
@@ -283,7 +294,7 @@ async function recibirVarias(u, a, cantidad) {
   const hechas = [];
   try {
     for (let i = 1; i <= cantidad; i++) {
-      hechas.push(await recibirPieza(u, Object.assign({}, a, { cantidad: undefined, id_recepcion: idRec + '-u' + i, fotos: i === 1 ? a.fotos : [] }, i > 1 ? { confirmar_repetida: true } : {})));
+      hechas.push(await recibirPieza(u, Object.assign({}, a, { cantidad: undefined, id_recepcion: idRec + '-u' + i, fotos: i === 1 ? a.fotos : [] }, i > 1 ? { confirmar_repetida: true } : {}), { sinAprender: i > 1 }));
     }
   } catch (e) {
     if (!hechas.length) throw e;
@@ -292,6 +303,7 @@ async function recibirVarias(u, a, cantidad) {
   return Object.assign({}, hechas[0], { cantidad, skus: hechas.map(h => h.sku), repetida: hechas.every(h => h.repetida) || undefined });
 }
 
+// opciones.sinAprender: las unidades 2, 3… de un mismo pedido no cuentan otra vez (es una sola captura)
 async function recibirPieza(u, a, opciones = {}) {
   if (!puede(u)) throw new ErrorUsuario('Tu rol no puede recibir piezas. Lo hace almacén o dirección.');
   const cantidad = a.cantidad === undefined ? 1 : Number(a.cantidad);
@@ -310,15 +322,19 @@ async function recibirPieza(u, a, opciones = {}) {
     const iguales = await parecidas(d, productoId);
     const avisos = [];
     if (d.avisoCatalogo) avisos.push(d.avisoCatalogo);
+    if (d.deMemoria) avisos.push('Los años (' + d.anios.texto + ') salen de tus piezas anteriores de este modelo (' + d.piezasMemoria + ' piezas), no del catálogo. Confírmalos o dime el año correcto.');
     if (repetidas.length) avisos.push('No pego ' + (repetidas.length === 1 ? 'una foto que ya está' : repetidas.length + ' fotos que ya están') + ' en ' + [...new Set(repetidas.map(x => x.sku))].join(', ') + '.');
     if (iguales.length) avisos.push('Parece la misma pieza recién capturada: ' + iguales.slice(0, 3).map(p => p.sku + ' (' + hace(p.recibidoEn) + ')').join(', ') + '. Si es OTRA unidad, di SÍ; si es la misma, di NO.');
     // Si la marca salió de una entrada validada del catálogo no hace falta pedir que la confirmen
     if (a.marca_sugerida && !d.catalogoId) avisos.push('La marca ' + d.marca + ' no la escribiste: confírmala.');
+    // Lo que sugirió la IA de la foto (lista cerrada) y de verdad quedó en la propuesta: la persona lo ve marcado y lo confirma
+    const deFoto = [...new Set([].concat(a.de_foto || [], a.color_de_foto ? ['color'] : []).filter(k => DE_FOTO.includes(k)))]
+      .filter(k => ({ tipo: true, lado: !!d.lado, color: true, marca: !!d.marca, modelo: !!d.modelo })[k]);
     const args = { tipo: d.tipo.prefijo, nombre_otra: d.otra || undefined, lado: d.sinLado ? 'Sin lado' : d.lado || undefined, marca: d.marca, modelo: d.modelo, generacion: d.generacion || undefined, anio: d.anios.texto,
-      anio_de_catalogo: d.deCatalogo || undefined, color: d.color, color_de_foto: a.color_de_foto || undefined, estado: d.estado, cantidad: cantidad > 1 ? cantidad : undefined,
+      anio_de_catalogo: d.deCatalogo || undefined, anio_de_memoria: d.deMemoria || undefined, color: d.color, color_de_foto: deFoto.includes('color') || undefined, de_foto: deFoto.length ? deFoto : undefined, estado: d.estado, cantidad: cantidad > 1 ? cantidad : undefined,
       ubicacion: d.ubicacion || undefined, detalle: d.detalle || undefined, fotos: usar.map(f => f.clave), id_recepcion: idRec, confirmar_repetida: true, hay_mas_pendiente: a.hay_mas_pendiente || undefined };
     return { alertas: [], args: definidos(args), resumen: { descripcion: descripcion(d), estado: d.estadoNombre, fotos: usar.length, sobran: libres.length - usar.length, perdidas, ubicacion: d.ubicacion, detalle: d.detalle,
-      carro: modeloCompleto(d.modelo, d.generacion), anios: d.anios.texto, de_catalogo: d.deCatalogo, color_sugerido: a.color_de_foto ? d.color : '', cantidad, avisos } };
+      carro: modeloCompleto(d.modelo, d.generacion), anios: d.anios.texto, de_catalogo: d.deCatalogo, color_sugerido: deFoto.includes('color') ? d.color : '', sugerido_ia: deFoto.filter(k => k !== 'color'), cantidad, avisos } };
   }
 
   const ya = await fb().obtener('productos', productoId);
@@ -352,7 +368,7 @@ async function recibirPieza(u, a, opciones = {}) {
     const aplicaciones = [{ marca: d.marca, modelo: d.modelo, anioDesde: d.anios.desde, anioHasta: d.anios.hasta }];
     const producto = {
       codigo: sku, sku, numeroSku: numero, descripcion: descripcion(d), tipoPieza: d.tipo.prefijo, ...(d.otra ? { nombreOtra: d.otra } : {}), lado: d.lado, color: d.color, estadoPieza: d.estado,
-      marca: d.marca, aplicaciones, compatibilidad: [d.marca, d.modelo, d.anios.texto].join(' '), catalogoId: d.catalogoId, generacion: d.generacion,
+      marca: d.marca, aplicaciones, compatibilidad: [d.marca, d.modelo, d.anios.texto].join(' '), catalogoId: d.catalogoId, generacion: d.generacion, ...(d.deMemoria ? { anioMemoria: true } : {}),
       tipo: 'existencia', stock: 1, stockMin: 0, precio: 0, clase: 'B', condicion: 'Usado', oem: [], costoRef: 0, proveedor: '',
       ubicacion: d.ubicacion, detalle: d.detalle, etapaPieza: 'recibida', etiquetaPendiente: true, impresiones: 0, evidenciaSku: false, reserva: null, incidencia: null, origen: 'pepito',
       historial: almacen.conHistorial({}, 'recibida', nombreDe(u), u.uid, 'Entrada registrada', 'pepito'),
@@ -364,6 +380,8 @@ async function recibirPieza(u, a, opciones = {}) {
     await escritura.anotarMovimiento(u, producto, productoId, 'alta', 0, 1);
     await descartar(u, fotos.concat(repetidas).map(f => f.clave)).catch(e => console.error('recepcion: temporales', e.message));
     datos.olvidarCache();
+    // La memoria de la IA aprende de lo que ya quedó guardado (una sola captura cuenta una vez; nunca estorba al guardar)
+    if (!opciones.sinAprender) await aprendizaje.aprenderDeProducto(u, productoId, producto, { deMemoria: d.deMemoria });
     // El catálogo no lo conoce: queda propuesto (sin validar) para que Dirección lo revise
     let propuesto = false;
     if (d.nuevoEnCatalogo) {
@@ -501,6 +519,7 @@ function textoPropuesta(herramienta, r, canal) {
   return lineas([firmar(canal, 'Voy a recibir esta pieza:'), fuerte(canal, r.descripcion), 'Estado: ' + fuerte(canal, r.estado),
     r.de_catalogo && r.carro + '; años sugeridos por catálogo: ' + r.anios + '.',
     r.color_sugerido && 'Color sugerido por la foto: ' + r.color_sugerido.toLowerCase() + ' (confírmalo).',
+    (r.sugerido_ia || []).length > 0 && 'Sugerido por IA desde la foto: ' + r.sugerido_ia.join(', ') + '. Si algo está mal, dime cuál es.',
     r.cantidad > 1 && 'Cantidad: ' + r.cantidad + ' unidades, cada una con su SKU.' + (r.fotos ? ' Las fotos quedan en la primera.' : ''),
     r.detalle && 'Daño o notas: ' + r.detalle, r.ubicacion && 'Ubicación: ' + r.ubicacion,
     'Fotos: ' + r.fotos + (r.fotos ? '' : canal === 'whatsapp' ? ' (puedes mandarlas antes de decir SÍ)' : ' (se agregan después en Inventario o por WhatsApp)'),

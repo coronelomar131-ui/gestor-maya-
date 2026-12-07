@@ -106,13 +106,17 @@ function instrucciones(usuario) {
   ].concat(recepcion.puede(usuario) ? [
     'Almacén (aquí eres "Nenuquito"): cuando llega una pieza se usa recibir_pieza (no guardar_producto). Obligatorio: tipo de pieza, marca, modelo, año, color, estado A/B/C (A la mejor, C la más dañada) y el lado si el tipo lo lleva. ' +
       'Marca y años: pon solo lo que dijo la persona; si faltan, llama igual con tipo y modelo: el sistema los completa únicamente con el catálogo validado o dice qué preguntar. Nunca inventes años. Pregunta todo lo que falte en UN solo mensaje. ' +
-      'El estado nunca se inventa ni se deduce de una foto. El color visto en la foto se manda con color_de_foto: true y se confirma. ' +
+      'El estado nunca se inventa ni se deduce de una foto. Lo que se ve en la foto (tipo, lado, color y, solo si se ve clarísimo, marca y modelo) se manda en de_foto y se confirma; los años salen solo del catálogo validado o de lo que escriba la persona (o, si la herramienta ofrece "según tus piezas anteriores", solo si la persona dice que sí). ' +
       'El SKU (MAY-00000487) lo pone el sistema al guardar y nunca cambia; cada unidad física lleva el suyo. Camino: Recibida, Etiquetada, Fotos listas, Validada, Publicada, Reservada, Salida confirmada (marcar_pieza, reservar_pieza, confirmar_salida). ' +
       'Publicar en Mercado Libre se hace a mano; ligar_publicacion solo guarda a cuál corresponde. Entradas del día y pendientes: entradas_almacen.'
   ] : []).join('\n');
 }
 
 function crearServidor(usuario) {
+  // "Solo checador": un servidor vacío, sin herramientas ni datos del negocio
+  if (ROLES.soloChecador(usuario.rolReal || usuario.rol)) {
+    return new McpServer({ name: 'maya-autopartes', title: 'Maya Autopartes', version: '2.4.0' }, { instructions: 'Esta cuenta es solo para el Checador: no tiene herramientas ni datos de Maya Autopartes.' });
+  }
   const puede = area => (PERMISOS[area] || []).includes(usuario.rol);
   const servidor = new McpServer({ name: 'maya-autopartes', title: 'Maya Autopartes', version: '2.4.0' }, { instructions: instrucciones(usuario) });
 
@@ -318,9 +322,11 @@ function crearServidor(usuario) {
         anio: z.string().optional().describe('SOLO si la persona lo dijo: un año (2018 o 18) o un rango (2011 al 2016, 11 al 16)'),
         color: z.string().optional(),
         color_de_foto: z.boolean().optional().describe('true si el color lo viste en la foto y la persona no lo dijo'),
+        de_foto: z.array(z.enum(['tipo', 'lado', 'color', 'marca', 'modelo'])).optional().describe('Campos que NO dijo la persona y tú sugieres por lo que ves en la foto (quedan marcados como sugeridos por IA y la persona los confirma). Nunca años ni estado'),
         cantidad: z.number().int().min(1).max(recepcion.MAX_UNIDADES).optional().describe('Unidades físicas iguales: cada una recibe su SKU'),
         confirmar_repetida: z.boolean().optional().describe('true solo si la persona confirmó que es otra unidad aunque se parezca a una recién capturada'),
         anio_de_catalogo: z.boolean().optional().describe('Lo pone el sistema; no lo llenes'),
+        anio_de_memoria: z.boolean().optional().describe('true SOLO si la herramienta ofreció "Según tus piezas anteriores de este modelo: …", se lo preguntaste a la persona y dijo que sí; en anio va ese mismo año'),
         marca_sugerida: z.boolean().optional().describe('Lo pone el sistema; no lo llenes'),
         estado: z.string().optional().describe('A, B o C, SOLO como lo dijo la persona; nunca lo supongas'),
         ubicacion: z.string().optional().describe('Solo si la dicen'),

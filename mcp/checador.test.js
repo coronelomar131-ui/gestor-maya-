@@ -921,3 +921,775 @@ test('llamadas directas: sin foto, con foto en otro campo, gesto de otro tipo o 
   const e = (await pedir('ana', { accion: 'estado' })).c;
   assert.ok(!/retardo|sosp|falta"|rech|tolerancia|horaEntrada/.test(JSON.stringify(e)), JSON.stringify(e));
 });
+
+// ── Varias oficinas ──
+const NORTE = { lat: 19.5100000, lng: -99.1300000 }; // a unos 8.6 km de la primera
+const IP1 = '189.200.10.5', IP2 = '201.55.66.77', IPX = '38.1.2.3';
+const enNorte = cambios => enOficina(Object.assign({ lat: NORTE.lat + 0.000002, lng: NORTE.lng + 0.000001 }, cambios));
+const dir = async (accion, datos, ip) => { const r = await pedir('dir', Object.assign({ accion }, datos), { ip: ip || IP1 }); assert.equal(r.status, 200, JSON.stringify(r.c)); return r.c; };
+// Principal + "Oficina de Eli" (cho hace de Eli), cada una con su ubicación y su wifi
+async function dosOficinas({ wifi = true } = {}) {
+  await configurar();
+  if (wifi) await dir('admin_red', {}, IP1);
+  const id = (await dir('admin_oficina', { agregar: 'Oficina de Eli' })).config.oficinas[1].id;
+  await dir('admin_oficina', { oficina: id, punto: NORTE, cambios: { asignadas: { cho: [id] } } });
+  const c = wifi ? (await dir('admin_red', { oficina: id }, IP2)).config : (await dir('admin_config')).config;
+  return { id, c };
+}
+
+test('configuración y registros como los guardó la versión anterior: siguen valiendo sin volver a configurar', async () => {
+  const tel = telefono();
+  await configurar();
+  await dir('admin_red', {}, IP1);
+  await checar('ana', tel, 'entrada', {}, { ip: IP1 });
+  // Se dejan los documentos tal como eran antes de que hubiera varias oficinas, firmados
+  const cfg = comoFirestore(db.col('checador_ajustes').get('general'));
+  for (const k of ['oficinaNombre', 'sucursales', 'asignadas', 'firma']) delete cfg[k];
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  const dia = db.col('checador_dias').get('2026-12-03');
+  const reg = Object.assign({}, dia.registros[0]);
+  for (const k of ['ofi', 'ofiNombre', 'firma']) delete reg[k];
+  dia.registros = [F.sellar('checador_dias/2026-12-03/' + reg.id, reg)];
+  delete dia.firma;
+  db.col('checador_dias').set('2026-12-03', F.sellar('checador_dias/2026-12-03', dia));
+  const fichaAntes = db.col('checador_personas').get('ana');
+  fichaAntes.hist.length && assert.ok(F.valido('checador_personas/ana', fichaAntes));
+
+  const a = await dir('admin_config');
+  assert.equal(a.estadoConfig, 'ok');
+  assert.deepEqual(a.config.oficinas.map(o => [o.id, o.nombre, o.oficina, o.redes.length]), [['principal', 'Oficina principal', OFICINA, 1]]);
+  assert.equal(a.config.telefonos.length, 1);
+  assert.deepEqual((await pedir('ana', { accion: 'estado' })).c.oficinas, [], 'con una sola oficina no cambia su pantalla');
+  let rep = await reporte();
+  assert.deepEqual(rep.alertas, []);
+  assert.deepEqual([fila(rep, 'ana').entrada, fila(rep, 'ana').oficina, rep.varias], ['08:55', 'Oficina principal', false]);
+  aLas('18:00');
+  assert.equal((await checar('ana', tel, 'salida', {}, { ip: IP1 })).status, 200, 'con su mismo teléfono, sin religar');
+  assert.equal((await checar('beto', telefono(), 'entrada', {}, { ip: IPX })).c.motivo, 'red');
+  // Agregar otra oficina no toca lo anterior
+  const id = (await dir('admin_oficina', { agregar: 'Bodega' })).config.oficinas[1].id;
+  await dir('admin_oficina', { oficina: id, punto: NORTE });
+  rep = await reporte();
+  assert.deepEqual(rep.alertas, []);
+  assert.deepEqual([fila(rep, 'ana').oficina, fila(rep, 'ana').oficinaSalida, fila(rep, 'ana').salida], ['Oficina principal', 'Oficina principal', '18:00']);
+});
+
+test('cada quien en su oficina: ubicación y wifi de LA MISMA; el mensaje solo habla de la suya', async () => {
+  const { id, c } = await dosOficinas();
+  assert.equal(c.requiere.red, true);
+  assert.deepEqual(c.oficinas.map(o => [o.nombre, o.redes.map(r => r.ip)]), [['Oficina principal', [IP1]], ['Oficina de Eli', [IP2]]]);
+  const eli = telefono(), ana = telefono();
+  const suya = (await pedir('cho', { accion: 'estado' })).c;
+  assert.deepEqual(suya.oficinas, ['Oficina de Eli']);
+  assert.doesNotMatch(JSON.stringify(suya), /principal"|Oficina principal|"lat"|201\.55|189\.200/);
+  // Eli en la principal (con su ubicación y su wifi): no puede, y no se le habla de la otra
+  let r = await checar('cho', eli, 'entrada', {}, { ip: IP1 });
+  assert.deepEqual([r.status, r.c.motivo], [403, 'lejos']);
+  assert.match(r.c.error, /^Tu oficina es Oficina de Eli y estás a 8\.6 km \(se puede checar hasta 100 m\)\. Además, conéctate a su wifi\.$/);
+  assert.doesNotMatch(r.c.error, /principal/);
+  // En su oficina pero con el wifi de la otra, o con datos
+  for (const ip of [IP1, IPX]) {
+    r = await checar('cho', eli, 'entrada', { ubicacion: enNorte() }, { ip });
+    assert.equal(r.c.motivo, 'red', ip);
+    assert.match(r.c.error, /Estás en Oficina de Eli, pero tu teléfono no está en su wifi\. Conéctate al wifi de Oficina de Eli/);
+    assert.doesNotMatch(r.c.error, /principal/);
+  }
+  // Con su wifi pero parada en la principal: el wifi de una y la ubicación de otra no sirven
+  r = await checar('cho', eli, 'entrada', {}, { ip: IP2 });
+  assert.equal(r.c.motivo, 'lejos');
+  assert.equal((await checar('ana', ana, 'entrada', { ubicacion: enNorte() }, { ip: IP2 })).c.motivo, 'lejos');
+  assert.equal((await checar('ana', ana, 'entrada', {}, { ip: IP2 })).c.motivo, 'red', 'la red de otra oficina no sirve');
+  assert.equal((await checar('cho', eli, 'entrada', { ubicacion: enNorte() }, { ip: IP2 })).status, 200);
+  assert.equal((await checar('ana', ana, 'entrada', {}, { ip: IP1 })).status, 200);
+  assert.deepEqual(registros().map(x => [x.uid, x.ofi, x.ofiNombre, x.radio]), [['cho', id, 'Oficina de Eli', 100], ['ana', 'principal', 'Oficina principal', 100]]);
+  const rep = await reporte();
+  assert.deepEqual(rep.alertas, []);
+  assert.equal(rep.varias, true);
+  assert.deepEqual([fila(rep, 'cho').oficina, fila(rep, 'ana').oficina, fila(rep, 'cho').registros[0].oficina], ['Oficina de Eli', 'Oficina principal', 'Oficina de Eli']);
+  const x = rep.rechazos.find(y => y.nombre === 'Chucho Entregas' && y.motivo === 'lejos');
+  assert.deepEqual([x.ofi, x.dist > 8000], ['Oficina de Eli', true]);
+});
+
+test('quien visita ambas: puede en cualquiera de las suyas, siempre completa', async () => {
+  const { id } = await dosOficinas();
+  for (const valor of [['principal', id], '*']) {
+    await dir('admin_guardar', { cambios: { asignadas: { beto: valor } } });
+    assert.deepEqual((await pedir('beto', { accion: 'estado' })).c.oficinas, ['Oficina principal', 'Oficina de Eli']);
+  }
+  const tel = telefono();
+  let r = await checar('beto', tel, 'entrada', { ubicacion: enNorte() }, { ip: IP1 });
+  assert.match(r.c.error, /Estás en Oficina de Eli, pero tu teléfono no está en su wifi/);
+  r = await checar('beto', tel, 'entrada', { ubicacion: enOficina({ lat: 19.47 }) }, { ip: IPX });
+  assert.match(r.c.error, /Tus oficinas son Oficina principal y Oficina de Eli\. De Oficina (principal|de Eli) estás a/);
+  assert.equal((await checar('beto', tel, 'entrada', {}, { ip: IP1 })).status, 200);
+  aLas('18:00');
+  assert.equal((await checar('beto', tel, 'salida', { ubicacion: enNorte() }, { ip: IP2 })).status, 200);
+  const f = fila(await reporte(), 'beto');
+  assert.deepEqual([f.oficina, f.oficinaSalida], ['Oficina principal', 'Oficina de Eli']);
+  // "Todas" incluye las que se agreguen después
+  await dir('admin_oficina', { agregar: 'Tercera' });
+  assert.equal((await pedir('beto', { accion: 'estado' })).c.oficinas.length, 3);
+});
+
+test('registrar ubicación o wifi de una oficina nunca cambia las de otra; una red es de una sola', async () => {
+  const { id } = await dosOficinas();
+  const foto = async () => (await dir('admin_config')).config.oficinas;
+  const [principal] = await foto();
+  await dir('admin_oficina', { oficina: id, punto: { lat: 19.52, lng: -99.14 } });
+  await dir('admin_red', { oficina: id }, '201.55.66.99');
+  await dir('admin_guardar', { cambios: { oficinas: [{ id, radio: 300, precisionMax: 60, nombre: 'Taller' }] } });
+  assert.deepEqual((await foto())[0], principal);
+  let r = await pedir('dir', { accion: 'admin_red', oficina: id }, { ip: IP1 });
+  assert.deepEqual([r.status, r.c.motivo], [400, 'red_repetida']);
+  assert.match(r.c.error, /ya está registrado en Oficina principal/);
+  // Quitar una red que no es de esa oficina no hace nada
+  await dir('admin_red', { oficina: id, quitar: IP1 });
+  assert.deepEqual((await foto())[0], principal);
+  const otra = (await foto())[1];
+  // Lo que manda una pantalla abierta de la versión anterior (sin oficinas) cae solo en la principal
+  await dir('admin_guardar', { cambios: { oficina: OFICINA, radio: 150 } });
+  await dir('admin_red', {}, '189.200.99.99');
+  assert.deepEqual((await foto())[1], otra);
+  // La ubicación y el wifi no se pueden colar por "oficinas" al guardar
+  await dir('admin_guardar', { cambios: { oficinas: [{ id, punto: OFICINA, oficina: OFICINA, redes: [{ ip: IPX }] }] } });
+  assert.deepEqual((await foto())[1], otra);
+  const bit = (await dir('admin_config')).config.bitacora.map(b => b.que).join(' | ');
+  assert.match(bit, /agregó la oficina Oficina de Eli/); assert.match(bit, /ubicación de Oficina de Eli/); assert.match(bit, /ahora se llama Taller/); assert.match(bit, /Chucho Entregas checa en Oficina de Eli/);
+});
+
+test('agregar, renombrar y quitar oficinas sin dejar a nadie sin oficina', async () => {
+  const { id } = await dosOficinas();
+  const mal = async (accion, datos, re) => { const r = await pedir('dir', Object.assign({ accion }, datos)); assert.equal(r.status, 400, JSON.stringify(datos)); assert.match(r.c.error, re); };
+  await mal('admin_oficina', { agregar: '   ' }, /nombre/);
+  await mal('admin_oficina', { agregar: 'oficina PRINCIPAL' }, /Ya hay una oficina/);
+  await mal('admin_oficina', { quitar: 'principal' }, /no se puede quitar/);
+  await mal('admin_oficina', { oficina: 'inventada', punto: OFICINA }, /ya no existe/);
+  await mal('admin_oficina', { oficina: id, punto: { lat: 'x', lng: 1 } }, /no es válida/);
+  await mal('admin_oficina', {}, /No se entendió/);
+  await mal('admin_red', { oficina: 'inventada' }, /ya no existe/);
+  await mal('admin_guardar', { cambios: { asignadas: { cho: [] } } }, /Chucho Entregas necesita al menos una oficina/);
+  await mal('admin_guardar', { cambios: { asignadas: { cho: ['inventada'] } } }, /al menos una oficina/);
+  await mal('admin_guardar', { cambios: { oficinas: [{ id, nombre: '' }] } }, /nombre/);
+  await mal('admin_guardar', { cambios: { oficinas: [{ id, radio: 5 }] } }, /radio/);
+  assert.equal((await pedir('ana', { accion: 'admin_oficina', agregar: 'x' })).status, 403);
+  await dir('admin_guardar', { cambios: { oficinas: [{ id: 'principal', nombre: 'Matriz' }], asignadas: { beto: ['principal', id] } } });
+  const tel = telefono();
+  assert.equal((await checar('cho', tel, 'entrada', { ubicacion: enNorte() }, { ip: IP2 })).status, 200);
+  const c = (await dir('admin_oficina', { quitar: id })).config;
+  assert.deepEqual([c.oficinas.map(o => o.nombre), c.asignadas, c.requiere.red], [['Matriz'], {}, true]);
+  await dir('admin_oficina', { quitar: id }); // doble toque
+  aLas('18:00');
+  assert.equal((await checar('cho', tel, 'salida', {}, { ip: IP1 })).status, 200, 'pasó a la principal');
+  const f = fila(await reporte(), 'cho');
+  assert.deepEqual([f.oficina, f.oficinaSalida], ['Oficina de Eli', 'Matriz'], 'el registro conserva dónde fue');
+  assert.deepEqual([(await reporte()).alertas, (await reporte()).varias], [[], true], 'sin la otra oficina, ese día sigue diciendo dónde fue');
+  for (let i = 0; i < 7; i++) await dir('admin_oficina', { agregar: 'Sucursal ' + i });
+  await mal('admin_oficina', { agregar: 'Una más' }, /Ya hay 8/);
+});
+
+test('registrar el wifi de una oficina no deja a las demás sin poder checar', async () => {
+  await configurar();
+  const id = (await dir('admin_oficina', { agregar: 'Oficina de Eli' })).config.oficinas[1].id;
+  await dir('admin_oficina', { oficina: id, punto: NORTE, cambios: { asignadas: { cho: [id] } } });
+  // Primero se registra la de Eli: la principal (donde están los demás) no tiene wifi, así que todavía no se exige
+  let r = await dir('admin_red', { oficina: id }, IP2);
+  assert.deepEqual([r.config.requiere.red, r.faltaWifi], [false, ['Oficina principal']]);
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IPX })).status, 200);
+  const m = await pedir('dir', { accion: 'admin_guardar', cambios: { requiere: { ubicacion: true, qr: false, telefono: true, red: true } } });
+  assert.equal(m.status, 400); assert.match(m.c.error, /registra el de Oficina principal/);
+  r = await dir('admin_red', {}, IP1);
+  assert.deepEqual([r.config.requiere.red, r.faltaWifi], [true, []]);
+  // Ya exigido: una oficina nueva sin wifi (o sin ubicación) lo dice claro y no se anota como intento de la persona
+  const t = (await dir('admin_oficina', { agregar: 'Nueva' })).config.oficinas[2].id;
+  await dir('admin_guardar', { cambios: { asignadas: { beto: [t] } } });
+  let x = await checar('beto', telefono(), 'entrada', {}, { ip: IPX });
+  assert.deepEqual([x.status, x.c.motivo], [409, 'sin_red']); assert.match(x.c.error, /el wifi de Nueva/);
+  assert.equal((await pedir('beto', { accion: 'estado' })).c.faltaWifi, true);
+  await dir('admin_red', { oficina: t }, '45.1.1.1');
+  x = await checar('beto', telefono(), 'entrada', {}, { ip: '45.1.1.1' });
+  assert.deepEqual([x.status, x.c.motivo], [409, 'sin_oficina']); assert.match(x.c.error, /la ubicación de Nueva/);
+  assert.equal((await pedir('beto', { accion: 'estado' })).c.faltaOficina, true);
+  // Dirección sí ve que no pudo, y por qué
+  assert.deepEqual((await reporte()).rechazos.filter(y => y.uid === 'beto').map(y => y.motivo).sort(), ['sin_oficina', 'sin_red']);
+  // Quitar el único wifi de una oficina no apaga la exigencia mientras otras tengan
+  assert.equal((await dir('admin_red', { oficina: t, quitar: '45.1.1.1' })).config.requiere.red, true);
+  await dir('admin_red', { oficina: id, quitar: IP2 });
+  assert.equal((await dir('admin_red', { quitar: IP1 })).config.requiere.red, false, 'sin ningún wifi ya no se exige');
+});
+
+test('solo wifi (sin ubicación) y solo ubicación: cada cosa contra sus oficinas', async () => {
+  const { id } = await dosOficinas();
+  await dir('admin_guardar', { cambios: { requiere: { ubicacion: false, qr: false, telefono: true, red: true } } });
+  let x = await checar('cho', telefono(), 'entrada', { ubicacion: null }, { ip: IP1 });
+  assert.equal(x.c.motivo, 'red'); assert.match(x.c.error, /Tu oficina es Oficina de Eli\. Conéctate al wifi de Oficina de Eli/);
+  assert.equal((await checar('cho', telefono(), 'entrada', { ubicacion: null }, { ip: IP2 })).status, 200);
+  assert.equal(registros()[0].ofi, id);
+  await dir('admin_guardar', { cambios: { requiere: { ubicacion: true, qr: false, telefono: true, red: false } } });
+  assert.equal((await checar('ana', telefono(), 'entrada', { ubicacion: enNorte() }, { ip: IP2 })).c.motivo, 'lejos');
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IP2 })).status, 200);
+  // Radio y precisión de cada oficina
+  await dir('admin_guardar', { cambios: { oficinas: [{ id, radio: 1000, precisionMax: 20 }], asignadas: { beto: [id] } } });
+  const t = telefono();
+  assert.equal((await checar('beto', t, 'entrada', { ubicacion: enNorte({ precision: 50 }) })).c.motivo, 'precision');
+  assert.equal((await pedir('beto', { accion: 'estado' })).c.precisionMax, 20);
+  assert.equal((await checar('beto', t, 'entrada', { ubicacion: enNorte({ lat: NORTE.lat + 0.005 }) })).status, 200);
+});
+
+test('con varias oficinas la cuota de Firebase no sube', async () => {
+  await dosOficinas();
+  const tel = telefono();
+  await checar('cho', tel, 'entrada', { ubicacion: enNorte() }, { ip: IP2 });
+  aLas('18:00');
+  let n = db.cuenta.lecturas;
+  await pedir('cho', { accion: 'estado' });
+  assert.ok(db.cuenta.lecturas - n <= 5);
+  n = db.cuenta.lecturas;
+  await checar('cho', tel, 'salida', { ubicacion: enNorte() }, { ip: IP2 });
+  assert.ok(db.cuenta.lecturas - n <= 14, String(db.cuenta.lecturas - n));
+});
+
+test('el Excel dice en qué oficina checó cada quien', async () => {
+  await dosOficinas();
+  await checar('cho', telefono(), 'entrada', { ubicacion: enNorte() }, { ip: IP2 });
+  const fs = require('fs'), path = require('path');
+  const fuente = fs.readFileSync(path.join(__dirname, '..', 'public', 'diseno', 'checador.js'), 'utf8');
+  const parte = (desde, hasta) => fuente.slice(fuente.indexOf(desde), fuente.indexOf(hasta)).replace(/^export /gm, '');
+  const hojas = new Function(parte('const NOMBRE = {', '// ── Lo que viene') + parte('export function resumirRango', 'function htmlReporte') + parte('export function hojasExcel', 'async function exportar') + 'return hojasExcel;')()(await reporte());
+  for (const h of hojas.slice(1, 3)) {
+    const i = h.columnas.findIndex(c => c[0] === 'Oficina');
+    assert.equal(h.filas.find(f => f[1] === 'Chucho Entregas')[i], 'Oficina de Eli', h.nombre);
+    h.filas.forEach(f => assert.equal(f.length, h.columnas.length));
+  }
+});
+
+// ── Relay privado / VPN, "Probar mi conexión" y computadora fija ──
+const REDES = require('./checador-redes');
+const OCULTAS = ['104.28.0.1', '172.224.0.1', '2a02:26f7::1', '2606:54c0::1'];
+const UA_PC = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130';
+async function conIp(uid, datos, ip, ua) {
+  const req = { method: 'POST', headers: { 'x-real-ip': ip, authorization: 'Bearer t:' + uid, 'user-agent': ua || UA_PC }, body: datos };
+  const res = { setHeader() {}, status(s) { this.codigo = s; return this; }, json(j) { this.cuerpo = j; return this; } };
+  await manejar(req, res);
+  return { status: res.codigo, c: res.cuerpo };
+}
+const enPc = cambios => enOficina(Object.assign({ precision: 60 }, cambios));
+async function firmaPc(uid, llave, destino, ip, ubic) {
+  const reto = (await conIp(uid, { accion: 'admin_pc_reto' }, ip)).c.reto;
+  return { reto, ubicacion: ubic, aparato: { jwk: llave.jwk, firma: llave.firmar(checador.mensajeFirmado({ reto, tipo: 'pc:' + destino }, ubic, '')) } };
+}
+async function marcar(llave, oficina = 'principal', ip = IP1, ubic = enPc(), ua) {
+  return conIp('dir', Object.assign({ accion: 'admin_pc', oficina, equipo: 'Computadora Windows Chrome' }, await firmaPc('dir', llave, oficina, ip, ubic)), ip, ua);
+}
+async function latido(llave, id, ip, ubic = enPc(), uid = 'dir') {
+  return conIp(uid, Object.assign({ accion: 'admin_pc_latido', id }, await firmaPc(uid, llave, id, ip, ubic)), ip);
+}
+const guardada = () => db.col('checador_ajustes').get('general');
+const redesDe = async () => (await dir('admin_config')).config.oficinas.map(o => o.redes.map(r => r.ip + (r.pc ? '*' : '')));
+async function probar(uid, tel, { ubic = enOficina(), ip = IP1 } = {}) {
+  const d = { accion: 'probar', ubicacion: ubic };
+  if (tel) d.aparato = { jwk: tel.jwk, firma: tel.firmar(checador.mensajeFirmado({ reto: 'probar', tipo: 'probar' }, ubic, '')) };
+  return pedir(uid, d, { ip });
+}
+const estados = r => Object.fromEntries(r.c.candados.map(x => [x.id, x.ok]));
+
+test('salidas de Relay privado / VPN: se reconocen sin bloquear internet mexicano normal', () => {
+  for (const ip of OCULTAS.concat('172.239.255.254', '146.75.200.9', '140.248.3.3', '2a04:4e41::7', '2a09:bac2::9', '2606:54c3:1::2', '::ffff:104.28.9.9')) assert.ok(REDES.esRetransmision(ip), ip);
+  for (const ip of [IP1, IP2, IPX, '172.240.0.1', '172.16.0.1', '104.29.0.1', '146.75.1.1', '187.190.1.1', '201.141.1.1', '2806:2f0::1', '2606:54d0::1', '', 'x', '1.2.3', '::1']) assert.ok(!REDES.esRetransmision(ip), ip);
+});
+
+test('nunca se registra como wifi una salida de Relay o VPN', async () => {
+  await configurar();
+  const antes = JSON.stringify(guardada());
+  for (const ip of OCULTAS) {
+    const r = await pedir('dir', { accion: 'admin_red', cambios: { radio: 300 } }, { ip });
+    assert.deepEqual([r.status, r.c.motivo], [400, 'relay'], ip);
+    assert.match(r.c.error, /No se guardó.*Limitar rastreo/);
+    assert.ok(!r.c.error.includes(ip));
+  }
+  assert.equal(JSON.stringify(guardada()), antes, 'no se guardó nada');
+  const c = await dir('admin_config', {}, OCULTAS[0]);
+  assert.deepEqual(c.conexion, { oculta: true, oficina: '' });
+});
+
+test('una de Relay guardada antes: se marca, no cuenta, no estorba para guardar y se puede quitar', async () => {
+  await configurar();
+  await dir('admin_red', {}, IP1);
+  const cfg = comoFirestore(guardada());
+  delete cfg.firma; delete cfg.computadoras; delete cfg.pcHist;
+  cfg.redes = [{ ip: OCULTAS[0], nombre: 'Oficina principal', desde: ahora }];
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  let c = await dir('admin_config');
+  assert.equal(c.estadoConfig, 'ok');
+  assert.deepEqual(c.config.oficinas[0].redes.map(r => [r.sirve, r.coincide]), [[false, false]]);
+  const r = await checar('ana', telefono(), 'entrada', {}, { ip: OCULTAS[0] });
+  assert.deepEqual([r.status, r.c.motivo], [409, 'sin_red']);
+  assert.match(r.c.error, /no sirve \(es de Relay privado o VPN\)/);
+  assert.deepEqual((await reporte()).wifiMalo, ['Oficina principal']);
+  await dir('admin_guardar', { cambios: { radio: 150 } });
+  // Registrar el bueno encima: ya se puede checar, y la mala sigue a la vista hasta quitarla
+  c = await dir('admin_red', {}, IP1);
+  assert.deepEqual(c.config.oficinas[0].redes.map(r => [r.sirve, r.coincide]), [[false, false], [true, true]]);
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IP1 })).status, 200);
+  c = await dir('admin_red', { quitar: OCULTAS[0] });
+  assert.deepEqual([c.config.oficinas[0].redes.length, c.config.requiere.red], [1, true]);
+  assert.deepEqual((await reporte()).wifiMalo, []);
+});
+
+test('iPhone con Relay en el wifi del trabajo: mensaje claro, sin números, y Dirección ve por qué', async () => {
+  await dosOficinas();
+  let r = await checar('ana', telefono(), 'entrada', {}, { ip: OCULTAS[1] });
+  assert.deepEqual([r.status, r.c.motivo], [403, 'relay']);
+  assert.match(r.c.error, /Estás en Oficina principal\. Tu aparato está escondiendo/);
+  assert.doesNotMatch(r.c.error, /\d+\.\d+\.\d+|Eli/);
+  r = await checar('ana', telefono(), 'entrada', { ubicacion: enOficina({ lat: 19.47 }) }, { ip: OCULTAS[1] });
+  assert.equal(r.c.motivo, 'lejos'); assert.match(r.c.error, /escondiendo/);
+  const rep = await reporte();
+  assert.deepEqual(rep.rechazos.map(x => [x.uid, x.motivo, x.ap]), [['ana', 'lejos', 'Android'], ['ana', 'relay', 'Android']]);
+  // Sin exigir wifi, el Relay no estorba
+  await dir('admin_guardar', { cambios: { requiere: { ubicacion: true, qr: false, telefono: true, red: false } } });
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: OCULTAS[1] })).status, 200);
+});
+
+test('probar mi conexión: verde o rojo por candado, sin checar, sin ligar, sin números ni otras oficinas', async () => {
+  await dosOficinas();
+  const tel = telefono();
+  const escrito = () => JSON.stringify([guardada(), [...db.col('checador_dias')], [...db.col('checador_fotos')]]);
+  const antes = escrito();
+  let n = db.cuenta.lecturas;
+  let r = await probar('cho', tel, { ubic: enNorte(), ip: IP2 });
+  assert.ok(db.cuenta.lecturas - n <= 3, 'lecturas: ' + (db.cuenta.lecturas - n));
+  assert.deepEqual(estados(r), { ubicacion: true, wifi: true, telefono: true });
+  r = await probar('cho', tel, { ubic: enOficina(), ip: IP1 });
+  assert.deepEqual(estados(r), { ubicacion: false, wifi: false, telefono: true });
+  assert.ok(r.c.candados.filter(x => x.ok === false).every(x => x.hacer));
+  assert.doesNotMatch(JSON.stringify(r.c), /Oficina principal|\d+\.\d+\.\d+\.\d+|"lat"/);
+  r = await probar('cho', null, { ubic: null, ip: OCULTAS[0] });
+  assert.deepEqual([estados(r), r.c.oculto], [{ ubicacion: false, wifi: false, telefono: false }, true]);
+  assert.doesNotMatch(JSON.stringify(r.c), /104\.28/);
+  assert.equal(escrito(), antes, 'probar no registra, no liga ni guarda fotos');
+  assert.deepEqual((await reporte()).rechazos, []);
+  // Quien visita ambas: ubicación de una y wifi de otra salen en rojo
+  await dir('admin_guardar', { cambios: { asignadas: { beto: '*' } } });
+  r = await probar('beto', tel, { ubic: enNorte(), ip: IP1 });
+  assert.deepEqual([estados(r).ubicacion, estados(r).wifi], [true, false]);
+  // Teléfono de otro
+  assert.equal((await checar('ana', tel, 'entrada', {}, { ip: IP1 })).status, 200);
+  assert.equal(estados(await probar('beto', tel)).telefono, false);
+  assert.equal(estados(await probar('ana', telefono())).telefono, false);
+  assert.deepEqual((await reporte()).alertas, []);
+});
+
+test('probar mi conexión tiene límite: 5 cada 10 minutos y 20 al día, sin escribir al pasarse', async () => {
+  await configurar();
+  for (let i = 0; i < 5; i++) assert.equal((await probar('ana', null)).status, 200);
+  const n = db.cuenta.escrituras;
+  for (let i = 0; i < 5; i++) assert.equal((await probar('ana', null)).c.motivo, 'muchas_pruebas');
+  assert.equal(db.cuenta.escrituras, n);
+  let bien = 5;
+  for (let i = 0; i < 8; i++) { ahora += 11 * 60000; for (let j = 0; j < 5; j++) if ((await probar('ana', null)).status === 200) bien++; }
+  assert.equal(bien, 20);
+});
+
+test('sin permiso de ubicación o cámara: Dirección también ve quién no pudo (con tope)', async () => {
+  await configurar();
+  assert.equal((await pedir('ana', { accion: 'falla', tipo: 'entrada', motivo: 'permiso_camara', equipo: 'iPhone Safari' })).status, 200);
+  assert.equal((await pedir('ana', { accion: 'falla', tipo: 'entrada', motivo: 'inventado' })).status, 400);
+  for (let i = 0; i < 20; i++) await pedir('ana', { accion: 'falla', tipo: 'entrada', motivo: 'permiso_ubicacion' });
+  const l = (await reporte()).rechazos;
+  assert.equal(l.length, 2, 'la misma falla se anota una vez cada 10 minutos');
+  assert.ok(l.some(x => x.motivo === 'permiso_camara' && x.ap === 'iPhone Safari'));
+});
+
+test('llamar "falla" a propósito no tapa ni borra lo que el servidor rechazó', async () => {
+  await configurar();
+  assert.equal((await checar('ana', telefono(), 'entrada', { ubicacion: enOficina({ lat: 20 }) })).c.motivo, 'lejos');
+  const motivos = ['permiso_ubicacion', 'sin_ubicacion', 'permiso_camara', 'sin_camara'];
+  for (let v = 0; v < 6; v++) {
+    for (const tipo of ['entrada', 'salida', 'comida_sale']) for (const motivo of motivos) await pedir('ana', { accion: 'falla', tipo, motivo });
+    ahora += 11 * 60000;
+  }
+  ahora -= 11 * 60000;
+  const n = db.cuenta.escrituras;
+  await pedir('ana', { accion: 'falla', tipo: 'salida', motivo: 'sin_camara' });
+  assert.equal(db.cuenta.escrituras, n, 'ya llena su cuenta, no escribe');
+  assert.equal((await checar('ana', telefono(), 'entrada', { ubicacion: enOficina({ lat: 20 }) })).c.motivo, 'lejos');
+  const l = (await reporte()).rechazos;
+  assert.equal(l.filter(x => x.motivo === 'lejos').length, 2, 'los del servidor siguen ahí');
+  assert.equal(l.length, 7);
+});
+
+test('computadora fija: reemplaza solo lo que ella puso; no toca lo manual ni otras oficinas', async () => {
+  const { id } = await dosOficinas();
+  const pc = telefono();
+  const r = await marcar(pc, 'principal', '189.200.77.1');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  const mia = r.c.marcada;
+  assert.ok(!JSON.stringify(r.c.config.computadoras).includes('"h"'));
+  assert.deepEqual(await redesDe(), [[IP1, '189.200.77.1*'], [IP2]]);
+  // Sin cambios no escribe y lee muy poco
+  let n = db.cuenta.escrituras, l = db.cuenta.lecturas;
+  assert.equal((await latido(pc, mia, '189.200.77.1')).c.estado, 'igual');
+  assert.equal((await latido(pc, mia, IP1)).c.estado, 'cambiado', 'ahora sale por el registrado a mano: se quita el viejo de ella');
+  assert.deepEqual(await redesDe(), [[IP1], [IP2]]);
+  assert.equal((await latido(pc, mia, IP1)).c.estado, 'igual');
+  n = db.cuenta.escrituras; l = db.cuenta.lecturas;
+  await latido(pc, mia, IP1);
+  assert.equal(db.cuenta.escrituras, n);
+  assert.ok(db.cuenta.lecturas - l <= 3, 'lecturas por revisión (sesión incluida): ' + (db.cuenta.lecturas - l));
+  assert.equal((await latido(pc, mia, '189.200.77.2')).c.estado, 'cambiado');
+  assert.equal((await latido(pc, mia, '189.200.77.3')).c.estado, 'cambiado');
+  assert.deepEqual(await redesDe(), [[IP1, '189.200.77.3*'], [IP2]]);
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: '189.200.77.3' })).status, 200);
+  const c = (await dir('admin_config')).config;
+  assert.ok(c.pcHist.some(h => h.que === 'cambio' && h.antes === '189.200.77.2' && h.ahora === '189.200.77.3'));
+  assert.ok(c.bitacora.some(b => /Actualizó sola el wifi de Oficina principal/.test(b.que)));
+  const rep = await reporte();
+  assert.deepEqual(rep.alertas, []);
+  assert.ok(rep.computadora.some(h => h.que === 'cambio'));
+  assert.doesNotMatch(JSON.stringify(rep.computadora), /189\.200/);
+  assert.ok(id);
+});
+
+test('computadora fija: si algo no cuadra no cambia nada, avisa una vez y hay tope de cambios al día', async () => {
+  await dosOficinas();
+  const pc = telefono();
+  const mia = (await marcar(pc, 'principal', '189.200.77.1')).c.marcada;
+  const antes = await redesDe();
+  const casos = [
+    ['relay', OCULTAS[0], enPc()], ['otra_oficina', IP2, enPc()], ['lejos', '189.9.9.9', enPc({ lat: OFICINA.lat + 0.01 })],
+    ['precision', '189.9.9.9', enPc({ precision: 900 })], ['ubicacion_vieja', '189.9.9.9', enPc({ edad: 600000 })],
+    ['ubicacion_rara', '189.9.9.9', enPc({ precision: 0.5 })], ['sin_ubicacion', '189.9.9.9', null]
+  ];
+  for (const [motivo, ip, ubic] of casos) {
+    const r = await latido(pc, mia, ip, ubic);
+    assert.deepEqual([r.status, r.c.estado, r.c.motivo], [200, 'rechazado', motivo], JSON.stringify(r.c));
+    const n = db.cuenta.escrituras;
+    await latido(pc, mia, ip, ubic);
+    assert.equal(db.cuenta.escrituras, n, motivo + ': el mismo problema no se vuelve a escribir');
+  }
+  assert.deepEqual(await redesDe(), antes);
+  assert.equal((await reporte()).computadora.filter(h => h.que === 'rechazo').length, 7);
+  for (let i = 2; i < 6; i++) assert.equal((await latido(pc, mia, '189.200.77.' + i)).c.estado, 'cambiado');
+  assert.equal((await latido(pc, mia, '189.200.77.9')).c.motivo, 'limite');
+  aLas('09:00', '2026-12-04');
+  assert.equal((await latido(pc, mia, '189.200.77.9')).c.estado, 'cambiado', 'al día siguiente sí');
+});
+
+test('computadora fija: sesión robada, otra llave, respuesta copiada, teléfono, y desmarcarla', async () => {
+  await dosOficinas();
+  db.col('usuarios').set('us9', { uid: 'omar2', nombre: 'Otro Director', rol: 'admin' });
+  await dir('admin_guardar', { cambios: { admins: ['dir', 'omar2'] } });
+  const pc = telefono();
+  assert.equal((await marcar(pc, 'principal', IP1, enPc(), 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Mobile')).c.motivo, 'pc_telefono');
+  assert.equal((await marcar(pc, 'principal', OCULTAS[0])).c.motivo, 'relay');
+  assert.equal((await marcar(pc, 'principal', IP1, enPc({ lat: 20 }))).c.motivo, 'lejos');
+  assert.equal((await marcar(pc, 'principal', IP2)).c.motivo, 'otra_oficina');
+  assert.equal((await pedir('ana', { accion: 'admin_pc', oficina: 'principal' })).status, 403);
+  assert.equal((await pedir('ana', { accion: 'admin_pc_latido' })).status, 403);
+  const mia = (await marcar(pc, 'principal', '189.200.77.1')).c.marcada;
+  const antes = await redesDe();
+  assert.ok((await reporte()).computadora.some(h => h.que === 'marcada'), 'marcar una se ve en "Hoy"');
+  // Con la sesión pero sin la llave de esa computadora
+  assert.equal((await latido(telefono(), mia, '189.5.5.5')).c.motivo, 'pc_llave');
+  const escritas = db.cuenta.escrituras;
+  assert.equal((await latido(telefono(), mia, '189.5.5.6')).c.motivo, 'pc_llave');
+  assert.equal(db.cuenta.escrituras, escritas, 'se anota una vez');
+  assert.ok((await reporte()).computadora.some(h => /no es la computadora marcada/.test(h.texto)), 'Dirección lo ve');
+  assert.equal((await latido({ jwk: pc.jwk, firmar: telefono().firmar }, mia, '189.5.5.5')).c.motivo, 'pc_llave');
+  // La llave sin la sesión de quien la marcó
+  assert.equal((await latido(pc, mia, '189.5.5.5', enPc(), 'omar2')).c.motivo, 'pc_sesion');
+  // Una respuesta copiada y mandada desde otro internet, o cambiada en el camino, o vieja
+  const d = Object.assign({ accion: 'admin_pc_latido', id: mia }, await firmaPc('dir', pc, mia, '189.200.77.1', enPc()));
+  assert.equal((await conIp('dir', d, '189.5.5.5')).c.motivo, 'reto');
+  assert.equal((await conIp('dir', Object.assign({}, d, { ubicacion: enPc() }), '189.200.77.1')).c.motivo, 'pc_llave');
+  ahora += 4 * 60000;
+  assert.equal((await conIp('dir', d, '189.200.77.1')).c.motivo, 'reto');
+  assert.deepEqual(await redesDe(), antes);
+  // Desmarcar: deja de cambiar y lo que tenía queda como manual
+  const c = (await dir('admin_pc', { quitar: mia })).config;
+  assert.deepEqual([c.computadoras, c.oficinas[0].redes.map(r => r.pc)], [[], ['', '']]);
+  assert.equal((await latido(pc, mia, '189.5.5.5')).c.estado, 'no_marcada');
+  // Marcar de nuevo, y quitar su wifi también la desmarca
+  const otra = (await marcar(pc, 'principal', '189.200.88.1')).c.marcada;
+  assert.deepEqual((await dir('admin_red', { quitar: '189.200.88.1' })).config.computadoras, []);
+  assert.equal((await latido(pc, otra, '189.200.88.1')).c.estado, 'no_marcada');
+  // Otra computadora en la misma oficina reemplaza a la anterior (y lo que aquella mantenía)
+  await marcar(pc, 'principal', '189.200.90.1');
+  const nueva = await marcar(telefono(), 'principal', '189.200.91.1');
+  assert.deepEqual([nueva.c.config.computadoras.length, nueva.c.config.oficinas[0].redes.map(r => r.ip)], [1, [IP1, '189.200.77.1', '189.200.91.1']]);
+  // Registrar a mano lo mismo que ella puso: ya no lo reemplaza
+  await dir('admin_red', {}, '189.200.91.1');
+  assert.ok((await redesDe())[0].every(x => !x.endsWith('*')));
+  // Quitar la oficina quita su computadora
+  const id = (await dir('admin_config')).config.oficinas[1].id;
+  const r = await marcar(telefono(), id, '201.55.66.88', enPc({ lat: NORTE.lat + 0.00001, lng: NORTE.lng }));
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.ok(!(await dir('admin_oficina', { quitar: id })).config.computadoras.some(p => p.oficina === id));
+  // Si sale de la lista de quién administra, ya no puede
+  const tercera = telefono();
+  const t = (await marcar(tercera, 'principal', '189.200.92.1')).c.marcada;
+  await pedir('omar2', { accion: 'admin_guardar', cambios: { admins: ['omar2'] } });
+  assert.equal((await latido(tercera, t, '189.200.93.1')).status, 403);
+  assert.deepEqual((await pedir('omar2', { accion: 'admin_reporte' })).c.alertas, []);
+});
+
+test('computadora fija: si repite justo el punto registrado sí funciona, pero queda dicho en el historial', async () => {
+  await dosOficinas();
+  const pc = telefono();
+  const punto = { lat: OFICINA.lat, lng: OFICINA.lng, precision: 60, edad: 10 };
+  const r = await marcar(pc, 'principal', '189.200.77.1', punto);
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal((await latido(pc, r.c.marcada, '189.200.77.2', punto)).c.estado, 'cambiado');
+  const l = (await reporte()).computadora;
+  assert.equal(l.filter(h => /exactamente la ubicación registrada/.test(h.texto)).length, 2);
+});
+
+test('computadora fija: llenar el historial no reinicia el tope diario; quitar la oficina queda anotado', async () => {
+  const { id } = await dosOficinas();
+  const pc = telefono();
+  let mia = (await marcar(pc, 'principal', '189.200.77.1')).c.marcada;
+  for (let i = 2; i < 6; i++) assert.equal((await latido(pc, mia, '189.200.77.' + i)).c.estado, 'cambiado');
+  for (let i = 0; i < 25; i++) mia = (await marcar(pc, 'principal', '189.200.77.5')).c.marcada;
+  assert.equal(guardada().pcHist.length, 40);
+  assert.equal((await latido(pc, mia, '189.200.77.9')).c.motivo, 'limite');
+  const otra = await marcar(telefono(), id, '201.55.66.88', enPc({ lat: NORTE.lat + 0.00001, lng: NORTE.lng }));
+  assert.equal(otra.status, 200, JSON.stringify(otra.c));
+  const c = (await dir('admin_oficina', { quitar: id })).config;
+  assert.ok(c.pcHist.some(h => h.pc === otra.c.marcada && h.que === 'quitada' && /se quitó su oficina/.test(h.texto)));
+});
+
+test('con varias oficinas, el aviso de wifi inservible solo nombra a las que tienen uno guardado', async () => {
+  await dosOficinas();
+  const cfg = comoFirestore(guardada());
+  delete cfg.firma;
+  cfg.redes = [{ ip: OCULTAS[0], nombre: 'x', desde: ahora }];
+  cfg.sucursales[0].redes = [];
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  await dir('admin_guardar', { cambios: { asignadas: { beto: '*' } } });
+  const r = await checar('beto', telefono(), 'entrada', {}, { ip: IP1 });
+  assert.equal(r.c.motivo, 'sin_red', JSON.stringify(r.c));
+  assert.match(r.c.error, /^El wifi guardado de Oficina principal no sirve/);
+});
+
+// ── Sin candado de wifi (por persona) y nadie se beneficia a sí mismo ──
+const FUERA = { ip: IPX }; // un internet que no es el de la oficina
+const pide = (uid, accion, datos, ip) => pedir(uid, Object.assign({ accion }, datos), { ip: ip || IP1 });
+const cambiar = (uid, cambios) => pide(uid, 'admin_guardar', { cambios });
+const corregir = (uid, para, extra) => pide(uid, 'admin_corregir', Object.assign({ uid: para, tipo: 'entrada', fecha: '2026-12-03', hora: '08:00', motivo: 'se le olvidó' }, extra));
+function segundoAdmin() {
+  db.col('usuarios').set('us9', { uid: 'eli', nombre: 'Eli Dirección', rol: 'admin', createdAt: '2026-01-10T12:00:00Z' });
+  db.activos.add('eli');
+}
+async function conWifiExigido() {
+  await configurar();
+  await dir('admin_red', {}, IP1);
+}
+
+test('sin candado de wifi: solo a esa persona se le quita el wifi; lo demás se le sigue pidiendo y Dirección lo ve', async () => {
+  await conWifiExigido();
+  const tel = telefono();
+  assert.equal((await checar('ana', tel, 'entrada', {}, FUERA)).c.motivo, 'red');
+  const g = await cambiar('dir', { sinWifi: ['ana'] });
+  assert.equal(g.status, 200, JSON.stringify(g.c));
+  assert.equal(g.c.config.sinWifiDe.ana.por, 'Omar Dirección');
+  assert.ok(g.c.config.bitacora.some(b => b.uid === 'dir' && /Ana Ventas ahora checa SIN candado de wifi/.test(b.que)));
+  const e = (await pide('ana', 'estado')).c;
+  assert.equal(e.requiere.red, false);
+  assert.equal(e.requiere.ubicacion, true);
+  const p = (await pide('ana', 'probar', { ubicacion: enOficina() }, IPX)).c;
+  assert.equal(p.candados.find(x => x.id === 'wifi').ok, null);
+  assert.match(p.candados.find(x => x.id === 'wifi').texto, /A ti no se te pide el wifi/);
+  assert.equal(p.oculto, false);
+  assert.equal((await pide('beto', 'probar', { ubicacion: enOficina() }, IPX)).c.candados.find(x => x.id === 'wifi').ok, false);
+  assert.equal((await checar('ana', tel, 'entrada', { ubicacion: enOficina({ lat: NORTE.lat }) }, FUERA)).c.motivo, 'lejos');
+  assert.equal((await checar('ana', tel, 'entrada', { foto: '' }, FUERA)).status, 400);
+  const bien = await checar('ana', tel, 'entrada', {}, FUERA);
+  assert.equal(bien.status, 200, JSON.stringify(bien.c));
+  assert.equal(bien.c.registro.sinWifi, undefined); // a la persona no se le manda la marca
+  assert.equal(registros()[0].sinWifi, true);
+  assert.ok(!registros()[0].pruebas.includes('red'));
+  assert.equal((await checar('ana', telefono(), 'salida', {}, FUERA)).c.motivo, 'seguido');
+  aLas('18:00');
+  assert.equal((await checar('ana', telefono(), 'salida', {}, FUERA)).c.motivo, 'otro_telefono');
+  assert.equal((await checar('beto', telefono(), 'entrada', {}, FUERA)).c.motivo, 'red');
+  const f = fila(await reporte(), 'ana');
+  assert.equal(f.sinWifi, true);
+  assert.equal(f.registros[0].sinWifi, true);
+  // Estando en el wifi de la oficina no se marca
+  assert.equal((await checar('ana', tel, 'salida', {}, { ip: IP1 })).status, 200);
+  assert.equal(registros()[1].sinWifi, undefined);
+});
+
+test('sin candado de wifi: nadie se queda sin ninguna prueba de presencia', async () => {
+  await conWifiExigido();
+  assert.equal((await cambiar('dir', { sinWifi: ['ana'] })).status, 200);
+  const r = await cambiar('dir', { requiere: { ubicacion: false, red: true, telefono: true, qr: false } });
+  assert.equal(r.status, 400);
+  assert.match(r.c.error, /Ana Ventas/);
+  assert.equal((await cambiar('dir', { sinWifi: [], requiere: { ubicacion: false, red: true, telefono: true, qr: false } })).status, 200);
+  assert.equal((await cambiar('dir', { sinWifi: ['ana'] })).status, 400);
+});
+
+test('con dos administradores, lo propio lo tiene que hacer el otro', async () => {
+  segundoAdmin();
+  await conWifiExigido();
+  const tel = telefono();
+  assert.equal((await checar('dir', tel, 'entrada', {}, { ip: IP1 })).status, 200);
+  const antes = JSON.stringify(db.col('checador_ajustes').get('general').sinWifi);
+  for (const r of [
+    await corregir('dir', 'dir'), await corregir('dir', 'dir', { tipo: 'justificante', fecha: '2026-12-02' }), await corregir('dir', 'dir', { tipo: 'salida', hora: '08:30' }),
+    await cambiar('dir', { sinWifi: ['dir'] }), await cambiar('dir', { excluidos: ['dir'] }), await pide('dir', 'admin_liberar', { uid: 'dir' }),
+    await pide('dir', 'admin_oficina', { agregar: 'Casa', cambios: { sinWifi: ['dir'] } })
+  ]) { assert.equal(r.status, 403, JSON.stringify(r.c)); assert.equal(r.c.motivo, 'propio'); assert.match(r.c.error, /Eli Dirección/); }
+  assert.equal(JSON.stringify(db.col('checador_ajustes').get('general').sinWifi), antes);
+  assert.equal(registros().length, 1);
+  const id = (await dir('admin_oficina', { agregar: 'Sur' })).config.oficinas[1].id;
+  assert.equal((await cambiar('dir', { asignadas: { dir: [id] } })).c.motivo, 'propio');
+  assert.equal((await cambiar('dir', { asignadas: { dir: '*' } })).c.motivo, 'propio');
+  assert.match((await dir('admin_config')).yo.bloqueo, /Eli Dirección/);
+  // A otras personas sí; y la otra persona sí puede hacerlo por él
+  assert.equal((await corregir('dir', 'ana')).status, 200);
+  assert.equal((await cambiar('eli', { sinWifi: ['dir'], asignadas: { dir: [id] } })).status, 200);
+  assert.equal((await cambiar('dir', { sinWifi: [] })).c.motivo, 'propio'); // tampoco quitárselo
+  assert.equal((await cambiar('dir', { tolerancia: 15 })).status, 200); // lo que no toca lo suyo se guarda
+  assert.equal((await pide('eli', 'admin_liberar', { uid: 'dir' })).status, 200);
+  assert.equal((await corregir('eli', 'dir', { tipo: 'salida', hora: '08:30' })).status, 200);
+  const rep = await reporte();
+  assert.equal(fila(rep, 'dir').propio, false);
+  assert.deepEqual(rep.marcas.filter(m => m.tipo === 'yo'), []);
+});
+
+test('quitar o dar de baja al otro administrador no sirve para quedarse solo y cambiar lo propio', async () => {
+  segundoAdmin();
+  await conWifiExigido();
+  // Cambiarle el rol o darlo de baja: sigue en la lista y cuenta
+  db.col('usuarios').get('us9').rol = 'vendedor';
+  assert.equal((await corregir('dir', 'dir')).c.motivo, 'propio');
+  db.col('usuarios').delete('us9'); db.activos.delete('eli');
+  assert.equal((await corregir('dir', 'dir')).c.motivo, 'propio');
+  // Quitarlo de la lista (aun en el mismo guardado) tampoco
+  assert.equal((await cambiar('dir', { admins: ['dir'], sinWifi: ['dir'] })).c.motivo, 'propio');
+  const q = await cambiar('dir', { admins: ['dir'], tolerancia: 11 });
+  assert.equal(q.status, 200, JSON.stringify(q.c));
+  assert.deepEqual(q.c.config.admins, ['dir']);
+  assert.ok(q.c.config.marcas.some(m => m.tipo === 'ojo' && /quitó de «quién administra»/.test(m.que)));
+  assert.match(q.c.yo.bloqueo, /Hace poco se quitó/);
+  assert.equal((await corregir('dir', 'dir')).c.motivo, 'propio');
+  assert.equal((await cambiar('dir', { excluidos: ['dir'] })).c.motivo, 'propio');
+  // Pasado el plazo, quien de verdad quedó solo puede, y queda marcado
+  aLas('08:55', '2027-02-05');
+  assert.equal((await corregir('dir', 'dir', { fecha: '2027-02-04' })).status, 200);
+});
+
+test('quien es el único que administra sí puede con lo suyo, pero queda muy a la vista', async () => {
+  await conWifiExigido();
+  assert.equal((await dir('admin_config')).yo.bloqueo, '');
+  const tel = telefono();
+  assert.equal((await checar('dir', tel, 'entrada', {}, { ip: IP1 })).status, 200);
+  assert.equal((await pide('dir', 'admin_liberar', { uid: 'dir' })).status, 200);
+  assert.equal((await cambiar('dir', { sinWifi: ['dir'] })).status, 200);
+  assert.equal((await corregir('dir', 'dir', { tipo: 'salida', hora: '08:30' })).status, 200);
+  assert.equal((await cambiar('dir', { foto: false, tolerancia: 90, horaEntrada: '10:00', dias: [1] })).status, 200);
+  // Llenar el historial normal no borra lo marcado
+  for (let i = 0; i < 100; i++) await cambiar('dir', { comida: i % 2 === 0 });
+  const c = (await dir('admin_config')).config;
+  assert.ok(!c.bitacora.some(b => /SE LO HIZO/.test(b.que)));
+  const yo = c.marcas.filter(m => m.tipo === 'yo').map(m => m.que).join(' | ');
+  assert.match(yo, /liberó su propio teléfono/);
+  assert.match(yo, /se puso «sin candado de wifi»/);
+  assert.match(yo, /Corrección manual: salida de Omar/);
+  assert.match(c.marcas.find(m => m.tipo === 'ojo').que, /apagó la foto.*más tarde.*más tolerancia.*quitó días/);
+  const rep = await reporte();
+  assert.equal(rep.marcas.length, c.marcas.length);
+  assert.equal(fila(rep, 'dir').propio, true);
+  assert.ok(fila(rep, 'dir').registros.some(r => r.propio));
+  // En "Hoy" se sigue viendo unos días después
+  aLas('09:00', '2026-12-08');
+  assert.ok((await reporte('2026-12-08')).marcas.length);
+  aLas('09:00', '2026-12-20');
+  assert.deepEqual((await reporte('2026-12-20')).marcas, []);
+});
+
+test('apretar los ajustes no marca nada', async () => {
+  await conWifiExigido();
+  assert.equal((await cambiar('dir', { tolerancia: 5, horaEntrada: '08:30', radio: 80 })).status, 200);
+  assert.deepEqual((await dir('admin_config')).config.marcas, []);
+});
+
+test('quien no es de Dirección no puede editar nada del checador', async () => {
+  await conWifiExigido();
+  const foto = () => JSON.stringify([...db.col('checador_ajustes')].concat([...db.col('checador_dias')]));
+  const antes = foto();
+  for (const accion of ['admin_config', 'admin_guardar', 'admin_oficina', 'admin_red', 'admin_liberar', 'admin_kiosco', 'admin_corregir', 'admin_reporte', 'admin_foto', 'admin_pc', 'admin_pc_reto', 'admin_pc_latido']) {
+    assert.equal((await pide('ana', accion, { uid: 'ana', tipo: 'entrada', fecha: '2026-12-03', hora: '08:00', motivo: 'yo mero', cambios: { sinWifi: ['ana'], admins: ['ana'] }, agregar: 'Casa' })).status, 403, accion);
+  }
+  // Aunque se ponga rol Dirección desde la base, no está en la lista firmada
+  db.col('usuarios').get('us2').rol = 'admin';
+  assert.equal((await cambiar('ana', { sinWifi: ['ana'] })).status, 403);
+  assert.equal(foto(), antes);
+});
+
+test('una configuración guardada sin los campos nuevos sigue valiendo', async () => {
+  await conWifiExigido();
+  const cfg = comoFirestore(db.col('checador_ajustes').get('general'));
+  ['firma', 'sinWifi', 'sinWifiDe', 'exAdmins', 'marcas'].forEach(k => delete cfg[k]);
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  assert.equal((await pide('ana', 'estado')).c.requiere.red, true);
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IP1 })).status, 200);
+  assert.equal((await cambiar('dir', { sinWifi: ['beto'] })).status, 200);
+});
+
+test('mover la oficina o el wifi en dos pasos (quitar y volver a poner) también queda marcado', async () => {
+  await conWifiExigido();
+  assert.equal((await cambiar('dir', { oficina: null })).status, 200);
+  let c = (await dir('admin_oficina', { oficina: 'principal', punto: NORTE })).config;
+  assert.ok(c.marcas.some(m => /quitó la ubicación/.test(m.que)));
+  assert.ok(c.marcas.some(m => /registró la ubicación de Oficina principal/.test(m.que)));
+  await dir('admin_red', { quitar: c.redes[0].ip }, IP1);
+  c = (await dir('admin_red', {}, IP2)).config;
+  assert.ok(c.marcas.some(m => /agregó un wifi a Oficina principal/.test(m.que)));
+});
+
+test('quien no checaba y se vuelve a poner en el mismo guardado en que afloja, queda marcado', async () => {
+  await conWifiExigido();
+  assert.equal((await cambiar('dir', { excluidos: ['dir'] })).status, 200);
+  const c = (await cambiar('dir', { excluidos: [], tolerancia: 60 })).c.config;
+  assert.ok(c.marcas.some(m => m.tipo === 'ojo' && /más tolerancia/.test(m.que)));
+});
+
+test('las marcas no se empujan unas a otras: al llenarse ya no se guarda nada marcado', async () => {
+  await conWifiExigido();
+  assert.equal((await corregir('dir', 'dir')).status, 200);
+  let r;
+  for (let i = 0; i < 700; i++) {
+    r = await cambiar('dir', { tolerancia: i % 2 ? 10 : 11 });
+    if (r.status !== 200) break;
+  }
+  assert.equal(r.status, 429, JSON.stringify(r.c));
+  const c = (await dir('admin_config')).config;
+  assert.equal(c.marcas.length, 300);
+  assert.equal(c.marcas[299].tipo, 'yo', 'la primera sigue ahí y se ve en Ajustes');
+  const antes = JSON.stringify([...db.col('checador_dias')]);
+  assert.equal((await corregir('dir', 'dir', { tipo: 'salida', hora: '08:30' })).c.motivo, 'marcas');
+  assert.equal(JSON.stringify([...db.col('checador_dias')]), antes);
+});
+
+test('agregar un administrador y reactivar la cuenta de uno quedan a la vista', async () => {
+  await conWifiExigido();
+  segundoAdmin();
+  let c = (await cambiar('dir', { admins: ['dir', 'eli'] })).c.config;
+  assert.ok(c.marcas.some(m => m.tipo === 'rev' && /agregó a «quién administra» a Eli/.test(m.que)));
+  await checador.cuentaReactivada({ uid: 'dir', nombre: 'Omar Dirección' }, 'ana', 'Ana');
+  await checador.cuentaReactivada({ uid: 'dir', nombre: 'Omar Dirección' }, 'eli', 'Eli Dirección');
+  c = (await dir('admin_config')).config;
+  assert.equal(c.marcas.filter(m => /reactivó/.test(m.que)).length, 1);
+});
+
+test('con «Todas», estrenar una oficina propia queda marcado', async () => {
+  segundoAdmin();
+  await conWifiExigido();
+  assert.equal((await cambiar('eli', { asignadas: { dir: '*' } })).status, 200);
+  const id = (await dir('admin_oficina', { agregar: 'Otra' })).config.oficinas[1].id;
+  const c = (await dir('admin_oficina', { oficina: id, punto: NORTE })).config;
+  assert.ok(c.marcas.some(m => m.tipo === 'ojo' && /registró la ubicación de Otra/.test(m.que)));
+});

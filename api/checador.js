@@ -1,14 +1,16 @@
 // Checador: entradas y salidas del equipo (la lógica está en mcp/checador.js; la pantalla, en public/diseno/checador.js).
 // Todo por POST { accion, ... }:
-//   Cualquier persona con sesión:  reto (da el gesto de la foto) · estado · checar
-//   Solo Dirección:                admin_config · admin_guardar · admin_red · admin_liberar · admin_kiosco · admin_corregir · admin_reporte · admin_foto
+//   Cualquier persona con sesión:  reto (da el gesto de la foto) · estado · checar · probar (revisa sin checar) · falla (algo falló en su aparato)
+//   Solo Dirección:                admin_config · admin_guardar · admin_oficina · admin_red · admin_liberar · admin_kiosco · admin_corregir · admin_reporte · admin_foto
+//                                  admin_pc (marcar o quitar la computadora fija) · admin_pc_reto · admin_pc_latido
 //   Pantalla de la oficina:        codigos (con sesión de Dirección, o con el enlace de pantalla, que no sirve para nada más)
 const acceso = require('../mcp/acceso');
 const checador = require('../mcp/checador');
 
 const ADMIN = {
-  admin_config: checador.adminConfig, admin_guardar: checador.adminGuardar, admin_red: checador.adminRed, admin_liberar: checador.adminLiberar,
-  admin_kiosco: checador.adminKiosco, admin_corregir: checador.adminCorregir, admin_reporte: checador.adminReporte, admin_foto: checador.adminFoto
+  admin_config: checador.adminConfig, admin_guardar: checador.adminGuardar, admin_oficina: checador.adminOficina, admin_red: checador.adminRed, admin_liberar: checador.adminLiberar,
+  admin_kiosco: checador.adminKiosco, admin_corregir: checador.adminCorregir, admin_reporte: checador.adminReporte, admin_foto: checador.adminFoto,
+  admin_pc: checador.adminPc, admin_pc_reto: checador.adminPcReto, admin_pc_latido: checador.adminPcLatido
 };
 
 function cuerpo(req) {
@@ -34,6 +36,8 @@ module.exports = async (req, res) => {
     if (accion === 'reto') return responder(res, 200, await checador.reto(quien, d));
     if (accion === 'estado') return responder(res, 200, await checador.estado(quien));
     if (accion === 'checar') return responder(res, 200, await checador.checar(quien, d, req));
+    if (accion === 'probar') return responder(res, 200, await checador.probar(quien, d, req));
+    if (accion === 'falla') return responder(res, 200, await checador.fallaAparato(quien, d));
     if (accion === 'codigos') return responder(res, 200, await checador.codigos(quien));
     if (Object.prototype.hasOwnProperty.call(ADMIN, accion)) {
       if (quien.rol !== 'admin') return responder(res, 403, { error: 'Esto es solo de Dirección', motivo: 'permiso' });

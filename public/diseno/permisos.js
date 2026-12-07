@@ -31,9 +31,17 @@ async function puedoLeer() {
     return e.code !== 'permission-denied';
   }
 }
+const soloChecador = rol => !!(window.mayaRoles && window.mayaRoles.soloChecador(rol));
 async function miRol() {
+  // "Solo checador" no lee nada de la base: solo pide su copia y, si le acaban de poner la marca, renueva su sesión
+  if (soloChecador(window.currentRole)) {
+    const r = await pedir({ accion: 'mi-rol' });
+    if (r.renovar) await usuario().getIdToken(true);
+    return r;
+  }
   const antes = await puedoLeer();
   const r = await pedir({ accion: 'mi-rol' });
+  if (r.renovar) await usuario().getIdToken(true);
   // Si no podía leer y ya puede, se recarga para que las listas se llenen (solo pasa si faltaba la copia)
   if (!antes && r.rol && await puedoLeer()) location.reload();
   return r;
@@ -46,6 +54,7 @@ let uid = null, copiado = false, ultima = '', intentos = 0, proximo = 0, ocupado
 async function revisarSesion() {
   const u = usuario();
   if (!u) { uid = null; return; }
+  if (window.mayaPerfilUid !== u.uid) return; // primero hay que saber el rol
   if (u.uid !== uid) { uid = u.uid; copiado = false; ultima = ''; intentos = 0; proximo = 0; }
   if (ocupado || !window.getDoc || !window.db || Date.now() < proximo) return;
   ocupado = true;

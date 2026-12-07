@@ -93,17 +93,54 @@ function crearVentana() {
   v.addEventListener('input', e => { if (e.target.id === 'cat-q') { q = e.target.value; pintarLista(); } });
   v.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.cat-forma input')) { e.preventDefault(); const b = $('[data-cat="guardar"]'); if (b) b.click(); } });
 }
-const etiqueta = x => (x.activo === false ? '<span class="cat-marca off">Desactivado</span>' : x.validado ? '<span class="cat-marca ok">Validado</span>' : '<span class="cat-marca duda">Sin validar</span>');
+const etiqueta = x => (x.activo === false ? '<span class="cat-marca off">Desactivado</span>' : x.validado ? '<span class="cat-marca ok">Validado</span>' : x.evidencia ? '<span class="cat-marca duda">Aprendida · sin validar</span>' : '<span class="cat-marca duda">Sin validar</span>');
+
+// Lo que se ve con la búsqueda de ahora
+function visibles() {
+  const palabras = norm(q).split(' ').filter(Boolean);
+  return (memoria || []).filter(x => { const t = norm([nombreVehiculo(x), (x.alias || []).join(' '), rangoDe(x)].join(' ')); return palabras.every(p => t.includes(p)); });
+}
+// Dirección: validar de una vez las que se ven (solo las que tienen años y no están validadas ni desactivadas)
+const porValidarVisibles = () => visibles().filter(x => x.validado !== true && x.activo !== false && x.anioDesde && x.anioHasta);
+const aprendidasPorValidar = () => (memoria || []).filter(x => x.evidencia && x.validado !== true && x.activo !== false).length;
+function pintarMasivo() {
+  const caja = $('.cat-masivo');
+  if (!caja) return;
+  const n = esDireccion(quien()) ? porValidarVisibles().length : 0;
+  caja.innerHTML = n ? '<button type="button" class="btn btn-secondary btn-sm" data-cat="validarTodas">Validar todas las que veo (' + n + ')</button>' : '';
+}
+// ── "Cómo va la IA" (solo Dirección, solo informativo) ──
+let panelIA = null, panelFallo = '';
+function pintarPanelIA() {
+  const caja = $('.cat-ia');
+  if (!caja) return;
+  if (!esDireccion(quien())) { caja.innerHTML = ''; return; }
+  if (!panelIA) { caja.innerHTML = '<p class="oi-espera">' + (panelFallo ? esc(panelFallo) : 'Viendo cómo va la IA…') + '</p>'; return; }
+  const p = panelIA, por = aprendidasPorValidar();
+  caja.innerHTML = '<h4>Cómo va la IA <small>(últimos ' + p.dias + ' días)</small></h4>' +
+    '<p>Conoce <b>' + p.modelos + '</b> ' + (p.modelos === 1 ? 'modelo' : 'modelos') + '. Propuestas por validar: <b>' + por + '</b>.</p>' +
+    '<ul>' + p.campos.map(c => '<li>' + esc(c.nombre.charAt(0).toUpperCase() + c.nombre.slice(1)) + ': ' + (c.sugeridas ? '<b>' + c.porcentaje + '%</b> aceptado (' + c.aceptadas + ' de ' + c.sugeridas + ')' : 'sin casos todavía') + '</li>').join('') + '</ul>' +
+    '<p class="oi-espera">' + esc(p.frase) + '</p>';
+}
+function cargarPanelIA() {
+  const u = window.auth && window.auth.currentUser;
+  if (!u || !esDireccion(quien())) return;
+  panelFallo = '';
+  u.getIdToken().then(t => fetch('/api/pepito', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ accion: 'ia_resumen' }) }))
+    .then(r => r.json().then(j => ({ ok: r.ok, j }))).then(({ ok, j }) => { if (ok && j && j.campos) panelIA = j; else panelFallo = 'No pude ver cómo va la IA ahora.'; pintarPanelIA(); })
+    .catch(() => { panelFallo = 'No pude ver cómo va la IA ahora.'; pintarPanelIA(); });
+}
 
 function pintarLista() {
   const caja = $('.cat-lista');
   if (!caja) return;
   if (!memoria) { caja.innerHTML = '<li class="cat-vacio">' + (fallo ? esc(fallo) : 'Cargando…') + '</li>'; return; }
-  const palabras = norm(q).split(' ').filter(Boolean);
-  const lista = memoria.filter(x => { const t = norm([nombreVehiculo(x), (x.alias || []).join(' '), rangoDe(x)].join(' ')); return palabras.every(p => t.includes(p)); })
+  const lista = visibles()
     .sort((a, b) => (a.activo === false) - (b.activo === false) || !!a.validado - !!b.validado || nombreVehiculo(a).localeCompare(nombreVehiculo(b), 'es'));
   caja.innerHTML = lista.length ? lista.map(x => '<li><button type="button" data-cat="ver" data-id="' + esc(x.id) + '"><span><b>' + esc(nombreVehiculo(x)) + '</b><small>' + esc(rangoDe(x) || 'Años sin saber') + ((x.alias || []).length ? ' · ' + esc(x.alias.join(', ')) : '') + '</small></span>' + etiqueta(x) + '</button></li>').join('')
     : '<li class="cat-vacio">' + (memoria.length ? 'No encontré ese vehículo.' : 'El catálogo todavía está vacío.') + '</li>';
+  pintarMasivo();
+  pintarPanelIA();
 }
 
 const campo = (id, nombre, valor, extra) => '<label class="oi-campo">' + nombre + '<input type="text" id="cat-f-' + id + '" autocomplete="off" value="' + esc(valor == null ? '' : valor) + '" ' + (extra || '') + '></label>';
@@ -116,7 +153,7 @@ function pintar() {
     const fila = (n, valor) => '<div><dt>' + n + '</dt><dd>' + esc(valor || '—') + '</dd></div>';
     $('#cat-t').textContent = nombreVehiculo(x);
     cuerpo.innerHTML = etiqueta(x) + (x.validado ? '' : '<p class="oi-espera">Este dato todavía no se puede usar como cierto.</p>') +
-      '<dl class="oi-datos">' + fila('Marca', x.marca) + fila('Modelo', x.modelo) + fila('Generación', x.generacion) + fila('Años', rangoDe(x)) + fila('Otros nombres', (x.alias || []).join(', ')) + fila('Notas', x.notas) + '</dl>' +
+      '<dl class="oi-datos">' + fila('Marca', x.marca) + fila('Modelo', x.modelo) + fila('Generación', x.generacion) + fila('Años', rangoDe(x)) + fila('Otros nombres', (x.alias || []).join(', ')) + fila('Notas', x.notas) + (x.evidencia ? fila('Respaldo', 'Confirmada por ' + ((x.evidencia && x.evidencia.piezas) || '?') + ' piezas de ' + ((x.evidencia && x.evidencia.personas) || '?') + ' personas') : '') + '</dl>' +
       '<h4>Historial</h4><ul class="cat-historial">' + (x.historial || []).slice().reverse().map(h => '<li><span>' + esc(h.cambio) + '</span><small>' + esc(new Date(h.fecha).toLocaleString('es-MX', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })) + ' · ' + esc(h.por) + '</small></li>').join('') + '</ul>' +
       (fallo ? '<p class="oi-error" role="alert">' + esc(fallo) + '</p>' : '');
     pie.innerHTML = '<button type="button" class="btn btn-secondary" data-cat="volver">Volver</button>' + (jefe
@@ -141,7 +178,7 @@ function pintar() {
   $('#cat-t').textContent = 'Catálogo de vehículos';
   const faltan = memoria ? EJEMPLOS.filter(e => !memoria.some(y => y.id === e.id || (norm(nombreVehiculo(y)) === norm(nombreVehiculo(e))))) : [];
   cuerpo.innerHTML = '<input type="search" class="search-box" id="cat-q" placeholder="Buscar: versa, aveo, 2020…" aria-label="Buscar vehículo" value="' + esc(q) + '">' +
-    '<p class="oi-espera">Solo lo <b>validado</b> se sugiere al recibir piezas.</p><ul class="cat-lista"></ul>' +
+    '<div class="cat-ia"></div><p class="oi-espera">Solo lo <b>validado</b> se sugiere al recibir piezas.</p><div class="cat-masivo"></div><ul class="cat-lista"></ul>' +
     (jefe && faltan.length ? '<button type="button" class="btn btn-secondary btn-sm" data-cat="ejemplos">Cargar los ' + faltan.length + ' ejemplos iniciales (sin validar)</button>' : '');
   pie.innerHTML = '<button type="button" class="btn btn-secondary" data-cat="actualizar">' + icono('refresh-cw', 16) + '<span>Actualizar</span></button>' +
     (u.edita ? '<button type="button" class="btn btn-primary" data-cat="nuevo">' + icono('plus', 16) + '<span>' + (jefe ? 'Agregar vehículo' : 'Proponer vehículo') + '</span></button>' : '');
@@ -179,7 +216,18 @@ function alTocar(e) {
   if (accion === 'volver') { vista = vista.tipo === 'forma' && vista.id ? { tipo: 'ficha', id: vista.id } : { tipo: 'lista' }; fallo = ''; return pintar(); }
   if (accion === 'nuevo') { vista = { tipo: 'forma', inicial: {} }; fallo = ''; return pintar(); }
   if (accion === 'editar') { vista = { tipo: 'forma', id: vista.id }; fallo = ''; return pintar(); }
-  if (accion === 'actualizar') return cargarYPintar(true);
+  if (accion === 'actualizar') { if (esDireccion(u)) cargarPanelIA(); return cargarYPintar(true); }
+  if (accion === 'validarTodas') {
+    const lista = porValidarVisibles();
+    if (!lista.length || !esDireccion(u)) return;
+    if (!window.confirm('¿Validar las ' + lista.length + ' que se ven?\n\n' + lista.slice(0, 12).map(x => '• ' + nombreVehiculo(x) + ' ' + rangoDe(x)).join('\n') + (lista.length > 12 ? '\n• …y ' + (lista.length - 12) + ' más' : '') + '\n\nSolo valida si ya revisaste que los años son correctos. Desde ahora se sugieren al recibir piezas.')) return;
+    return conCandado(b, async () => {
+      let hechas = 0;
+      for (const x of lista) { await cambiar(x.id, 'validar', null); hechas++; }
+      avisar(hechas + (hechas === 1 ? ' vehículo validado' : ' vehículos validados'), 'success');
+      pintar();
+    });
+  }
   if (accion === 'ejemplos') {
     return conCandado(b, async () => {
       for (const ej of EJEMPLOS.filter(x => !(memoria || []).some(y => y.id === x.id || norm(nombreVehiculo(y)) === norm(nombreVehiculo(x))))) {
@@ -221,6 +269,7 @@ export function abrirCatalogo({ proponer } = {}) {
   pintar();
   window.openModal(v.id);
   cargarYPintar(false);
+  if (esDireccion(quien())) cargarPanelIA();
 }
 
 if (typeof window !== 'undefined') window.mayaCatalogo = { abrir: abrirCatalogo, cargar: cargarCatalogo };

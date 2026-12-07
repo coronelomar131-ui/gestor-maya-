@@ -86,7 +86,7 @@ function resolver(lista, d) {
     if (d.anios && una) aviso = 'Ojo: el catálogo validado dice ' + como(una) + ' y el año capturado es ' + rango({ anioDesde: d.anios.desde, anioHasta: d.anios.hasta }) + '.';
     else if (d.marca && validas.length && !deMarca.length) aviso = 'Ojo: ' + duda;
   }
-  return { entrada, duda, aviso, nueva: !todas.length };
+  return { entrada, duda, aviso, nueva: !todas.length, validas: validas.length };
 }
 
 // Deja una entrada propuesta (validado: false) para que Dirección la revise. Nunca cambia una que ya exista
@@ -99,10 +99,23 @@ async function proponer(u, a) {
   const id = 'prop_' + crypto.createHash('sha1').update(JSON.stringify([palabras(marca), palabras(modelo + ' ' + generacion), anioDesde, anioHasta])).digest('hex').slice(0, 20);
   const ahora = Date.now(), por = u.nombre || u.email || 'Usuario';
   const alias = [].concat(a.alias || []).map(x => limpio(x, 60)).filter(Boolean).slice(0, 10);
-  const creada = await fb().crear(COL, id, { marca, modelo, generacion, alias, anioDesde, anioHasta, validado: false, activo: true, notas: limpio(a.notas, 300),
-    historial: [{ fecha: ahora, por, cambio: 'Propuesta por ' + por + ' (falta validar)' }].slice(-MAX_HISTORIAL), creadoEn: ahora, actualizadoEn: ahora, actualizadoPor: por });
+  // origen 'aprendido': la propuso el sistema al ver piezas confirmadas de forma consistente (siempre sin validar)
+  const aprendido = a.origen === 'aprendido';
+  const extra = aprendido ? { origen: 'aprendido', evidencia: { piezas: Number(a.evidencia && a.evidencia.piezas) || 0, personas: Number(a.evidencia && a.evidencia.personas) || 0 } } : {};
+  const creada = await fb().crear(COL, id, Object.assign({ marca, modelo, generacion, alias, anioDesde, anioHasta, validado: false, activo: true, notas: limpio(a.notas, 300),
+    historial: [{ fecha: ahora, por, cambio: aprendido ? 'Propuesta automática: aprendida de piezas confirmadas (falta validar)' : 'Propuesta por ' + por + ' (falta validar)' }].slice(-MAX_HISTORIAL), creadoEn: ahora, actualizadoEn: ahora, actualizadoPor: por }, extra));
   olvidar();
   return { id, creada, validado: false };
+}
+
+// Una propuesta que ya estaba (sin validar) y que ahora las piezas confirmadas respaldan: se le anota la evidencia. Nunca la valida
+async function anotarEvidencia(id, ev) {
+  const ahora = Date.now();
+  const r = await fb().modificar(COL, id, d => (d.validado === true || d.activo === false || d.evidencia ? null : {
+    evidencia: { piezas: Number(ev.piezas) || 0, personas: Number(ev.personas) || 0 },
+    historial: (d.historial || []).concat({ fecha: ahora, por: 'Aprendido de las piezas', cambio: 'Confirmada por ' + ev.piezas + ' piezas de ' + ev.personas + ' personas (falta validar)' }).slice(-MAX_HISTORIAL), actualizadoEn: ahora }));
+  olvidar();
+  return !!r;
 }
 
 async function consultar(texto) {
@@ -117,4 +130,4 @@ async function consultar(texto) {
   };
 }
 
-module.exports = { COL, SEMILLA, VIGENCIA_MS, leer, olvidar, resolver, proponer, consultar, rango, contiene };
+module.exports = { COL, SEMILLA, VIGENCIA_MS, leer, olvidar, resolver, proponer, anotarEvidencia, consultar, rango, contiene };

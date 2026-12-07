@@ -89,8 +89,9 @@ export const TUTORIALES = {
     titulo: 'Checador',
     pasos: [
       { el: '.chk-principal', titulo: 'Checa estando en la oficina', texto: 'Toca el botón grande al llegar y al salir. La hora la pone el sistema y la ubicación solo se revisa en ese momento.' },
+      { el: '.chk-probar', titulo: 'Probar mi conexión', texto: 'Si no te deja checar, tócalo: te dice en verde o rojo qué falta (ubicación, wifi, teléfono, cámara) y cómo arreglarlo. No toma foto ni registra nada.' },
       { el: '.chk-historial', titulo: 'Tu historial', texto: 'Aquí ves tus últimos días. Si se te olvidó checar o algo salió mal, pide a Dirección una corrección.' },
-      { el: '.chk-pestanas', titulo: 'Dirección', texto: 'En <b>Hoy</b> ves quién llegó y quién falta; en <b>Reporte</b>, un rango de fechas y su Excel; en <b>Ajustes</b>, la oficina, los horarios y los teléfonos.' }
+      { el: '.chk-pestanas', titulo: 'Dirección', texto: 'En <b>Hoy</b> ves quién llegó y quién falta; en <b>Reporte</b>, un rango de fechas y su Excel; en <b>Ajustes</b>, la oficina, los horarios, los teléfonos y quién checa sin candado de wifi. Lo tuyo lo cambia otra persona que administre.' }
     ]
   },
 
@@ -250,7 +251,7 @@ export const TUTORIALES = {
   usuarios: {
     titulo: 'Usuarios',
     pasos: [
-      { el: '[onclick*="modal-usuario"]', titulo: 'Nuevo usuario', texto: 'Da de alta a alguien del equipo con su rol: <b>admin</b>, <b>vendedor</b> o <b>almacén</b>. Cada rol ve solo sus módulos.' },
+      { el: '[onclick*="modal-usuario"]', titulo: 'Nuevo usuario', texto: 'Da de alta a alguien del equipo con su rol: <b>Vendedor</b>, <b>Almacén</b>, <b>Entregas</b>, <b>Facturación</b>, <b>Dirección</b> o <b>Solo checador</b> (para quien no usa el sistema: entra y solo ve el Checador). Cada rol ve solo sus módulos.' },
       { el: '#users-body', titulo: 'Tu equipo', texto: 'Quién tiene acceso y con qué rol.' }
     ]
   },

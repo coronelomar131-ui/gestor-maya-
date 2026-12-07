@@ -41,6 +41,7 @@ async function abrir() {
   // 1) Sesión iniciada (la app muestra #app cuando entra)
   const conSesion = await esperar(() => { const a = document.getElementById('app'); return a && getComputedStyle(a).display !== 'none' && typeof window[f.fn] === 'function'; }, 10 * 60 * 1000);
   if (!conSesion) return;
+  if (window.mayaRoles && window.mayaRoles.soloChecador(window.currentRole)) { aviso('Tu cuenta es solo para el Checador.', 'info'); return quitarParametro(); }
   aviso('Preparando el PDF de la ' + f.nombre + '…', 'info');
   // 2) Que el registro ya esté en los datos de la app (las notas de entrega y cotizaciones se leen en tiempo real)
   if (f.lista) {

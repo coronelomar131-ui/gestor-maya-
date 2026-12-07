@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { fb } = require('./firebase');
 const wa = require('./whatsapp');
 const datos = require('./datos');
+const { soloChecador } = require('../public/diseno/roles.js');
 
 // Un documento por persona con sus últimos 30 avisos: la campanita escucha un solo documento (1 lectura por aviso)
 const AVISOS = 'avisos_usuario';
@@ -114,6 +115,8 @@ function haceCuanto(ts) {
 // ── Un aviso para una persona: campanita + WhatsApp según sus preferencias ──
 // tipo: 'resumen' | 'momento' | 'alarma'. Las alarmas las pidió la persona, así que siempre llegan.
 async function avisar(persona, aviso, meta) {
+  // "Solo checador" no recibe nada del negocio: ni campanita ni WhatsApp
+  if (soloChecador(persona.rol)) return { para: persona.nombre || persona.email, omitido: 'solo checador' };
   const p = prefs(persona);
   if (aviso.tipo === 'resumen' && !p.resumen) return { omitido: 'resumen apagado' };
   if (aviso.tipo === 'momento' && !p.momento) return { omitido: 'avisos al momento apagados' };
@@ -135,7 +138,7 @@ async function avisar(persona, aviso, meta) {
 // El vendedor de una nota es texto libre ("Daniel"): se compara con el nombre de cada usuario
 function esVendedor(persona, vendedor) {
   const v = norm(vendedor), n = norm(persona.nombre);
-  if (!v || !n) return false;
+  if (!v || !n || soloChecador(persona.rol)) return false;
   if (v === n) return true;
   const pv = v.split(' ')[0], pn = n.split(' ')[0];
   return pv.length >= 3 && pv === pn;
@@ -390,6 +393,7 @@ async function crearRecordatorio(usuario, a, ahora = Date.now()) {
     if (!hallados.length) return { error: true, texto: 'No encontré a "' + a.para + '" en el equipo.' };
     if (hallados.length > 1) return { error: true, texto: 'Hay varias personas que coinciden con "' + a.para + '": ' + hallados.map(u => u.nombre || u.email).join(', ') + '. ¿A cuál?' };
     para = hallados[0];
+    if (soloChecador(para.rol)) return { error: true, texto: (para.nombre || para.email) + ' tiene el rol "Solo checador": no usa el sistema y no le llegan alarmas.' };
   }
   const otro = uidDe(para) !== uidDe(usuario);
   const id = await fb().agregar(RECORDATORIOS, {

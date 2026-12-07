@@ -22,6 +22,8 @@ const hace = t => {
   return new Date(t).toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }) + ', ' + new Date(t).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
 };
 
+const soloChecador = rol => !!(window.mayaRoles && window.mayaRoles.soloChecador(rol));
+
 // ── Latido de esta sesión ──
 let uid = null, timer = null;
 const dispositivo = () => (matchMedia('(max-width: 760px)').matches || /Android|iPhone|iPad/i.test(navigator.userAgent) ? 'teléfono' : 'computadora');
@@ -35,7 +37,8 @@ function latir(visible) {
 }
 function arrancar() {
   const u = window.auth && window.auth.currentUser;
-  if (!u || !window.db || !window.currentRole) return false;
+  // "Solo checador" no aparece en "Equipo en línea" ni escribe su presencia
+  if (!u || !window.db || window.mayaPerfilUid !== u.uid || soloChecador(window.currentRole)) return false;
   uid = u.uid;
   latir(!document.hidden);
   timer = setInterval(() => { if (!document.hidden) latir(true); }, CADA);
@@ -82,7 +85,7 @@ function pintar() {
     const tarjeta = $('.table-card', mod);
     mod.insertBefore(caja, tarjeta || null);
   }
-  const usuarios = ((window.data && window.data.usuarios) || []).filter(u => u.uid);
+  const usuarios = ((window.data && window.data.usuarios) || []).filter(u => u.uid && !soloChecador(u.rol));
   const filas = usuarios.map(u => ({ u, p: presencias[u.uid], e: estadoDe(presencias[u.uid]) }))
     .sort((a, b) => a.e.orden - b.e.orden || ((b.p && b.p.gestor) || 0) - ((a.p && a.p.gestor) || 0));
   const enLinea = filas.filter(f => f.e.orden === 0).length;

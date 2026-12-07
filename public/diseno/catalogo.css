@@ -31,3 +31,10 @@
 .rec-del-catalogo small { color: var(--m-verde); font-weight: 700; }
 .rec-del-catalogo b { font-size: 18px; overflow-wrap: anywhere; }
 .rec-duda { margin: 0; padding: 10px 12px; border-radius: 12px; background: rgba(245, 185, 66, 0.14); border: 1px solid rgba(245, 185, 66, 0.5); font-size: 14px; }
+/* Cómo va la IA (solo Dirección) */
+.cat-ia { margin: 8px 0; padding: 10px 12px; border-radius: 12px; background: var(--m-relleno); border: 1px solid var(--m-panel-borde); }
+.cat-ia h4 { margin: 0 0 4px; }
+.cat-ia h4 small { color: var(--m-texto-3); font-weight: 400; }
+.cat-ia p { margin: 4px 0; }
+.cat-ia ul { margin: 4px 0; padding-left: 18px; }
+.cat-masivo { margin: 6px 0; }

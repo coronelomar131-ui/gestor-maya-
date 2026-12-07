@@ -15,6 +15,7 @@ const reporte = require('../mcp/reporte');
 const acceso = require('../mcp/acceso');
 const grupo = require('../mcp/grupo');
 const mercadolibre = require('../mcp/mercadolibre');
+const { soloChecador } = require('../public/diseno/roles.js');
 
 const EVENTOS = ['nota_nueva', 'etapa', 'factura', 'pago'];
 const hoyCDMX = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
@@ -26,7 +27,7 @@ function cuerpo(req) {
 }
 
 async function resumenDiario(solo) {
-  const equipo = (await fb().leerColeccion('usuarios')).filter(u => (!solo || u.whatsapp10 === solo) && avisos.prefs(u).resumen);
+  const equipo = (await fb().leerColeccion('usuarios')).filter(u => (!solo || u.whatsapp10 === solo) && !soloChecador(u.rol) && avisos.prefs(u).resumen);
   if (!equipo.length) return { enviados: 0, motivo: solo ? 'Ese número no está registrado o tiene el resumen apagado' : 'Nadie con el resumen prendido' };
   const ctx = await avisos.contextoDiario();
   const plantilla = String(process.env.WHATSAPP_PLANTILLA_REPORTE || '').trim();
@@ -49,6 +50,7 @@ module.exports = async (req, res) => {
   if (req.method === 'POST' && d.evento) {
     const usuario = await acceso.porToken(req);
     if (!usuario) return res.status(401).json({ ok: false, error: 'Inicia sesión de nuevo' });
+    if (soloChecador(usuario.rol)) return res.status(403).json({ ok: false, error: 'Tu cuenta es solo para el Checador' });
     // Facturación en el gestor: revisión con IA de las notas que eligió el emparejador (no guarda nada)
     if (d.evento === 'factura_revisar') {
       const facturacion = require('../mcp/facturacion');

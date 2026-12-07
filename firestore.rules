@@ -2,14 +2,20 @@
 // Cómo pegarlas, probarlas y regresar atrás: docs/PERMISOS_FIREBASE.md (ahí están también las de Nivel 2, por rol).
 // Las funciones del servidor (api/ y mcp/) usan firebase-admin y no pasan por estas reglas.
 //
-// Qué hacen: exigen sesión, cierran al navegador los tokens y datos del servidor, y nadie puede cambiarse su rol.
+// Qué hacen: exigen sesión, cierran al navegador los tokens y datos del servidor, nadie puede cambiarse su rol y le
+// niegan todo lo del negocio a las cuentas "Solo checador".
 // Lo que NO pueden hacer todavía: distinguir quién es administrador (para eso es el Nivel 2).
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function sesion() {
+    function conCuenta() {
       return request.auth != null;
+    }
+    // Sesión de alguien que usa el sistema. A las cuentas "Solo checador" el servidor les pone la marca soloChecador en
+    // la cuenta; viaja dentro de su sesión, así que revisarla no gasta lecturas. Las demás cuentas no la traen.
+    function sesion() {
+      return conCuenta() && request.auth.token.get('soloChecador', false) != true;
     }
     // Campos que cambia esta escritura
     function cambios() {
@@ -23,7 +29,7 @@ service cloud.firestore {
         'usuarios', 'roles', 'config',
         'ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens',
         'papelera', 'pepito_conversacion', 'pepito_uso', 'ordenes', 'recordatorios',
-        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones',
+        'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones', 'pepito_vision_uso', 'pepito_vision_cache', 'ia_modelos', 'ia_estado',
         'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'
       ]);
     }
@@ -38,7 +44,8 @@ service cloud.firestore {
 
     // ── Usuarios ──
     match /usuarios/{id} {
-      allow read: if sesion();
+      // "Solo checador" lee nada más su propio perfil (la app lo necesita para saber su rol)
+      allow read: if sesion() || (conCuenta() && resource.data.uid == request.auth.uid);
       // Las altas las hace el servidor. La app solo crea el perfil propio de una cuenta antigua que no lo tenía.
       // Quien ya tiene su copia en roles/{uid} ya tiene perfil: no puede crearse otro.
       // Para cerrar también esto (ver la guía antes): cambiar toda la condición por  if false
@@ -56,7 +63,7 @@ service cloud.firestore {
 
     // Copia del rol para el Nivel 2: solo la escribe el servidor
     match /roles/{uid} {
-      allow read: if sesion() && request.auth.uid == uid;
+      allow read: if conCuenta() && request.auth.uid == uid;
       allow write: if false;
     }
 
@@ -71,7 +78,7 @@ service cloud.firestore {
       allow create: if sesion();
     }
 
-    // ml_tokens, mcp_*, pepito_fotos, pepito_recepciones y checador_* no tienen ningún permiso: cerrados al navegador
+    // ml_tokens, mcp_*, pepito_fotos, pepito_recepciones, pepito_vision_*, ia_* y checador_* no tienen ningún permiso: cerrados al navegador
     // (las asistencias y las fotos del checador solo las lee y escribe el servidor)
   }
 }

@@ -5,6 +5,7 @@
 process.env.TZ = 'America/Mexico_City';
 const pepito = require('../mcp/pepito');
 const acceso = require('../mcp/acceso');
+const { soloChecador } = require('../public/diseno/roles.js');
 
 function cuerpo(req) {
   if (req.body && typeof req.body === 'object') return req.body;
@@ -14,9 +15,37 @@ function cuerpo(req) {
 module.exports = async (req, res) => {
   if (req.method === 'GET') return res.status(200).json({ activo: pepito.activo(), modelo: pepito.activo() ? pepito.MODELO : null });
   if (req.method !== 'POST') return res.status(405).json({ error: 'Usa POST' });
+  if (cuerpo(req).accion === 'sugerir_foto') {
+    // "Sugerir con IA" de Recibir pieza (mcp/vision-pieza.js). Sin llave o con falla de la IA no es error: la app sigue a mano
+    const usuario = await acceso.porToken(req);
+    if (!usuario) return res.status(401).json({ error: 'Inicia sesión de nuevo' });
+    if (soloChecador(usuario.rol)) return res.status(403).json({ error: 'Tu cuenta es solo para el Checador' });
+    try {
+      const r = await require('../mcp/vision-pieza').sugerir(usuario, cuerpo(req));
+      if (r.error) return res.status(r.status || 400).json({ error: r.error });
+      return res.status(200).json(r);
+    } catch (e) {
+      console.error('sugerir_foto:', e);
+      return res.status(200).json({ disponible: false, motivo: 'La IA no pudo ahora. Sigue a mano.' });
+    }
+  }
+  if (['aprender', 'ia_anios', 'ia_resumen'].includes(cuerpo(req).accion)) {
+    // Memoria de la IA (mcp/aprendizaje.js): no gasta llamadas a Claude; solo lee o escribe 1-2 documentos chicos
+    const usuario = await acceso.porToken(req);
+    if (!usuario) return res.status(401).json({ error: 'Inicia sesión de nuevo' });
+    if (soloChecador(usuario.rol)) return res.status(403).json({ error: 'Tu cuenta es solo para el Checador' });
+    try {
+      const r = await require('../mcp/aprendizaje').atender(usuario, cuerpo(req));
+      return res.status(r.status).json(r.json);
+    } catch (e) {
+      console.error('ia:', e);
+      return res.status(200).json({ aprendido: false, sugerencia: null });
+    }
+  }
   if (!pepito.activo()) return res.status(503).json({ error: 'Pepito todavía no tiene la API de Claude configurada (ANTHROPIC_API_KEY en Vercel).' });
   const usuario = await acceso.porToken(req);
   if (!usuario) return res.status(401).json({ error: 'Inicia sesión de nuevo' });
+  if (soloChecador(usuario.rol)) return res.status(403).json({ error: 'Tu cuenta es solo para el Checador' });
   const d = cuerpo(req);
   try {
     if (d.propuesta) return res.status(200).json(await pepito.resolverPropuesta(usuario, String(d.propuesta), d.confirmar === true, 'gestor'));

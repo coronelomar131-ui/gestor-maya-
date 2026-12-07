@@ -250,3 +250,12 @@
   #rec-impresion .et-pagina { break-inside: avoid; page-break-inside: avoid; }
   #rec-impresion .et-pagina:not(:last-child) { break-after: page; page-break-after: always; }
 }
+/* "Sugerir con IA": se ve distinto de lo elegido a mano y se confirma con un toque */
+.rec-ia { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 68px; padding: 10px 14px; margin-bottom: 4px; cursor: pointer; text-align: left; border-radius: var(--m-r); border: 2px dashed var(--m-ambar); background: rgba(245, 185, 66, 0.1); color: var(--m-niebla); font-family: var(--m-f-texto); }
+.rec-ia span { display: grid; }
+.rec-ia b { font-size: 20px; }
+.rec-ia small { color: var(--m-ambar); font-weight: 700; }
+.rec-ia em { font-style: normal; font-weight: 700; color: var(--m-ambar); white-space: nowrap; }
+.rec-ia-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; }
+.rec-ia-nota { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 8px; padding: 10px 12px; border-radius: 12px; background: rgba(245, 185, 66, 0.1); color: var(--m-texto-2); font-size: 14px; }
+.rec-ia-tag { font-style: normal; font-size: 11px; font-weight: 800; padding: 1px 6px; margin-left: 6px; border-radius: 8px; border: 1px solid var(--m-ambar); color: var(--m-ambar); vertical-align: middle; }

@@ -8,6 +8,8 @@ Esta guía explica cómo usar los módulos nuevos del gestor (https://gestor-may
 2. **Dar de alta a quien factura** (por ejemplo Geraldine): *Usuarios → + Nuevo usuario → Rol: "Facturación y cobranza"*.
    Ese rol ve: Resumen, Oficina, Pepito, Seguimiento, Facturación, Cobranza, Notas, Ventas, Clientes y Documentos.
    Si ya tiene cuenta, un admin puede cambiarle el rol en Usuarios.
+   Para quien no usa el sistema elige el rol **"Solo checador"**: entra con su cuenta y solo ve el Checador (nada de ventas,
+   precios ni clientes). Si ya tenía cuenta, después del cambio debe cerrar sesión y volver a entrar.
 3. **Poner los días de crédito de cada cliente**: se piden la primera vez que subes una factura de ese cliente
    (campo "Días de crédito") o en *Cobranza → "Poner días de crédito"* junto al nombre del cliente. 0 = contado.
 4. **Apagar el registro abierto en Firebase** (si no se ha hecho): consola de Firebase → Authentication → Settings →
@@ -113,7 +115,94 @@ Con el MCP ya puede responder, además de ventas y notas:
 
 Para guardar algo, Pepito primero dice qué va a guardar y espera confirmación.
 
-## 8. Dónde se guarda cada cosa (Firebase)
+## 8. Checador con varias oficinas
+
+Cada oficina tiene nombre, ubicación, radio, precisión del GPS y su wifi. La que ya estaba configurada es la
+**Oficina principal** (se le puede cambiar el nombre) y todos checan ahí mientras no se diga otra cosa. No hay que
+volver a configurar nada ni religar teléfonos.
+
+**Cómo reconoce el wifi:** el sistema no ve el nombre de la red. Reconoce el internet por el que sales cuando estás
+conectado a ese wifi. Por eso se registra estando ahí, y si el proveedor de internet lo cambia hay que registrarlo de
+nuevo (la gente verá "conéctate al wifi de..." aunque ya esté conectada). En la pantalla cada wifi sale con nombre y
+si coincide con donde estás; los números quedan plegados en **Detalle técnico**.
+
+**iPhone y VPN.** El iPhone puede esconder por dónde sale a internet y entonces el wifi no se reconoce. En cada
+teléfono que vaya a checar:
+
+1. **Configuración** (Ajustes) > **Wi-Fi** > **(i)** de la red del trabajo > apagar **Limitar rastreo de dirección
+   IP**. En cada red del trabajo (la de 5G y la de 2G).
+2. Si sigue: Configuración > tu nombre > **iCloud** > **Relay privado** > apagar.
+3. Apagar cualquier VPN (también la app WARP de Cloudflare).
+
+El checador no deja registrar como wifi de oficina una salida de Relay privado (ni las otras de esos mismos bloques de
+Akamai, Cloudflare y Fastly). Si ya había una guardada, la marca en rojo, no la toma en cuenta y se puede quitar. Otras
+VPN no se reconocen: antes de registrar, apágalas.
+
+**Probar mi conexión** (botón en Checador, para cualquiera): dice en verde o rojo ubicación, wifi, teléfono y cámara,
+con qué hacer. No toma foto ni registra nada. Máximo 5 pruebas cada 10 minutos y 20 al día.
+
+**Computadora fija (opcional).** Si el internet de una oficina cambia seguido: alguien de Dirección, sentado en una
+computadora que siempre se queda ahí y conectada a su internet, toca en esa oficina **Esta es la computadora fija de
+esta oficina**. Mientras tenga el gestor abierto con la sesión de quien la marcó, revisa cada 20 minutos y reemplaza
+solo el wifi que ella puso.
+
+- No cambia nada (y avisa en **Hoy**) si su ubicación no está en la oficina (se le da hasta 100 m extra y precisión
+  de ±200 m), si es Relay o VPN conocida, si es el internet de otra oficina o si ya hubo 4 cambios ese día.
+- **Dejar de usarla** la desmarca; el wifi que tenía se queda guardado como puesto a mano. Quitar ese wifi también la
+  desmarca. Si se borran los datos del navegador hay que marcarla otra vez.
+- Riesgo que queda: la ubicación de una computadora se puede falsear con conocimientos; quien use esa computadora con
+  la sesión abierta o la tenga muy cerca de la oficina podría cambiar el wifi; si en la oficina se conecta a los datos
+  de un celular, tomaría ese internet. No usar una laptop que se va a casa.
+
+En **Hoy**, **Quién intentó y no pudo** dice el motivo y qué hacer. Ahí también sale, por 3 días, cuando alguien marca
+o quita una computadora fija, cuando ella cambia el wifi y cuando no pudo (incluido otro aparato que quiso hacerse
+pasar por ella).
+
+**Agregar otra oficina** (Checador > Ajustes):
+
+1. **Agregar oficina** y ponerle nombre.
+2. Estando físicamente allá, con el teléfono y conectado a **ese wifi** (no con datos): **Usar mi ubicación actual** y
+   **Registrar el wifi de esta oficina**. Solo lo puede hacer alguien de Dirección que administre el checador, y
+   tiene que estar allá.
+3. Ya registrada, en **Oficina de cada quien** marcar a quién le toca (una, varias o **Todas**) y **Guardar ajustes**.
+   Si se asigna antes de registrarla, esa persona no puede checar hasta que la oficina tenga lo que se exige.
+
+- Para checar, la ubicación y el wifi (lo que se exija) tienen que ser de **la misma** oficina de esa persona.
+- Una oficina a la que le falte la ubicación, o el wifi cuando se exige, no deja checar ahí; Ajustes lo avisa en rojo.
+- Si el wifi todavía no se exige, se activa solo cuando todas las oficinas con gente tienen el suyo.
+- Una misma dirección de internet no se puede registrar en dos oficinas.
+- Al quitar una oficina, quien solo era de ella pasa a la principal. La principal no se quita.
+- En **Hoy**, **Reporte** y el Excel se ve en qué oficina checó cada quien.
+
+**Sin candado de wifi (por persona).** Para alguien de confianza a quien no se le pueda pedir el wifi: *Checador >
+Ajustes > Sin candado de wifi*, marcar a la persona y **Guardar ajustes**. Se decide por persona, no por tipo de
+teléfono ni navegador.
+
+- Se le sigue pidiendo la ubicación, su teléfono y la foto (lo que esté activado). Solo se le quita el wifi.
+- Lo que cheque fuera del wifi de su oficina dice **sin wifi** en **Hoy**, **Reporte** y el Excel (solo Dirección).
+- En el historial queda quién lo puso o lo quitó. **Probar mi conexión** le dice que no se le pide el wifi.
+- No se puede usar si la ubicación no se exige: nadie se queda sin ninguna prueba de dónde checa.
+
+**Nadie se beneficia a sí mismo.** Quien administra el checador no puede corregir, justificar ni agregar sus propios
+registros, ni ponerse o quitarse «sin candado de wifi», cambiarse en «quién checa», liberar su teléfono o cambiarse de
+oficina. Lo tiene que hacer **otra** persona que administre.
+
+- Si de verdad solo hay una persona que administra, sí puede, y queda marcado como **se lo hizo a sí mismo** en el
+  historial, en **Hoy** (7 días), en **Reporte** y en el Excel.
+- Cambiarle el rol o dar de baja a la otra persona no cuenta como quedarse solo: sigue en la lista. Si se quita a
+  alguien de «Quién administra», durante 62 días nadie puede cambiar lo suyo aunque se quede solo (salvo que haya otra
+  persona que administre y lo haga).
+- Los ajustes generales sí se pueden cambiar, pero si facilitan checar a quien los cambia (apagar la foto o un candado,
+  hora de entrada más tarde, más tolerancia, quitar días laborales, más radio, mover la ubicación, agregar un wifi,
+  borrar antes las fotos o quitar a otro administrador) salen marcados en **Hoy**, **Reporte** y **Ajustes**.
+- También sale marcado agregar a alguien a «Quién administra», y reactivar con contraseña nueva la cuenta de alguien
+  que está en esa lista.
+- Esas marcas se guardan 62 días aparte del historial normal y no hay botón para borrarlas. Caben 300: si se llenan,
+  ya no se guarda ningún cambio que haya que marcar (no se borran las viejas para hacer lugar).
+- Límite: no se puede evitar que alguien con rol Dirección cree otra cuenta de Dirección, la agregue a «Quién
+  administra» o entre con la cuenta de otra persona. Revisen de vez en cuando quién está en esa lista.
+
+## 9. Dónde se guarda cada cosa (Firebase)
 
 | Dato | Dónde |
 |---|---|

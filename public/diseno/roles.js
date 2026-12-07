@@ -1,7 +1,7 @@
 // Roles del equipo de Maya Autopartes: UNA sola definición para la pantalla (qué módulos abre cada quien), el menú y
 // Pepito / MCP (qué herramientas tiene). Si cambia un rol, se cambia aquí y nada más.
 (function (raiz) {
-  // Lo que ve todo el equipo: las ventas y todo su seguimiento (de la nota al pago). Facturación y Cobranza son de consulta
+  // Lo que ve todo el equipo que usa el sistema (no el rol "Solo checador"): las ventas y todo su seguimiento (de la nota al pago). Facturación y Cobranza son de consulta
   // para quien no factura: subir facturas, registrar pagos y cancelarlas es de ACCIONES.facturar.
   const TODOS_VEN = ['pepito', 'checador', 'oficina', 'seguimiento', 'notas-entrega', 'ventas', 'busqueda-ventas', 'documentos', 'facturacion', 'cobranza'];
   const ROLES = {
@@ -29,6 +29,12 @@
       nombre: 'Facturación y cobranza (Geraldine)',
       descripcion: 'Ve todo igual que Dirección: ventas, notas, clientes, inventario, compras, Mercado Libre, envíos, reportes y finanzas. Factura en CONTPAQi y sube el XML (o se lo manda a Geraldine Bot), cobra y cancela notas con motivo. Lo único que no puede es dar accesos, cambiar la configuración ni borrar registros.',
       modulos: '*sin-admin'
+    },
+    checador: {
+      nombre: 'Solo checador',
+      descripcion: 'Para quien no usa el sistema: entra con su cuenta y solo ve el Checador, para marcar su entrada y su salida. No ve ventas, precios, clientes ni nada del negocio, y no usa Pepito ni recibe avisos.',
+      modulos: ['checador'],
+      soloChecador: true // sin datos del negocio en ningún lado: pantalla, reglas, avisos, Pepito, WhatsApp y Claude
     }
   };
   const LISTA = Object.keys(ROLES);
@@ -41,6 +47,9 @@
     if (r.modulos === '*sin-admin') return !SOLO_DIRECCION.includes(modulo);
     return r.modulos.includes(modulo);
   };
+
+  // Rol sin acceso al negocio: la app no le carga nada y el servidor no le da herramientas, avisos ni datos
+  const soloChecador = rol => Object.prototype.hasOwnProperty.call(ROLES, rol) && !!ROLES[rol].soloChecador;
 
   // Permisos de Pepito / MCP por área (herramientas): se derivan de los módulos, más lo que solo se consulta
   const AREAS = {
@@ -80,7 +89,7 @@
   const ACCIONES = { facturar: ['admin', 'facturacion', AMPLIADO] };
   const puedeAccion = (rol, accion) => (ACCIONES[accion] || []).includes(rol);
 
-  const api = { AMPLIADO, NUNCA_FUERA_DE_ROL, ROLES, LISTA, TODOS_VEN, ACCIONES, puedeAccion, SOLO_DIRECCION, puedeModulo, PERMISOS_MCP, rolesDeArea, inicio };
+  const api = { soloChecador, AMPLIADO, NUNCA_FUERA_DE_ROL, ROLES, LISTA, TODOS_VEN, ACCIONES, puedeAccion, SOLO_DIRECCION, puedeModulo, PERMISOS_MCP, rolesDeArea, inicio };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else raiz.mayaRoles = api;
 })(typeof window !== 'undefined' ? window : globalThis);

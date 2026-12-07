@@ -9,6 +9,7 @@
 const { fb } = require('./firebase');
 const F = require('./checador-firma');
 const FOTO = require('./checador-foto');
+const { esRetransmision } = require('./checador-redes');
 
 const ZONA = 'America/Mexico_City';
 const AJUSTES = 'checador_ajustes', DIAS = 'checador_dias', MESES = 'checador_meses', PERSONAS = 'checador_personas';
@@ -18,6 +19,13 @@ const MAX_DIAS = 62;
 const MAX_INTENTOS_CODIGO = 8;
 const MAX_FOTOS_DIA = 8; // envíos con foto por persona al día (normalmente son 2): nadie puede llenar la base a propósito
 const MAX_RECHAZOS = 10; // intentos rechazados que se anotan cada 10 minutos
+const MAX_FALLAS = 5; // fallas que solo reporta el aparato: van en su propia cuenta
+const MAX_PRUEBAS = 5, MAX_PRUEBAS_DIA = 20; // "Probar mi conexión": cada 10 minutos y al día, por persona
+// Computadora fija: precisión que se le acepta (peor que la de un teléfono: no tiene GPS), margen extra sobre el radio,
+// cambios de wifi al día y cada cuánto se vuelve a anotar el mismo problema
+const PC_PRECISION = 200, PC_MARGEN = 100, PC_CAMBIOS_DIA = 4, PC_REPETIR = 12 * 3600000;
+const FALLAS_APARATO = ['permiso_ubicacion', 'sin_ubicacion', 'permiso_camara', 'sin_camara']; // fallas que solo ve el aparato
+const PRINCIPAL = 'principal', MAX_OFICINAS = 8, MAX_REDES = 6;
 // La salida solo depende del teléfono de cada quien: el código de pantalla (otro aparato) nunca se le pide
 const pideCodigo = (c, tipo) => !!c.requiere.qr && tipo !== 'salida';
 
@@ -77,8 +85,14 @@ function redDe(ip) {
 
 // ── Configuración ──
 const POR_DEFECTO = () => ({
+  oficinaNombre: 'Oficina principal', sucursales: [], asignadas: {},
   oficina: null, radio: 100, precisionMax: 100, requiere: { ubicacion: true, qr: false, telefono: true, red: false }, redes: [],
-  horaEntrada: '08:00', tolerancia: 10, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: []
+  horaEntrada: '08:00', tolerancia: 10, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: [],
+  computadoras: [], pcHist: [],
+  // Quién no necesita el wifi (por persona), quién se lo puso, quién dejó de administrar y lo que debe saltar a la vista
+  sinWifi: [], sinWifiDe: {}, exAdmins: [], marcas: [],
+  // Si a la primera oficina alguna vez se le quitó la ubicación o el wifi: volver a ponerlos ya no es estrenarlos
+  quitado: { punto: false, red: false }
 });
 const dondeAjustes = AJUSTES + '/general';
 
@@ -105,6 +119,81 @@ function anotar(c, quien, que, ahora) {
 const nuevaVersion = c => Math.max((Number(c.v) || 0) + 1, reloj());
 const sellarConfig = c => F.sellar(dondeAjustes, c);
 
+// ── Sin candado de wifi ──
+// Dirección lo decide persona por persona (nunca por tipo de teléfono ni navegador). Solo quita el wifi: lo demás se le
+// sigue pidiendo. Sin ubicación exigida no vale, para que nadie quede sin ninguna prueba de presencia
+const sinCandadoWifi = (c, uid) => !!c.requiere.ubicacion && (c.sinWifi || []).includes(uid);
+const reglasDe = (c, uid) => (sinCandadoWifi(c, uid) ? Object.assign({}, c, { requiere: Object.assign({}, c.requiere, { red: false }) }) : c);
+
+// ── Nadie se beneficia a sí mismo ──
+// Lo propio (sus registros, su wifi, si checa, su teléfono, su oficina) lo cambia OTRA persona que administre. Solo quien
+// de verdad es el único lo puede hacer, y queda marcado. Cuenta como "otra" cualquiera que siga en la lista, aunque le
+// hayan cambiado el rol o dado de baja: para eso hay que quitarla de la lista, y quitar a alguien frena lo propio un tiempo
+const ESPERA = MAX_DIAS * 86400000; // lo mismo que se puede corregir hacia atrás
+function porQueNoLoMio(c, uid, ahora, gente) {
+  const otros = c.admins.filter(u => u !== uid);
+  if (otros.length) {
+    const nombres = (gente || []).filter(u => otros.includes(u.uid)).map(u => u.nombre);
+    return 'Eso es tuyo y no lo puedes cambiar tú: pídeselo a otra persona que administre el checador' + (nombres.length ? ' (' + enLista(nombres, 'o') + ')' : '') + '.';
+  }
+  const quitados = (c.exAdmins || []).filter(x => x.uid !== uid && ahora - x.t < ESPERA);
+  if (!quitados.length) return '';
+  const hasta = local(Math.max(...quitados.map(x => x.t)) + ESPERA).fecha;
+  return 'Hace poco se quitó a ' + enLista([...new Set(quitados.map(x => x.nombre))]) + ' de quién administra el checador, así que todavía no puedes cambiar lo tuyo (hasta el ' + fechaCorta(hasta) + '). Agrega en Ajustes a otra persona que administre y pídeselo.';
+}
+const noPropio = mensaje => falla(403, mensaje, 'propio');
+// Lo marcado se guarda aparte del historial normal: llenar el historial con cambios cualquiera no lo borra. Tampoco se
+// empujan unas marcas a otras: al llegar al tope ya no se guarda nada que haya que marcar
+// tipo: 'yo' = se lo hizo a sí mismo; 'ojo' = ajuste general que afloja y que también le aplica a quien lo hizo;
+// 'rev' = cambió quién administra (o la contraseña de alguien que administra)
+const ENCABEZADO = { yo: 'SE LO HIZO A SÍ MISMO: ', ojo: 'OJO, afloja y también le aplica: ', rev: 'PARA REVISAR: ' };
+const MAX_MARCAS = 300;
+const marcasVigentes = (c, ahora) => (c.marcas || []).filter(m => ahora - m.t < ESPERA);
+const marcasLlenas = () => falla(429, 'Ya hay demasiados cambios marcados «para revisar» en los últimos ' + MAX_DIAS + ' días y no se borran para hacer lugar. No se guardó.', 'marcas');
+function marcar(c, quien, tipo, que, ahora, tope) {
+  const l = marcasVigentes(c, ahora);
+  if (l.length >= (tope || MAX_MARCAS)) throw marcasLlenas();
+  c.marcas = l.concat({ t: ahora, uid: quien.uid, por: quien.nombre, tipo, que: texto(que, 600) });
+  anotar(c, quien, ENCABEZADO[tipo] + que, ahora);
+}
+const vistaMarcas = l => l.slice().reverse().map(m => ({ fecha: local(m.t).fecha, hora: local(m.t).hora, por: m.por, tipo: m.tipo, que: m.que }));
+// Qué cambió de lo propio de quien guarda
+function loSuyo(antes, c, uid) {
+  const l = [];
+  const en = (x, k) => (x[k] || []).includes(uid);
+  const oficina = x => (x.asignadas[uid] === '*' ? '*' : oficinasPermitidas(x, uid).map(o => o.id).join());
+  if (en(antes, 'excluidos') !== en(c, 'excluidos')) l.push(en(c, 'excluidos') ? 'se quitó de «quién checa»' : 'se puso en «quién checa»');
+  if (en(antes, 'sinWifi') !== en(c, 'sinWifi')) l.push(en(c, 'sinWifi') ? 'se puso «sin candado de wifi»' : 'se quitó el «sin candado de wifi»');
+  if (oficina(antes) !== oficina(c)) l.push('cambió su oficina (ahora: ' + (c.asignadas[uid] === '*' ? 'todas' : nombresDe(oficinasPermitidas(c, uid))) + ')');
+  return l;
+}
+// Ajustes generales que, cambiados hacia lo fácil, le convienen a quien también checa
+function aflojado(antes, c, uid) {
+  const l = [];
+  if (antes.foto && !c.foto) l.push('apagó la foto al checar');
+  const NOMBRES = { ubicacion: 'la ubicación', telefono: 'un teléfono por persona', red: 'el wifi', qr: 'el código de pantalla' };
+  Object.keys(NOMBRES).forEach(k => { if (antes.requiere[k] && !c.requiere[k]) l.push('dejó de exigir ' + NOMBRES[k]); });
+  if (minutosDe(c.horaEntrada) > minutosDe(antes.horaEntrada)) l.push('hora de entrada más tarde (' + antes.horaEntrada + ' a ' + c.horaEntrada + ')');
+  if (c.tolerancia > antes.tolerancia) l.push('más tolerancia (' + antes.tolerancia + ' a ' + c.tolerancia + ' min)');
+  if (antes.dias.some(d => !c.dias.includes(d))) l.push('quitó días laborales');
+  if (c.fotoDias < antes.fotoDias) l.push('las fotos se borran antes (' + antes.fotoDias + ' a ' + c.fotoDias + ' días)');
+  const viejas = new Map(oficinasDe(antes).map(o => [o.id, o]));
+  oficinasPermitidas(c, uid).forEach(o => {
+    const v = viejas.get(o.id);
+    if (!v) return;
+    const quitado = (o.id === PRINCIPAL && antes.quitado) || {};
+    if (v.punto && o.punto && F.canon(v.punto) !== F.canon(o.punto)) l.push('movió la ubicación de ' + o.nombre);
+    if (v.punto && !o.punto) l.push('quitó la ubicación de ' + o.nombre);
+    // Estrenar otra oficina donde quien lo hace puede checar (con «Todas», podría registrarla en su casa), o volver a
+    // registrar la primera después de quitarla (sería moverla en dos pasos)
+    if (!v.punto && o.punto && (o.id !== PRINCIPAL || quitado.punto)) l.push('registró la ubicación de ' + o.nombre + ', donde puede checar');
+    if (o.radio > v.radio) l.push('más radio en ' + o.nombre + ' (' + v.radio + ' a ' + o.radio + ' m)');
+    if (o.precisionMax > v.precisionMax) l.push('acepta un GPS menos preciso en ' + o.nombre);
+    if ((v.redes.length || o.id !== PRINCIPAL || quitado.red) && o.redes.some(x => !v.redes.some(y => mismaRed(x.ip, y.ip)))) l.push('agregó un wifi a ' + o.nombre);
+  });
+  return l;
+}
+
 // Cambia la configuración en una transacción. fn(c) regresa false para no guardar
 async function cambiarConfig(fn) {
   let resultado = null, motivo = '';
@@ -120,6 +209,45 @@ async function cambiarConfig(fn) {
   if (motivo || !resultado) throw falla(409, 'La configuración del checador cambió por fuera del sistema. Dirección debe revisarla en Ajustes.', 'config');
   return resultado;
 }
+
+// ── Oficinas ──
+// La primera es la de siempre: sus datos siguen donde estaban (oficina, radio, precisionMax, redes), así lo ya guardado
+// vale igual sin volver a configurar. Las demás van en "sucursales". En "asignadas" solo aparece quien no es de la
+// principal: lista de oficinas, o '*' (todas, también las que se agreguen después)
+function oficinasDe(c) {
+  const primera = { id: PRINCIPAL, nombre: c.oficinaNombre || 'Oficina principal', punto: c.oficina || null, radio: c.radio, precisionMax: c.precisionMax, redes: c.redes || [] };
+  return [primera].concat((c.sucursales || []).map(s => ({ id: s.id, nombre: s.nombre, punto: s.punto || null, radio: s.radio, precisionMax: s.precisionMax, redes: s.redes || [] })));
+}
+const CAMPOS_PRINCIPAL = { nombre: 'oficinaNombre', punto: 'oficina', radio: 'radio', precisionMax: 'precisionMax', redes: 'redes' };
+// Cambia datos de UNA oficina; las demás ni se tocan
+function ponerEnOficina(c, id, datos) {
+  if (id === PRINCIPAL) Object.keys(datos).forEach(k => { c[CAMPOS_PRINCIPAL[k]] = datos[k]; });
+  else c.sucursales = c.sucursales.map(s => (s.id === id ? Object.assign({}, s, datos) : s));
+}
+function oficinaPorId(c, id) {
+  const o = oficinasDe(c).find(x => x.id === id);
+  if (!o) throw falla(400, 'Esa oficina ya no existe. Vuelve a abrir Ajustes.', 'oficina');
+  return o;
+}
+// En qué oficinas puede checar esa persona (nunca se queda sin ninguna)
+function oficinasPermitidas(c, uid) {
+  const todas = oficinasDe(c);
+  const a = Object.prototype.hasOwnProperty.call(c.asignadas || {}, uid) ? c.asignadas[uid] : null;
+  if (a === '*') return todas;
+  const suyas = todas.filter(o => Array.isArray(a) && a.includes(o.id));
+  return suyas.length ? suyas : [todas[0]];
+}
+const mismaRed = (a, b) => redDe(a) === redDe(b);
+// Las que sí valen como wifi: una de Relay privado o VPN guardada antes se queda a la vista, pero no cuenta
+const redesBuenas = o => o.redes.filter(r => !esRetransmision(r.ip));
+const conWifi = o => redesBuenas(o).length > 0;
+const tieneRed = (o, ip) => redesBuenas(o).some(r => mismaRed(r.ip, ip));
+const hayRedes = c => oficinasDe(c).some(conWifi);
+const hayGuardadas = c => oficinasDe(c).some(o => o.redes.length);
+// Oficinas donde alguien checa y que todavía no tienen wifi: exigirlo dejaría a esa gente sin poder checar
+const sinWifiEnUso = (c, gente) => oficinasDe(c).filter(o => !conWifi(o) && gente.some(u => !c.excluidos.includes(u.uid) && !sinCandadoWifi(c, u.uid) && oficinasPermitidas(c, u.uid).some(x => x.id === o.id)));
+const enLista = (nombres, nexo) => (nombres.length > 1 ? nombres.slice(0, -1).join(', ') + ' ' + (nexo || 'y') + ' ' + nombres[nombres.length - 1] : nombres[0] || '');
+const nombresDe = (l, nexo) => enLista(l.map(o => o.nombre), nexo);
 
 // ── Quién administra el checador ──
 // No basta con decir "admin" en la lista de usuarios (con reglas abiertas alguien podría ponérselo): la lista de quién
@@ -310,14 +438,55 @@ function leerUbicacion(u) {
   if (Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0) || precision < 0) return null;
   return { lat, lng, precision, edad };
 }
-function revisarUbicacion(c, ubic) {
-  if (!c.oficina) throw falla(409, 'Dirección todavía no registra la ubicación de la oficina.', 'sin_oficina');
+// Distancia a la más cercana de esas oficinas (null si ninguna tiene ubicación o no llegó la del teléfono)
+function cercana(lista, ubic) {
+  if (!ubic) return null;
+  return lista.filter(o => o.punto).map(o => ({ oficina: o, dist: metros(o.punto, ubic) })).sort((a, b) => a.dist - b.dist)[0] || null;
+}
+// En cuál oficina está: la ubicación y el wifi (lo que se exija) tienen que coincidir con LA MISMA de las suyas.
+// Los mensajes solo nombran las oficinas de esa persona
+const OCULTO = 'Tu aparato está escondiendo por dónde sale a internet (Relay privado de iCloud, "Limitar rastreo de dirección IP" o una VPN) y así no se reconoce el wifi.';
+function revisarLugar(c, mias, ubic, ip) {
+  const exige = c.requiere;
+  const enRed = exige.red ? mias.filter(o => tieneRed(o, ip)) : mias;
+  const oculto = exige.red && esRetransmision(ip);
+  const faltaWifi = lista => {
+    const malas = lista.filter(o => o.redes.length); // tienen algo guardado, pero no sirve
+    return falla(409, malas.length ? 'El wifi guardado de ' + nombresDe(malas) + ' no sirve (es de Relay privado o VPN) y Dirección tiene que registrarlo de nuevo. Avísale.'
+      : 'Dirección todavía no registra el wifi de ' + nombresDe(lista) + '. Avísale.', 'sin_red', { ofi: nombresDe(lista) });
+  };
+  const otraRed = (lista, antes) => {
+    const con = lista.filter(conWifi);
+    const inicio = antes || (mias.length > 1 ? 'Tus oficinas son ' : 'Tu oficina es ') + nombresDe(mias) + '. ';
+    if (oculto) return falla(403, inicio + OCULTO + ' Apágalo, quédate en el wifi de ' + nombresDe(con, 'o') + ' y vuelve a intentar.', 'relay', { ofi: nombresDe(con, 'o') });
+    return falla(403, inicio + 'Conéctate al wifi de ' + nombresDe(con, 'o') + ' (no uses los datos del celular) y vuelve a intentar.', 'red', { ofi: nombresDe(con, 'o') });
+  };
+  if (exige.red && !mias.some(conWifi)) throw faltaWifi(mias);
+  if (!exige.ubicacion) {
+    if (!enRed.length) throw otraRed(mias);
+    const c1 = cercana(enRed, ubic);
+    return c1 || { oficina: enRed[0], dist: null };
+  }
+  if (!enRed.length && !ubic) throw otraRed(mias);
+  const conPunto = mias.filter(o => o.punto);
+  const faltaPunto = lista => falla(409, 'Dirección todavía no registra la ubicación de ' + nombresDe(lista) + '. Avísale.', 'sin_oficina');
+  if (!conPunto.length) throw faltaPunto(mias);
   if (!ubic) throw falla(400, 'No llegó tu ubicación. Permite la ubicación (GPS) para checar.', 'sin_ubicacion');
   if (ubic.edad > 60000 || ubic.edad < -10000) throw falla(400, 'La ubicación que mandó tu teléfono es vieja. Vuelve a intentar.', 'ubicacion_vieja');
-  if (ubic.precision > c.precisionMax) throw falla(400, 'El GPS está impreciso (±' + distanciaTexto(ubic.precision) + '; se necesita ±' + c.precisionMax + ' m o menos). Acércate a una ventana o a la puerta, activa la "ubicación precisa" y vuelve a intentar.', 'precision');
-  const dist = metros(c.oficina, ubic);
-  if (dist > c.radio) throw falla(403, 'Estás a ' + distanciaTexto(dist) + ' de la oficina (se puede checar hasta ' + c.radio + ' m).', 'lejos', { distancia: Math.round(dist) });
-  return dist;
+  const dentro = conPunto.map(o => ({ oficina: o, dist: metros(o.punto, ubic) })).filter(x => ubic.precision <= x.oficina.precisionMax && x.dist <= x.oficina.radio).sort((a, b) => a.dist - b.dist);
+  const buena = dentro.find(x => enRed.includes(x.oficina));
+  if (buena) return buena;
+  if (dentro.length) {
+    const o = (dentro.find(x => conWifi(x.oficina)) || dentro[0]).oficina;
+    if (!conWifi(o)) throw faltaWifi([o]);
+    throw otraRed([o], oculto ? 'Estás en ' + o.nombre + '. ' : 'Estás en ' + o.nombre + ', pero tu teléfono no está en su wifi. ');
+  }
+  // No está dentro de ninguna: se le habla de la oficina a cuyo wifi está conectado, o de la más cercana
+  if (exige.red && enRed.length && !enRed.some(o => o.punto)) throw faltaPunto(enRed);
+  const x = cercana(exige.red && enRed.length ? enRed : conPunto, ubic), o = x.oficina;
+  if (ubic.precision > o.precisionMax) throw falla(400, 'El GPS está impreciso (±' + distanciaTexto(ubic.precision) + '; se necesita ±' + o.precisionMax + ' m o menos). Acércate a una ventana o a la puerta, activa la "ubicación precisa" y vuelve a intentar.', 'precision', { ofi: o.nombre });
+  throw falla(403, (mias.length > 1 ? 'Tus oficinas son ' + nombresDe(mias) + '. De ' + o.nombre + ' estás a ' : 'Tu oficina es ' + o.nombre + ' y estás a ') + distanciaTexto(x.dist) + ' (se puede checar hasta ' + o.radio + ' m).'
+    + (exige.red && !enRed.length && conWifi(o) ? (oculto ? ' Además: ' + OCULTO : ' Además, conéctate a su wifi.') : ''), 'lejos', { distancia: Math.round(x.dist), ofi: o.nombre });
 }
 const decimales = x => (String(x).split('.')[1] || '').length;
 // Señales raras. No bloquean: Dirección las ve
@@ -326,7 +495,7 @@ function sospechasDe(c, p, ubic, ahora) {
   if (!ubic) return s;
   if (ubic.precision <= 1) s.push('Precisión del GPS demasiado perfecta (±' + ubic.precision + ' m): común en apps de ubicación falsa.');
   if (decimales(ubic.lat) <= 4 && decimales(ubic.lng) <= 4) s.push('Coordenadas redondas, como escritas a mano.');
-  if (c.oficina && ubic.lat === c.oficina.lat && ubic.lng === c.oficina.lng) s.push('Coordenadas idénticas al punto registrado de la oficina.');
+  if (oficinasDe(c).some(o => o.punto && ubic.lat === o.punto.lat && ubic.lng === o.punto.lng)) s.push('Coordenadas idénticas al punto registrado de la oficina.');
   const hoy = local(ahora).fecha;
   const igual = (p.ult || []).filter(x => x.lat === ubic.lat && x.lng === ubic.lng && local(x.t).fecha !== hoy).pop();
   if (igual) s.push('Misma ubicación exacta que el ' + fechaCorta(local(igual.t).fecha) + ' (un GPS real casi nunca repite).');
@@ -343,6 +512,102 @@ const apuntarUbicacion = (p, ubic, ahora) => { if (ubic) p.ult = (p.ult || []).c
 // Un teléfono no puede quedar ligado a dos personas: regresa a quién (más) está ligado
 const duenoDe = (c, uid, h) => Object.keys(c.telefonos).find(u => u !== uid && c.telefonos[u].h === h) || '';
 const telefonoAjeno = (c, u) => falla(403, 'Este teléfono ya está ligado a otra persona. Cada quien checa con el suyo. Si el teléfono cambió de dueño, pide a Dirección que lo libere.', 'telefono_ajeno', { con: c.telefonos[u].nombre });
+
+// ── Intentos que no pasaron (los ve Dirección) ──
+// Se anotan pocos cada 10 minutos: insistir (aun con muchos envíos a la vez) no gasta la cuota en escrituras
+// Lo que reporta el propio aparato ("solo") se cuenta aparte: no puede tapar ni sacar de la lista lo que rechazó el servidor
+const rechazosLlenos = (p, ahora) => (p.rech || []).filter(x => !x.solo && ahora - x.t < 10 * 60000).length >= MAX_RECHAZOS;
+function recortarRechazos(l) {
+  const de = solo => l.filter(x => !!x.solo === solo);
+  const quedan = new Set(de(false).slice(-15).concat(de(true).slice(-MAX_FALLAS)));
+  return l.filter(x => quedan.has(x));
+}
+// La misma falla del aparato se anota una vez cada 10 minutos, y pocas distintas
+function fallaDeMas(p, anotado, ahora) {
+  const recientes = (p.rech || []).filter(x => x.solo && ahora - x.t < 10 * 60000);
+  return recientes.length >= MAX_FALLAS || recientes.some(x => x.tipo === anotado.tipo && x.motivo === anotado.motivo);
+}
+async function anotarRechazo(uid, ahora, anotado, ubic) {
+  await cambiarPersona(uid, p => {
+    if (anotado.solo ? fallaDeMas(p, anotado, ahora) : rechazosLlenos(p, ahora)) return false;
+    p.rech = recortarRechazos((p.rech || []).concat(anotado));
+    apuntarUbicacion(p, ubic, ahora);
+  }).catch(x => console.error('checador: no se anotó el rechazo', x && x.message));
+}
+// Lo que pasó en el propio aparato (sin permiso de ubicación o de cámara) y por eso nunca llegó a intentar checar
+async function fallaAparato(quien, d) {
+  const ahora = reloj(), tipo = String(d.tipo || ''), motivo = String(d.motivo || '');
+  if (!TIPOS.includes(tipo) || !FALLAS_APARATO.includes(motivo)) throw falla(400, 'No se entendió la falla');
+  const conf = await leerConfig();
+  if (conf.estado !== 'ok' || conf.c.excluidos.includes(quien.uid)) return { ok: true };
+  const anotado = { t: ahora, tipo, motivo, dist: null, con: '', ap: texto(d.equipo, 40), solo: true };
+  if (!fallaDeMas(await leerPersona(quien.uid), anotado, ahora)) await anotarRechazo(quien.uid, ahora, anotado, null);
+  return { ok: true };
+}
+
+// ── Probar mi conexión ── sin foto y sin checar: qué candado pasa y cuál no. Solo habla de las oficinas de esa persona
+// y nunca dice direcciones de internet. Lecturas: configuración y su ficha (para el límite de uso)
+const candado = (id, bien, dice, hacer) => ({ id, ok: bien, texto: dice, hacer: bien === false ? hacer || '' : '' });
+function candadoUbicacion(c, mias, ubic) {
+  if (!c.requiere.ubicacion) return candado('ubicacion', null, 'La ubicación no se exige.');
+  const conPunto = mias.filter(o => o.punto);
+  if (!conPunto.length) return candado('ubicacion', false, 'Dirección todavía no registra la ubicación de ' + nombresDe(mias) + '.', 'Avísale a Dirección.');
+  if (!ubic) return candado('ubicacion', false, 'No llegó tu ubicación.', 'Prende la ubicación (GPS), da permiso al navegador y vuelve a probar.');
+  if (ubic.edad > 60000 || ubic.edad < -10000) return candado('ubicacion', false, 'Tu aparato mandó una ubicación vieja.', 'Vuelve a probar.');
+  const l = conPunto.map(o => ({ o, dist: metros(o.punto, ubic) })).sort((a, b) => a.dist - b.dist);
+  const dentro = l.find(x => ubic.precision <= x.o.precisionMax && x.dist <= x.o.radio);
+  if (dentro) return candado('ubicacion', true, 'Estás en ' + dentro.o.nombre + ' (a ' + distanciaTexto(dentro.dist) + ').');
+  const x = l[0];
+  if (ubic.precision > x.o.precisionMax) return candado('ubicacion', false, 'El GPS está impreciso (±' + distanciaTexto(ubic.precision) + '; se necesita ±' + x.o.precisionMax + ' m o menos).', 'Activa la "ubicación precisa", acércate a una ventana o a la puerta y vuelve a probar.');
+  return candado('ubicacion', false, 'Estás a ' + distanciaTexto(x.dist) + ' de ' + x.o.nombre + ' (se puede checar hasta ' + x.o.radio + ' m).', 'Prueba estando dentro de tu oficina.');
+}
+function candadoWifi(c, mias, ip, libre) {
+  if (!c.requiere.red) return candado('wifi', null, 'El wifi no se exige.');
+  if (libre) return candado('wifi', null, 'A ti no se te pide el wifi de la oficina. Lo demás sí.');
+  const buenas = mias.filter(conWifi);
+  if (!buenas.length) return candado('wifi', false, 'Dirección todavía no tiene un wifi que sirva para ' + nombresDe(mias) + '.', 'Avísale a Dirección.');
+  if (esRetransmision(ip)) return candado('wifi', false, OCULTO, 'Apágalo (abajo vienen los pasos), quédate en el wifi de ' + nombresDe(buenas, 'o') + ' y vuelve a probar.');
+  const en = mias.find(o => tieneRed(o, ip));
+  if (en) return candado('wifi', true, 'Estás en el wifi de ' + en.nombre + '.');
+  return candado('wifi', false, 'No se reconoce que estés en el wifi de ' + nombresDe(buenas, 'o') + '.', 'Conéctate a ese wifi (no uses los datos del celular) y apaga cualquier VPN. Si ya estás conectado, avísale a Dirección: puede que haya cambiado el internet de la oficina.');
+}
+function candadoTelefono(c, uid, aparato) {
+  if (!c.requiere.telefono) return candado('telefono', null, 'No se exige un teléfono ligado.');
+  if (!aparato) return candado('telefono', false, 'No se pudo identificar este aparato.', 'No uses modo incógnito, actualiza tu navegador y vuelve a probar.');
+  const ligado = c.telefonos[uid];
+  if (ligado) {
+    return ligado.h === aparato.h ? candado('telefono', true, 'Este es tu teléfono ligado.')
+      : candado('telefono', false, 'Este no es tu teléfono ligado (otro aparato, otro navegador, modo incógnito o se borraron los datos).', 'Usa el tuyo o pide a Dirección que lo libere.');
+  }
+  if (duenoDe(c, uid, aparato.h)) return candado('telefono', false, 'Este aparato ya está ligado a otra persona.', 'Usa tu propio teléfono o pide a Dirección que lo libere.');
+  return candado('telefono', true, 'Todavía no tienes teléfono ligado: quedará ligado el primero con el que cheques.');
+}
+async function probar(quien, d, req) {
+  const ahora = reloj(), l = local(ahora);
+  const conf = await leerConfig(), c = conf.c;
+  if (conf.estado !== 'ok') throw falla(409, 'El checador no está listo. Avísale a Dirección.', conf.estado === 'nueva' ? 'sin_configurar' : 'config');
+  let lleno = false;
+  await cambiarPersona(quien.uid, p => {
+    const x = p.prob || {};
+    const reciente = ahora - numero(x.desde) < 10 * 60000;
+    const n = reciente ? numero(x.n) : 0, hoy = x.fecha === l.fecha ? numero(x.hoy) : 0;
+    lleno = n >= MAX_PRUEBAS || hoy >= MAX_PRUEBAS_DIA;
+    if (lleno) return false;
+    p.prob = { desde: reciente ? x.desde : ahora, n: n + 1, fecha: l.fecha, hoy: hoy + 1 };
+  });
+  if (lleno) throw falla(429, 'Ya probaste varias veces. Espera unos 10 minutos (hay un máximo de ' + MAX_PRUEBAS_DIA + ' pruebas al día).', 'muchas_pruebas');
+  const ubic = leerUbicacion(d.ubicacion), ip = ipDe(req), mias = oficinasPermitidas(c, quien.uid);
+  const aparato = F.aparatoDe(d.aparato, mensajeFirmado({ reto: 'probar', tipo: 'probar' }, ubic, ''));
+  const libre = sinCandadoWifi(c, quien.uid), suyo = reglasDe(c, quien.uid);
+  const candados = [candadoUbicacion(c, mias, ubic), candadoWifi(c, mias, ip, libre), candadoTelefono(c, quien.uid, aparato)];
+  // Cada uno puede estar bien por separado y aun así no ser de la misma oficina
+  if (candados[0].ok !== false && candados[1].ok !== false) {
+    try { revisarLugar(suyo, mias, ubic, ip); } catch (e) {
+      candados[1] = candado('wifi', false, e.message, 'La ubicación y el wifi tienen que ser de la misma oficina.');
+    }
+  }
+  return { ok: true, candados, oculto: !!suyo.requiere.red && esRetransmision(ip), foto: !!c.foto, excluido: c.excluidos.includes(quien.uid) };
+}
 
 // ── Checar ──
 // El gesto pendiente se queda igual unos minutos: pedirlo muchas veces no sirve para escoger uno conocido
@@ -399,8 +664,9 @@ async function checar(quien, d, req) {
 
   const ubic = leerUbicacion(d.ubicacion);
   const sosp = sospechasDe(c, persona, ubic, ahora);
-  let dist = null, qr = null, foto = null;
+  let dist = null, lugar = null, qr = null, foto = null;
   const ip = ipDe(req);
+  const mias = oficinasPermitidas(c, quien.uid);
   const aparato = F.aparatoDe(d.aparato, mensajeFirmado(d, ubic, FOTO.huellaDe(d.foto)));
   const ligado = c.telefonos[quien.uid] || null;
   try {
@@ -409,9 +675,8 @@ async function checar(quien, d, req) {
       if (ligado && ligado.h !== aparato.h) throw falla(403, 'Este no es tu teléfono ligado (es otro aparato, otro navegador, modo incógnito o se borraron los datos). Usa el tuyo o pide a Dirección que lo libere.', 'otro_telefono');
       if (!ligado && duenoDe(c, quien.uid, aparato.h)) throw telefonoAjeno(c, duenoDe(c, quien.uid, aparato.h));
     }
-    if (c.requiere.red && !c.redes.some(r => redDe(r.ip) === redDe(ip))) throw falla(403, 'No estás conectado al internet de la oficina. Conéctate al wifi de la oficina y vuelve a intentar.', 'red');
-    if (c.requiere.ubicacion) dist = revisarUbicacion(c, ubic);
-    else if (ubic && c.oficina) dist = metros(c.oficina, ubic);
+    lugar = revisarLugar(reglasDe(c, quien.uid), mias, ubic, ip);
+    dist = lugar.dist;
     if (pideFoto) {
       const g = persona.reto;
       if (!g || g.n !== rt.n || String(g.g) !== rt.g) throw falla(400, 'Ese gesto ya se usó o ya no vale. Vuelve a tocar el botón para tomar otra foto.', 'reto');
@@ -445,14 +710,11 @@ async function checar(quien, d, req) {
       if (lleno) throw falla(429, 'Hoy ya se mandaron demasiadas fotos desde tu cuenta. Pide a Dirección que registre tu hora a mano.', 'muchas_fotos');
     }
   } catch (e) {
-    // Se anotan pocos rechazos cada 10 minutos: insistir (aun con muchos envíos a la vez) no gasta la cuota en escrituras
-    const lleno = p => (p.rech || []).filter(x => ahora - x.t < 10 * 60000).length >= MAX_RECHAZOS;
-    if (e.status && e.motivo !== 'sin_oficina' && !lleno(persona)) {
-      await cambiarPersona(quien.uid, p => {
-        if (lleno(p)) return false;
-        p.rech = (p.rech || []).concat({ t: ahora, tipo, motivo: e.motivo, dist: ubic && c.oficina ? Math.round(metros(c.oficina, ubic)) : null, con: texto(e.con, 80) }).slice(-15);
-        apuntarUbicacion(p, ubic, ahora);
-      }).catch(x => console.error('checador: no se anotó el rechazo', x && x.message));
+    if (e.status && !rechazosLlenos(persona, ahora)) {
+      const cerca = cercana(mias, ubic);
+      const anotado = { t: ahora, tipo, motivo: e.motivo, dist: e.distancia != null ? e.distancia : cerca ? Math.round(cerca.dist) : null, con: texto(e.con, 80), ap: texto(d.equipo, 40) };
+      if (c.sucursales.length) anotado.ofi = texto(e.ofi || (cerca ? cerca.oficina.nombre : nombresDe(mias, 'o')), 120);
+      await anotarRechazo(quien.uid, ahora, anotado, ubic);
     }
     delete e.con; // el nombre es solo para Dirección
     throw e;
@@ -491,6 +753,8 @@ async function checar(quien, d, req) {
   // La foto se guarda antes que el registro: sin foto guardada no hay registro. Su nombre es su huella, así que
   // volver a mandar la misma foto (de quien sea) se nota sin gastar lecturas
   let fotoDoc = '';
+  // Checó sin estar en el wifi porque a esta persona no se le pide: Dirección lo ve en ese registro
+  const sinWifi = !!c.requiere.red && sinCandadoWifi(c, quien.uid) && !tieneRed(lugar.oficina, ip);
   if (foto) {
     const camara = texto(d.camara, 60);
     sosp.push(...foto.senales);
@@ -522,10 +786,11 @@ async function checar(quien, d, req) {
       nuevo: {
         id: F.azar(8), uid: quien.uid, nombre: quien.nombre, tipo, t: ahora, fecha: l.fecha, hora: l.hora, manual: false,
         retardo: retardoDe(c, l, tipo), sosp,
-        dist: dist == null ? null : Math.round(dist), radio: c.radio,
+        dist: dist == null ? null : Math.round(dist), radio: lugar.oficina.radio, ofi: lugar.oficina.id, ofiNombre: lugar.oficina.nombre,
         ubic: ubic ? { lat: ubic.lat, lng: ubic.lng, precision: ubic.precision } : null,
         ip, equipo: aparato ? aparato.h : '', equipoNombre: texto(d.equipo, 40), qr: qr ? { w: qr.w, c: qr.c } : null,
-        pruebas: Object.keys(c.requiere).filter(k => (k === 'qr' ? pideCodigo(c, tipo) : c.requiere[k])).concat(foto ? 'foto' : []).sort(), cfgV: c.v || 0, reto: rt.n,
+        pruebas: Object.keys(c.requiere).filter(k => (k === 'qr' ? pideCodigo(c, tipo) : c.requiere[k] && !(k === 'red' && sinWifi))).concat(foto ? 'foto' : []).sort(), cfgV: c.v || 0, reto: rt.n,
+        ...(sinWifi ? { sinWifi: true } : {}),
         foto: foto ? { doc: fotoDoc, h: foto.huella, bytes: foto.bytes, gesto: FOTO.GESTOS[Number(rt.g)], camara: texto(d.camara, 60) } : null
       }
     };
@@ -564,9 +829,12 @@ async function estado(quien) {
   const [persona, dia] = [await leerPersona(quien.uid), await fb().obtener(DIAS, l.fecha)];
   const mios = revisarDia(l.fecha, dia, 0).registros.filter(r => r.uid === quien.uid);
   const tel = c.telefonos[quien.uid];
+  const mias = oficinasPermitidas(c, quien.uid), conPunto = mias.filter(o => o.punto), exige = reglasDe(c, quien.uid).requiere;
   return Object.assign(base, {
-    checa: !c.excluidos.includes(quien.uid), requiere: c.requiere, comida: c.comida, precisionMax: c.precisionMax, radio: c.radio,
-    faltaOficina: c.requiere.ubicacion && !c.oficina, laboral: c.dias.includes(l.dia),
+    checa: !c.excluidos.includes(quien.uid), requiere: exige, comida: c.comida,
+    precisionMax: Math.min(...(conPunto.length ? conPunto : mias).map(o => o.precisionMax)),
+    oficinas: c.sucursales.length ? mias.map(o => o.nombre) : [],
+    faltaOficina: c.requiere.ubicacion && !conPunto.length, faltaWifi: exige.red && !mias.some(conWifi), laboral: c.dias.includes(l.dia),
     foto: c.foto, fotoDias: c.fotoDias, avisoFoto: !!persona.avisoFoto,
     telefono: tel ? { equipo: tel.equipo, desde: tel.desde } : null,
     registros: Object.values(efectivos(mios.filter(r => r.tipo !== 'justificante'))).map(resumenPropio).sort((a, b) => a.t - b.t),
@@ -575,36 +843,98 @@ async function estado(quien) {
 }
 
 // ── Dirección ──
-function vistaConfig(c) {
+function vistaConfig(c, ip) {
+  const vistaRed = r => ({ ip: r.ip, desde: r.desde, pc: r.pc || '', sirve: !esRetransmision(r.ip), coincide: !!ip && !esRetransmision(r.ip) && mismaRed(r.ip, ip) });
+  const nombreOfi = id => (oficinasDe(c).find(o => o.id === id) || { nombre: 'una oficina que ya se quitó' }).nombre;
   return {
     oficina: c.oficina, radio: c.radio, precisionMax: c.precisionMax, requiere: c.requiere, redes: c.redes, horaEntrada: c.horaEntrada,
+    oficinas: oficinasDe(c).map(o => ({ id: o.id, nombre: o.nombre, oficina: o.punto, radio: o.radio, precisionMax: o.precisionMax, redes: o.redes.map(vistaRed) })), asignadas: c.asignadas,
+    computadoras: c.computadoras.map(p => ({ id: p.id, oficina: p.oficina, equipo: p.equipo, uid: p.uid, por: p.por, desde: p.desde })),
+    pcHist: c.pcHist.slice(-30).reverse().map(h => Object.assign({}, h, { nombreOficina: nombreOfi(h.oficina) })),
     tolerancia: c.tolerancia, dias: c.dias, comida: c.comida, foto: c.foto, fotoDias: c.fotoDias, excluidos: c.excluidos, admins: c.admins, inicio: c.inicio || '',
     telefonos: Object.keys(c.telefonos).map(uid => ({ uid, nombre: c.telefonos[uid].nombre, equipo: c.telefonos[uid].equipo, desde: c.telefonos[uid].desde })),
     kioscos: c.kioscos.map(k => ({ id: k.id, nombre: k.nombre, creado: k.creado, token: F.enlaceKiosco(k.id) })),
+    sinWifi: c.sinWifi, sinWifiDe: c.sinWifiDe, marcas: vistaMarcas(marcasVigentes(c, reloj())),
     bitacora: c.bitacora.slice(-40).reverse()
   };
 }
-const respuestaConfig = async (conf, c, req) => ({ ok: true, estadoConfig: conf, config: vistaConfig(c), equipo: await equipo(), ip: ipDe(req) });
+// Desde dónde está entrando quien mira: si esconde su internet y a qué oficina corresponde (sin enseñar números)
+function conexionDe(c, ip) {
+  const o = oficinasDe(c).find(x => tieneRed(x, ip));
+  return { oculta: esRetransmision(ip), oficina: o ? o.id : '' };
+}
+// "yo": si quien mira puede cambiar lo suyo (y si no, por qué). El servidor lo vuelve a revisar al guardar
+async function respuestaConfig(conf, c, req, quien) {
+  const gente = await equipo();
+  return { ok: true, estadoConfig: conf, config: vistaConfig(c, ipDe(req)), equipo: gente, ip: ipDe(req), conexion: conexionDe(c, ipDe(req)), yo: { uid: quien.uid, bloqueo: porQueNoLoMio(c, quien.uid, reloj(), gente) } };
+}
 
 async function adminConfig(quien, d, req) {
   const conf = await exigirAdmin(quien);
   if (conf.estado === 'ok') await limpiarFotos(conf.c, local(reloj()).fecha);
-  return respuestaConfig(conf.estado, conf.c, req);
+  // Nunca configurado o alterado: al guardar, administran todos los que tengan rol Dirección
+  const c = conf.estado === 'ok' ? conf.c : Object.assign({}, conf.c, { admins: (await equipo()).filter(u => u.rol === 'admin').map(u => u.uid) });
+  return respuestaConfig(conf.estado, c, req, quien);
+}
+
+const entero = (v, min, max, que) => { const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) throw falla(400, que + ' debe estar entre ' + min + ' y ' + max); return n; };
+const radioValido = v => entero(v, 30, 1000, 'El radio (en metros)');
+const precisionValida = v => entero(v, 20, 500, 'La precisión del GPS (en metros)');
+function puntoValido(p) {
+  const { lat, lng } = p || {};
+  if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) throw falla(400, 'La ubicación de la oficina no es válida');
+  return { lat, lng };
+}
+function nombreValido(v) {
+  const n = texto(v, 40);
+  if (!n) throw falla(400, 'Ponle nombre a la oficina');
+  return n;
+}
+function sinNombresRepetidos(c) {
+  const vistos = new Set();
+  oficinasDe(c).forEach(o => {
+    const n = o.nombre.toLocaleLowerCase('es');
+    if (vistos.has(n)) throw falla(400, 'Ya hay una oficina que se llama ' + o.nombre + '. Usa otro nombre.');
+    vistos.add(n);
+  });
+}
+// Nombre, radio y precisión de cada oficina. La ubicación y el wifi solo se registran con su propio botón
+function editarOficinas(c, lista) {
+  (Array.isArray(lista) ? lista : []).forEach(e => {
+    const o = oficinaPorId(c, String((e && e.id) || ''));
+    const x = {};
+    if (e.nombre !== undefined) x.nombre = nombreValido(e.nombre);
+    if (e.radio !== undefined) x.radio = radioValido(e.radio);
+    if (e.precisionMax !== undefined) x.precisionMax = precisionValida(e.precisionMax);
+    ponerEnOficina(c, o.id, x);
+  });
+  sinNombresRepetidos(c);
+}
+// Quién checa en qué oficina. Solo se tocan las personas que vengan
+function asignar(c, pedido, gente) {
+  const ids = oficinasDe(c).map(o => o.id);
+  const nuevas = Object.assign({}, c.asignadas);
+  gente.forEach(u => {
+    if (!Object.prototype.hasOwnProperty.call(pedido, u.uid)) return;
+    const v = pedido[u.uid];
+    if (v === '*') { nuevas[u.uid] = '*'; return; }
+    const l = ids.filter(id => Array.isArray(v) && v.includes(id));
+    if (!l.length) throw falla(400, u.nombre + ' necesita al menos una oficina.');
+    if (l.length === 1 && l[0] === PRINCIPAL) delete nuevas[u.uid]; else nuevas[u.uid] = l;
+  });
+  c.asignadas = nuevas;
+}
+function aplicarCambios(c, d, gente) {
+  Object.assign(c, validarCambios(d, gente));
+  if (d.oficinas !== undefined) editarOficinas(c, d.oficinas);
+  if (d.asignadas !== undefined) asignar(c, Object(d.asignadas), gente);
 }
 
 function validarCambios(d, gente) {
   const x = {};
-  const entero = (v, min, max, que) => { const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) throw falla(400, que + ' debe estar entre ' + min + ' y ' + max); return n; };
-  if (d.oficina !== undefined) {
-    if (d.oficina === null) x.oficina = null;
-    else {
-      const { lat, lng } = d.oficina || {};
-      if (typeof lat !== 'number' || typeof lng !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) throw falla(400, 'La ubicación de la oficina no es válida');
-      x.oficina = { lat, lng };
-    }
-  }
-  if (d.radio !== undefined) x.radio = entero(d.radio, 30, 1000, 'El radio (en metros)');
-  if (d.precisionMax !== undefined) x.precisionMax = entero(d.precisionMax, 20, 500, 'La precisión del GPS (en metros)');
+  if (d.oficina !== undefined) x.oficina = d.oficina === null ? null : puntoValido(d.oficina); // la principal
+  if (d.radio !== undefined) x.radio = radioValido(d.radio);
+  if (d.precisionMax !== undefined) x.precisionMax = precisionValida(d.precisionMax);
   if (d.tolerancia !== undefined) x.tolerancia = entero(d.tolerancia, 0, 120, 'La tolerancia (en minutos)');
   if (d.horaEntrada !== undefined) { if (minutosDe(d.horaEntrada) === null) throw falla(400, 'La hora de entrada no es válida'); x.horaEntrada = d.horaEntrada; }
   if (d.dias !== undefined) {
@@ -621,27 +951,81 @@ function validarCambios(d, gente) {
   }
   const uids = new Set(gente.map(u => u.uid));
   if (d.excluidos !== undefined) x.excluidos = [...new Set((Array.isArray(d.excluidos) ? d.excluidos : []).filter(u => uids.has(u)))];
+  if (d.sinWifi !== undefined) x.sinWifi = [...new Set((Array.isArray(d.sinWifi) ? d.sinWifi : []).filter(u => uids.has(u)))];
   if (d.admins !== undefined) x.admins = [...new Set((Array.isArray(d.admins) ? d.admins : []).filter(u => gente.some(g => g.uid === u && g.rol === 'admin')))];
   return x;
 }
-const ETIQUETA_CAMBIO = { oficina: 'ubicación de la oficina', radio: 'radio', precisionMax: 'precisión del GPS', tolerancia: 'tolerancia', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', excluidos: 'quién checa', admins: 'quién administra', redes: 'redes de la oficina' };
+const ETIQUETA_CAMBIO = { tolerancia: 'tolerancia', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', excluidos: 'quién checa', admins: 'quién administra' };
+// Qué cambió, para el historial de Dirección
+function cambiosHechos(antes, c, gente) {
+  const l = Object.keys(ETIQUETA_CAMBIO).filter(k => F.canon(antes[k]) !== F.canon(c[k])).map(k => ETIQUETA_CAMBIO[k] +
+    (k === 'foto' ? (c.foto ? ' (activada)' : ' (APAGADA)') : k === 'fotoDias' ? ' (' + antes[k] + ' a ' + c[k] + ')' : ''));
+  const viejas = new Map(oficinasDe(antes).map(o => [o.id, o]));
+  oficinasDe(c).forEach(o => {
+    const v = viejas.get(o.id);
+    viejas.delete(o.id);
+    if (!v) return l.push('agregó la oficina ' + o.nombre);
+    if (v.nombre !== o.nombre) l.push('la oficina ' + v.nombre + ' ahora se llama ' + o.nombre);
+    if (F.canon(v.punto) !== F.canon(o.punto)) l.push('ubicación de ' + o.nombre);
+    if (F.canon(v.redes) !== F.canon(o.redes)) l.push('wifi de ' + o.nombre);
+    if (v.radio !== o.radio) l.push('radio de ' + o.nombre + ' (' + v.radio + ' a ' + o.radio + ' m)');
+    if (v.precisionMax !== o.precisionMax) l.push('precisión del GPS de ' + o.nombre + ' (' + v.precisionMax + ' a ' + o.precisionMax + ' m)');
+  });
+  viejas.forEach(v => l.push('quitó la oficina ' + v.nombre));
+  gente.forEach(u => {
+    const estaba = antes.sinWifi.includes(u.uid), esta = c.sinWifi.includes(u.uid);
+    if (estaba !== esta) l.push(u.nombre + (esta ? ' ahora checa SIN candado de wifi' : ' vuelve a necesitar el wifi'));
+  });
+  const movidos = gente.filter(u => F.canon(oficinasPermitidas(antes, u.uid).map(o => o.id)) !== F.canon(oficinasPermitidas(c, u.uid).map(o => o.id)) || (antes.asignadas[u.uid] === '*') !== (c.asignadas[u.uid] === '*'));
+  movidos.forEach(u => l.push(u.nombre + ' checa en ' + (c.asignadas[u.uid] === '*' ? 'todas las oficinas' : nombresDe(oficinasPermitidas(c, u.uid)))));
+  return l;
+}
 
 // Guarda cambios. Si nunca se había configurado (o la alteraron), crea la configuración desde cero
 async function guardarConfig(quien, aplicar) {
   const conf = await exigirAdmin(quien);
   const gente = await equipo();
   const ahora = reloj();
+  const nueva = conf.estado === 'nueva'; // la primera configuración no tiene un "antes" que comparar
   const hacer = c => {
     const antes = copia(c);
     aplicar(c, gente);
     const sinBitacora = x => F.canon(Object.assign({}, x, { bitacora: null }));
     // El código de pantalla no cuenta aquí: a la salida no se pide, y la salida no puede quedar sin ninguna prueba
     if (!c.requiere.ubicacion && !c.requiere.red) throw falla(400, 'Deja activada la ubicación (o el internet de la oficina). El código de pantalla es solo un extra al llegar: a la salida no se pide.');
-    if (c.requiere.red && !c.redes.length) throw falla(400, 'Primero registra el internet de la oficina (botón "Registrar el wifi del trabajo").');
+    // (si ya se exigía y lo guardado resulta ser de Relay o VPN, eso no impide guardar lo demás)
+    if (c.requiere.red && !hayRedes(c) && !(antes.requiere.red && hayGuardadas(c))) throw falla(400, 'Primero registra el wifi de una oficina (botón "Registrar el wifi de esta oficina").');
+    // Al empezar a exigirlo, ninguna oficina con gente puede quedar sin wifi registrado
+    const faltan = c.requiere.red && !antes.requiere.red ? sinWifiEnUso(c, gente) : [];
+    if (faltan.length) throw falla(400, 'Antes de exigir el wifi, registra el de ' + nombresDe(faltan) + '. Si no, quien checa ahí no podría checar.');
     if (!c.admins.includes(quien.uid)) c.admins = c.admins.concat(quien.uid); // nadie se puede dejar fuera a sí mismo
-    const cambiados = Object.keys(ETIQUETA_CAMBIO).filter(k => F.canon(antes[k]) !== F.canon(c[k])).map(k => ETIQUETA_CAMBIO[k] +
-      (k === 'radio' || k === 'precisionMax' ? ' (' + antes[k] + ' a ' + c[k] + ' m)' : k === 'foto' ? (c.foto ? ' (activada)' : ' (APAGADA)') : k === 'fotoDias' ? ' (' + antes[k] + ' a ' + c[k] + ')' : ''));
+    c.quitado = { punto: !!(c.quitado.punto || (antes.oficina && !c.oficina)), red: !!(c.quitado.red || antes.redes.some(r => !c.redes.some(x => x.ip === r.ip))) };
+    const mio = loSuyo(antes, c, quien.uid);
+    const bloqueo = mio.length ? porQueNoLoMio(antes, quien.uid, ahora, gente) : '';
+    if (bloqueo) throw noPropio(bloqueo);
+    const nuevos = c.sinWifi.filter(u => !antes.sinWifi.includes(u));
+    const libres = gente.filter(u => c.sinWifi.includes(u.uid));
+    if (libres.length && !c.requiere.ubicacion && (nuevos.length || antes.requiere.ubicacion)) {
+      throw falla(400, 'Sin la ubicación, quien está «sin candado de wifi» se quedaría sin ninguna prueba de dónde checa. Deja activada la ubicación o quita primero esa marca a ' + enLista(libres.map(u => u.nombre)) + '.');
+    }
+    // Volver a pedirle el wifi a alguien cuya oficina no tiene uno lo dejaría sin poder checar
+    const varado = c.requiere.red && gente.find(u => antes.sinWifi.includes(u.uid) && !c.sinWifi.includes(u.uid) && !c.excluidos.includes(u.uid) && !oficinasPermitidas(c, u.uid).some(conWifi));
+    if (varado) throw falla(400, 'Antes de volver a pedirle el wifi a ' + varado.nombre + ', registra el de ' + nombresDe(oficinasPermitidas(c, varado.uid), 'o') + '.');
+    c.sinWifiDe = Object.fromEntries(c.sinWifi.map(u => [u, antes.sinWifi.includes(u) && c.sinWifiDe[u] ? c.sinWifiDe[u] : { por: quien.nombre, t: ahora }]));
+    const quitados = nueva ? [] : antes.admins.filter(u => !c.admins.includes(u));
+    if (quitados.length) {
+      c.exAdmins = c.exAdmins.filter(x => ahora - x.t < ESPERA).concat(quitados.map(u => ({ uid: u, nombre: (gente.find(g => g.uid === u) || { nombre: 'una cuenta que ya no está' }).nombre, t: ahora, por: quien.nombre }))).slice(-60);
+    }
+    const cambiados = cambiosHechos(antes, c, gente);
     if (cambiados.length) anotar(c, quien, 'Cambió: ' + cambiados.join(', '), ahora);
+    if (mio.length) marcar(c, quien, 'yo', mio.join(', '), ahora);
+    if (!nueva && quitados.length && !c.excluidos.includes(quien.uid)) marcar(c, quien, 'ojo', 'quitó de «quién administra» a ' + enLista(c.exAdmins.slice(-quitados.length).map(x => x.nombre)), ahora);
+    // Agregar a alguien también se ve: podría ser una segunda cuenta de la misma persona para "pedirse" lo suyo
+    const agregados = nueva ? [] : gente.filter(u => c.admins.includes(u.uid) && !antes.admins.includes(u.uid));
+    if (agregados.length) marcar(c, quien, 'rev', 'agregó a «quién administra» a ' + enLista(agregados.map(u => u.nombre)), ahora);
+    // Solo no se marca si quien lo hace no checaba ni antes ni después de este cambio
+    const flojo = nueva || (antes.excluidos.includes(quien.uid) && c.excluidos.includes(quien.uid)) ? [] : aflojado(antes, c, quien.uid);
+    if (flojo.length) marcar(c, quien, 'ojo', flojo.join(', '), ahora);
     return sinBitacora(antes) !== sinBitacora(c);
   };
   if (conf.estado === 'ok') {
@@ -662,32 +1046,84 @@ async function guardarConfig(quien, aplicar) {
 }
 
 async function adminGuardar(quien, d, req) {
-  const c = await guardarConfig(quien, (x, gente) => Object.assign(x, validarCambios(d.cambios || {}, gente)));
-  return respuestaConfig('ok', c, req);
+  const c = await guardarConfig(quien, (x, gente) => aplicarCambios(x, d.cambios || {}, gente));
+  return respuestaConfig('ok', c, req, quien);
+}
+// Agregar o quitar una oficina, o registrar dónde está. d.cambios: lo que Dirección tenía capturado sin guardar
+async function adminOficina(quien, d, req) {
+  const c = await guardarConfig(quien, (x, gente) => {
+    if (d.cambios) aplicarCambios(x, d.cambios, gente);
+    if (d.agregar !== undefined) {
+      if (oficinasDe(x).length >= MAX_OFICINAS) throw falla(400, 'Ya hay ' + MAX_OFICINAS + ' oficinas. Quita una.');
+      x.sucursales = x.sucursales.concat({ id: F.azar(4), nombre: nombreValido(d.agregar), punto: null, radio: 100, precisionMax: 100, redes: [] });
+      sinNombresRepetidos(x);
+    } else if (d.quitar !== undefined) {
+      if (d.quitar === PRINCIPAL) throw falla(400, 'La primera oficina no se puede quitar (así nadie se queda sin oficina). Puedes cambiarle el nombre o registrarla en otro lugar.');
+      // Su computadora fija se va con ella, y queda en el historial
+      x.computadoras.filter(p => p.oficina === d.quitar).forEach(p => desmarcar(x, p.id, quien, 'se quitó su oficina', reloj()));
+      x.sucursales = x.sucursales.filter(s => s.id !== d.quitar);
+      // Quien solo era de la que se quitó pasa a la principal
+      const nuevas = {};
+      Object.keys(x.asignadas).forEach(uid => {
+        const a = x.asignadas[uid];
+        const l = a === '*' ? a : a.filter(id => id !== d.quitar);
+        if (l === '*' || (l.length && !(l.length === 1 && l[0] === PRINCIPAL))) nuevas[uid] = l;
+      });
+      x.asignadas = nuevas;
+      if (!hayGuardadas(x)) x.requiere.red = false;
+    } else if (d.punto !== undefined) {
+      ponerEnOficina(x, oficinaPorId(x, String(d.oficina || '')).id, { punto: puntoValido(d.punto) });
+    } else throw falla(400, 'No se entendió qué cambiar de las oficinas');
+  });
+  return respuestaConfig('ok', c, req, quien);
 }
 async function adminRed(quien, d, req) {
   const ip = ipDe(req);
-  const c = await guardarConfig(quien, x => {
+  const id = String(d.oficina || PRINCIPAL);
+  let faltan = [];
+  const c = await guardarConfig(quien, (x, gente) => {
+    const seExigia = x.requiere.red;
+    if (d.cambios) aplicarCambios(x, d.cambios, gente);
+    const o = oficinaPorId(x, id);
+    faltan = [];
     if (d.quitar) {
-      x.redes = x.redes.filter(r => r.ip !== d.quitar);
-      if (!x.redes.length) x.requiere.red = false;
+      // Si era el que mantenía una computadora, también se desmarca (si no, lo volvería a poner sola)
+      o.redes.filter(r => r.ip === d.quitar && r.pc).forEach(r => desmarcar(x, r.pc, quien, 'se quitó el wifi que mantenía', reloj()));
+      ponerEnOficina(x, id, { redes: oficinaPorId(x, id).redes.filter(r => r.ip !== d.quitar) });
+      if (!hayGuardadas(x)) x.requiere.red = false;
     } else {
       if (!ip) throw falla(400, 'No se pudo ver la red desde la que te conectas');
-      if (!x.redes.some(r => redDe(r.ip) === redDe(ip))) x.redes = x.redes.concat({ ip, nombre: texto(d.nombre, 40) || 'Oficina', desde: reloj() }).slice(-6);
-      x.requiere.red = true; // pedido del dueño: al registrar el wifi del trabajo, queda exigido
+      if (esRetransmision(ip)) throw falla(400, 'No se guardó: este aparato está escondiendo su internet (Relay privado de iCloud, "Limitar rastreo de dirección IP" o una VPN). Apágalo, conéctate al wifi de ' + o.nombre + ' y vuelve a intentar.', 'relay');
+      const otra = oficinasDe(x).find(y => y.id !== id && tieneRed(y, ip));
+      if (otra) throw falla(400, 'Ese internet ya está registrado en ' + otra.nombre + ' y una red solo sirve para una oficina. Revisa que estés conectado al wifi de ' + o.nombre + ' (no a otro ni a los datos del celular).', 'red_repetida');
+      if (!tieneRed(o, ip)) ponerEnOficina(x, id, { redes: o.redes.concat({ ip, nombre: o.nombre, desde: reloj() }).slice(-MAX_REDES) });
+      // Registrado a mano: la computadora fija ya no lo reemplaza
+      else if (o.redes.some(r => r.pc && mismaRed(r.ip, ip))) ponerEnOficina(x, id, { redes: o.redes.map(r => (r.pc && mismaRed(r.ip, ip) ? { ip: r.ip, nombre: r.nombre, desde: r.desde } : r)) });
+      // Pedido del dueño: al registrar el wifi del trabajo queda exigido. Con varias oficinas, hasta que todas las que
+      // tienen gente tengan el suyo: así registrar una no deja a las demás sin poder checar
+      faltan = sinWifiEnUso(x, gente);
+      x.requiere.red = seExigia || !faltan.length;
     }
   });
-  return respuestaConfig('ok', c, req);
+  return Object.assign(await respuestaConfig('ok', c, req, quien), { faltaWifi: !d.quitar && !c.requiere.red ? faltan.map(o => o.nombre) : [] });
 }
 async function adminLiberar(quien, d, req) {
   await exigirAdmin(quien);
   const uid = String(d.uid || '');
+  const gente = await equipo();
+  let bloqueo = '';
   const c = await cambiarConfig(x => {
+    bloqueo = '';
     if (!x.telefonos[uid]) return false;
-    anotar(x, quien, 'Liberó el teléfono de ' + x.telefonos[uid].nombre, reloj());
+    if (uid === quien.uid) {
+      bloqueo = porQueNoLoMio(x, uid, reloj(), gente);
+      if (bloqueo) return false;
+      marcar(x, quien, 'yo', 'liberó su propio teléfono', reloj());
+    } else anotar(x, quien, 'Liberó el teléfono de ' + x.telefonos[uid].nombre, reloj());
     delete x.telefonos[uid];
   });
-  return respuestaConfig('ok', c, req);
+  if (bloqueo) throw noPropio(bloqueo);
+  return respuestaConfig('ok', c, req, quien);
 }
 async function adminKiosco(quien, d, req) {
   const c = await guardarConfig(quien, x => {
@@ -703,7 +1139,162 @@ async function adminKiosco(quien, d, req) {
       anotar(x, quien, 'Creó el enlace de pantalla "' + k.nombre + '"', reloj());
     }
   });
-  return respuestaConfig('ok', c, req);
+  return respuestaConfig('ok', c, req, quien);
+}
+
+// ── Computadora fija de una oficina ──
+// Es opcional. Dirección, sentada en esa computadora, la marca. La computadora genera una llave que no se puede copiar y,
+// mientras tenga el gestor abierto con la sesión de quien la marcó, mantiene al día el internet de SU oficina: reemplaza
+// solo lo que ella misma puso. Cambia algo únicamente si además su ubicación sigue dentro de la oficina.
+const dondePc = (c, id) => c.computadoras.find(p => p.id === id);
+function anotarPc(c, pc, que, ahora, extra) {
+  const l = c.pcHist.concat(Object.assign({ t: ahora, pc: pc.id, oficina: pc.oficina, equipo: pc.equipo, por: pc.por, que }, extra || {}));
+  // Se recorta por lo más viejo, pero los cambios de hoy se quedan: de ahí sale el tope diario (llenar el historial con
+  // otras cosas no lo reinicia)
+  const hoy = local(ahora).fecha;
+  let sobran = l.length - 40;
+  c.pcHist = l.filter(h => {
+    if (sobran <= 0 || (h.que === 'cambio' && local(h.t).fecha === hoy)) return true;
+    sobran--;
+    return false;
+  });
+}
+// Una computadora quieta puede repetir justo el punto de la oficina (si se registró desde ella), así que no se rechaza:
+// se deja dicho en el historial, porque también es lo que pasa si alguien copia el punto a mano
+const ojoPunto = (o, ubic) => (ubic.lat === o.punto.lat && ubic.lng === o.punto.lng ? '. Ojo: mandó exactamente la ubicación registrada de la oficina (es normal si esa ubicación se tomó desde esta computadora)' : '');
+// Se deja de usar: lo que mantenía se queda guardado como registrado a mano (nadie lo vuelve a cambiar solo)
+function desmarcar(c, id, quien, motivo, ahora) {
+  const pc = dondePc(c, id);
+  if (!pc) return false;
+  c.computadoras = c.computadoras.filter(p => p.id !== id);
+  const o = oficinasDe(c).find(x => x.id === pc.oficina);
+  if (o) ponerEnOficina(c, o.id, { redes: o.redes.map(r => (r.pc === id ? { ip: r.ip, nombre: r.nombre, desde: r.desde } : r)) });
+  anotarPc(c, pc, 'quitada', ahora, { texto: quien.nombre + ' la dejó de usar' + (motivo ? ' (' + motivo + ')' : '') });
+  anotar(c, quien, 'Dejó de usar la computadora fija de ' + (o ? o.nombre : 'una oficina'), ahora);
+  return true;
+}
+// ¿Hay algo que cambiar? No, si lo que ella puso sigue siendo este internet, o si no ha puesto nada y este ya vale ahí
+function faltaCambiar(o, pcId, ip) {
+  const suya = o.redes.find(r => r.pc === pcId);
+  if (suya) return !mismaRed(suya.ip, ip);
+  return !tieneRed(o, ip);
+}
+// Todos los candados: si algo no cuadra regresa por qué, y no se cambia nada
+function problemaPc(c, o, pcId, ip, ubic) {
+  const no = (motivo, dice) => ({ motivo, texto: dice });
+  if (!ip) return no('sin_internet', 'No se pudo ver desde qué internet está conectada.');
+  if (esRetransmision(ip)) return no('relay', 'La computadora está escondiendo su internet (VPN o Relay privado). Hay que apagarlo.');
+  const otra = oficinasDe(c).find(y => y.id !== o.id && tieneRed(y, ip));
+  if (otra) return no('otra_oficina', 'Está saliendo por el internet registrado en ' + otra.nombre + '.');
+  if (!o.punto) return no('sin_punto', 'Primero registra la ubicación de ' + o.nombre + '.');
+  if (!ubic) return no('sin_ubicacion', 'No llegó la ubicación de la computadora. Revisa que tenga la ubicación prendida y con permiso.');
+  if (ubic.edad > 60000 || ubic.edad < -10000) return no('ubicacion_vieja', 'La computadora mandó una ubicación vieja.');
+  if (ubic.precision > PC_PRECISION) return no('precision', 'La ubicación de la computadora es muy imprecisa (±' + distanciaTexto(ubic.precision) + '; se necesita ±' + PC_PRECISION + ' m o menos).');
+  if (ubic.precision <= 1) return no('ubicacion_rara', 'La ubicación parece escrita a mano o falsa.');
+  const dist = metros(o.punto, ubic);
+  if (dist > o.radio + Math.min(ubic.precision, PC_MARGEN)) return no('lejos', 'La computadora está a ' + distanciaTexto(dist) + ' de ' + o.nombre + '.');
+  if (!o.redes.some(r => r.pc === pcId) && !tieneRed(o, ip) && redesBuenas(o).length >= MAX_REDES) return no('lleno', o.nombre + ' ya tiene ' + MAX_REDES + ' wifis guardados. Quita uno.');
+  return null;
+}
+const cambiosDeHoy = (c, oficina, ahora) => c.pcHist.filter(h => h.oficina === oficina && h.que === 'cambio' && local(h.t).fecha === local(ahora).fecha).length;
+// Pone el internet actual como el que mantiene esa computadora: solo se reemplaza lo suyo. Regresa el que tenía
+function ponerRedPc(c, o, pcId, ip, ahora) {
+  const antes = o.redes.find(r => r.pc === pcId);
+  let redes = o.redes.filter(r => r.pc !== pcId);
+  if (!redes.some(r => !esRetransmision(r.ip) && mismaRed(r.ip, ip))) redes = redes.concat({ ip, nombre: o.nombre, desde: ahora, pc: pcId });
+  // Si no caben, salen primero las que de todos modos no sirven
+  if (redes.length > MAX_REDES) { const i = redes.findIndex(r => esRetransmision(r.ip)); if (i >= 0) redes.splice(i, 1); }
+  ponerEnOficina(c, o.id, { redes });
+  return antes ? antes.ip : '';
+}
+function verificarPc(quien, d, req, destino) {
+  const ahora = reloj(), ip = ipDe(req), ubic = leerUbicacion(d.ubicacion);
+  if (!F.retoPcValido(quien.uid, ip, d.reto, ahora)) throw falla(400, 'La solicitud caducó o cambió el internet en ese momento. Vuelve a intentar.', 'reto');
+  const aparato = F.aparatoDe(d.aparato, mensajeFirmado({ reto: d.reto, tipo: 'pc:' + destino }, ubic, ''));
+  if (!aparato) throw falla(400, 'No se pudo identificar esta computadora. No uses modo incógnito.', 'pc_llave');
+  return { ahora, ip, ubic, aparato };
+}
+async function adminPcReto(quien, d, req) {
+  const ahora = reloj();
+  return { ok: true, ahora, reto: F.crearRetoPc(quien.uid, ipDe(req), ahora) };
+}
+// Marcar esta computadora como la fija de una oficina, o dejar de usar una
+async function adminPc(quien, d, req) {
+  const conf = await exigirAdmin(quien);
+  if (conf.estado !== 'ok') throw falla(409, 'Primero guarda la configuración en Ajustes.', 'sin_configurar');
+  if (d.quitar !== undefined) {
+    const c = await guardarConfig(quien, x => { desmarcar(x, String(d.quitar), quien, '', reloj()); });
+    return respuestaConfig('ok', c, req, quien);
+  }
+  const id = String(d.oficina || '');
+  if (/iPhone|iPad|Android|Mobile/i.test(String((req.headers || {})['user-agent'] || ''))) throw falla(400, 'Esto solo se hace en una computadora de la oficina, no en un teléfono o tableta.', 'pc_telefono');
+  const v = verificarPc(quien, d, req, id);
+  const nuevoId = F.azar(6);
+  const c = await guardarConfig(quien, (x, gente) => {
+    if (d.cambios) aplicarCambios(x, d.cambios, gente);
+    oficinaPorId(x, id);
+    const seExigia = x.requiere.red;
+    // Una computadora por oficina y una oficina por computadora. La anterior se va junto con lo que ella mantenía
+    x.computadoras.filter(p => p.oficina === id || p.h === v.aparato.h).forEach(p => {
+      const y = oficinasDe(x).find(z => z.id === p.oficina);
+      if (y && y.id === id) ponerEnOficina(x, id, { redes: y.redes.filter(r => r.pc !== p.id) });
+      desmarcar(x, p.id, quien, 'se marcó otra vez', v.ahora);
+    });
+    const o = oficinaPorId(x, id);
+    const mal = problemaPc(x, o, nuevoId, v.ip, v.ubic);
+    if (mal) throw falla(400, 'No se marcó. ' + mal.texto, mal.motivo);
+    const pc = { id: nuevoId, oficina: id, h: v.aparato.h, uid: quien.uid, por: quien.nombre, equipo: texto(d.equipo, 40) || 'Computadora', desde: v.ahora };
+    x.computadoras = x.computadoras.concat(pc);
+    ponerRedPc(x, o, nuevoId, v.ip, v.ahora);
+    x.requiere.red = seExigia || !sinWifiEnUso(x, gente).length;
+    anotarPc(x, pc, 'marcada', v.ahora, { texto: quien.nombre + ' la marcó como computadora fija' + ojoPunto(o, v.ubic), ahora: v.ip });
+    anotar(x, quien, 'Marcó una computadora fija para ' + o.nombre + ' (' + pc.equipo + ')', v.ahora);
+  });
+  return Object.assign(await respuestaConfig('ok', c, req, quien), { marcada: nuevoId });
+}
+// Lo que manda la computadora cada tantos minutos. Lecturas: la configuración. Solo escribe si hay que cambiar algo, o
+// la primera vez (cada 12 horas) que algo no cuadra
+async function adminPcLatido(quien, d, req) {
+  const conf = await exigirAdmin(quien);
+  if (conf.estado !== 'ok') throw falla(409, 'La configuración del checador cambió por fuera. Dirección debe revisarla en Ajustes.', 'config');
+  const id = String(d.id || '');
+  const pc = dondePc(conf.c, id);
+  if (!pc) return { ok: true, estado: 'no_marcada' };
+  if (pc.uid !== quien.uid) throw falla(403, 'Esta computadora la marcó otra persona. Solo funciona con su sesión.', 'pc_sesion');
+  const v = verificarPc(quien, d, req, id);
+  if (v.aparato.h !== pc.h) {
+    // Con la sesión correcta pero otra llave: puede ser alguien haciéndose pasar. No cambia nada y Dirección lo ve
+    await cambiarConfig(x => {
+      const p = dondePc(x, id);
+      if (!p || x.pcHist.some(h => h.pc === id && h.motivo === 'pc_llave' && v.ahora - h.t < PC_REPETIR)) return false;
+      anotarPc(x, p, 'rechazo', v.ahora, { motivo: 'pc_llave', texto: 'No cambió nada. Un aparato que no es la computadora marcada quiso cambiar el wifi con la sesión de ' + p.por + ' (o a esa computadora se le borraron los datos).', ahora: v.ip });
+    }).catch(e => console.error('checador: no se anotó la otra llave', e && e.message));
+    throw falla(403, 'Esta no es la computadora que se marcó (o se le borraron los datos). Márcala otra vez en Ajustes.', 'pc_llave');
+  }
+  const o = oficinasDe(conf.c).find(x => x.id === pc.oficina);
+  if (!o) return { ok: true, estado: 'no_marcada' };
+  if (!faltaCambiar(o, id, v.ip)) return { ok: true, estado: 'igual', oficina: o.nombre };
+  let salida = null;
+  await cambiarConfig(x => {
+    // Se revisa otra vez ya dentro de la transacción: pudieron desmarcarla o cambiar algo en ese momento
+    const p = dondePc(x, id), y = p && oficinasDe(x).find(z => z.id === p.oficina);
+    if (!p || p.h !== v.aparato.h || !y) { salida = { estado: 'no_marcada' }; return false; }
+    if (!faltaCambiar(y, id, v.ip)) { salida = { estado: 'igual', oficina: y.nombre }; return false; }
+    let mal = problemaPc(x, y, id, v.ip, v.ubic);
+    if (!mal && cambiosDeHoy(x, y.id, v.ahora) >= PC_CAMBIOS_DIA) mal = { motivo: 'limite', texto: 'Hoy el internet ya cambió ' + PC_CAMBIOS_DIA + ' veces. Ya no se cambia solo: revisa la conexión y, si está bien, regístralo a mano.' };
+    if (mal) {
+      salida = { estado: 'rechazado', oficina: y.nombre, motivo: mal.motivo, texto: mal.texto };
+      if (x.pcHist.some(h => h.pc === id && h.que === 'rechazo' && h.motivo === mal.motivo && v.ahora - h.t < PC_REPETIR)) return false;
+      anotarPc(x, p, 'rechazo', v.ahora, { motivo: mal.motivo, texto: 'No cambió nada. ' + mal.texto, ahora: v.ip });
+      return true;
+    }
+    const antes = ponerRedPc(x, y, id, v.ip, v.ahora);
+    anotarPc(x, p, 'cambio', v.ahora, { texto: 'Actualizó sola el wifi de ' + y.nombre + ojoPunto(y, v.ubic), antes, ahora: v.ip });
+    anotar(x, { nombre: 'Computadora fija (' + p.por + ')', uid: p.uid }, 'Actualizó sola el wifi de ' + y.nombre, v.ahora);
+    salida = { estado: 'cambiado', oficina: y.nombre };
+    return true;
+  });
+  return Object.assign({ ok: true }, salida);
 }
 
 // Códigos para la pantalla: se entregan varios minutos de una vez (una sola lectura cada 5 minutos)
@@ -738,8 +1329,13 @@ async function adminCorregir(quien, d) {
   if (minutosDe(hora) === null) throw falla(400, 'La hora no es válida');
   const t = epochDe(fecha, hora);
   if (t > ahora) throw falla(400, 'Esa hora todavía no llega');
-  const persona = (await equipo()).find(u => u.uid === d.uid);
+  const gente = await equipo();
+  const persona = gente.find(u => u.uid === d.uid);
   if (!persona) throw falla(400, 'Elige a la persona');
+  const propio = persona.uid === quien.uid;
+  const bloqueo = propio ? porQueNoLoMio(c, quien.uid, ahora, gente) : '';
+  if (bloqueo) throw noPropio(bloqueo);
+  if (propio && marcasVigentes(c, ahora).length >= MAX_MARCAS) throw marcasLlenas(); // antes de guardar el registro
   const l = local(t);
   const r = await agregarAlDia(fecha, c.inicio, () => ({
     nuevo: {
@@ -750,8 +1346,17 @@ async function adminCorregir(quien, d) {
   await cambiarPersona(persona.uid, p => { guardarEnHistorial(p, r.nuevo); });
   // Si esta corrección fue lo primero de ese día, la limpieza de fotos no debe saltarse
   if (!r.nuevo.prev) await limpiarFotos(c, hoy);
-  await cambiarConfig(x => { anotar(x, quien, 'Corrección manual: ' + NOMBRE_TIPO[tipo] + ' de ' + persona.nombre + ' el ' + fechaCorta(fecha) + (r.nuevo.hora ? ' a las ' + r.nuevo.hora : '') + '. Motivo: ' + motivo, ahora); });
+  const hecho = 'Corrección manual: ' + NOMBRE_TIPO[tipo] + ' de ' + persona.nombre + ' el ' + fechaCorta(fecha) + (r.nuevo.hora ? ' a las ' + r.nuevo.hora : '') + '. Motivo: ' + motivo;
+  await cambiarConfig(x => { if (propio) marcar(x, quien, 'yo', hecho, ahora); else anotar(x, quien, hecho, ahora); });
   return { ok: true, registro: resumenReg(r.nuevo) };
+}
+
+// Lo llama api/usuarios cuando se reactiva una cuenta dada de baja con contraseña nueva: si esa persona está en «quién
+// administra», quien la reactivó podría entrar como ella, así que Dirección lo ve
+async function cuentaReactivada(por, uid, nombre) {
+  const conf = await leerConfig();
+  if (conf.estado !== 'ok' || !conf.c.admins.includes(uid)) return;
+  await cambiarConfig(x => { marcar(x, por, 'rev', 'reactivó con contraseña nueva la cuenta de ' + texto(nombre, 80) + ', que está en «quién administra»', reloj(), MAX_MARCAS + 50); });
 }
 
 // La foto de un registro, solo cuando Dirección la pide. Lecturas: configuración, el día y la foto
@@ -824,6 +1429,13 @@ async function adminReporte(quien, d) {
   const personas = [...nombres.values()].map(u => ({ uid: u.uid, nombre: u.nombre, rol: u.rol, baja: !!u.baja, creado: u.creado || '', checa: !u.baja && !c.excluidos.includes(u.uid) }));
 
   const limite = (minutosDe(c.horaEntrada) || 0) + c.tolerancia;
+  // En cuál oficina se hizo cada registro (los anteriores a tener varias son de la principal; los manuales, de ninguna)
+  const oficinas = oficinasDe(c);
+  const oficinaDe = r => {
+    if (!r || r.manual) return '';
+    const o = oficinas.find(x => x.id === (r.ofi || PRINCIPAL));
+    return o ? o.nombre : texto(r.ofiNombre, 40);
+  };
   const dias = fechas.map((f, i) => {
     const laboral = c.dias.includes(new Date(f + 'T12:00:00Z').getUTCDay());
     const filas = [];
@@ -841,23 +1453,32 @@ async function adminReporte(quien, d) {
       else situacion = 'falta';
       const hora = t => (e[t] ? e[t].hora : '');
       filas.push({
-        uid: p.uid, nombre: p.nombre, situacion, entrada: hora('entrada'), comidaSale: hora('comida_sale'), comidaRegresa: hora('comida_regresa'), salida: hora('salida'),
+        uid: p.uid, nombre: p.nombre, situacion, oficina: oficinaDe(e.entrada), oficinaSalida: oficinaDe(e.salida), entrada: hora('entrada'), comidaSale: hora('comida_sale'), comidaRegresa: hora('comida_regresa'), salida: hora('salida'),
         retardo: e.entrada ? e.entrada.retardo : 0, sinSalida: !!e.entrada && !e.salida && f < hoy,
+        sinWifi: suyos.some(r => r.sinWifi), propio: suyos.some(r => r.manual && r.por === r.uid),
         manual: suyos.some(r => r.manual), alterado: malos.length > 0, justificante: e.justificante ? e.justificante.motivo : '',
         sospechas: [...new Set(suyos.reduce((a, r) => a.concat(r.sosp || []), []))],
-        registros: suyos.map(r => Object.assign(resumenReg(r), { dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '' }))
+        registros: suyos.map(r => Object.assign(resumenReg(r), { sinWifi: !!r.sinWifi, propio: !!r.manual && r.por === r.uid, oficina: oficinaDe(r), dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '' }))
           .concat(malos.map(r => ({ tipo: tipoConocido(r.tipo), hora: texto(r.hora, 8), alterado: true, sosp: [] })))
       });
     });
     return { fecha: f, laboral, filas };
   });
   const rechazos = [];
-  fichas.forEach((p, i) => (p.rech || []).forEach(r => { const f = local(r.t).fecha; if (f >= desde && f <= hasta) rechazos.push({ nombre: gente[i].nombre, fecha: f, hora: local(r.t).hora, t: r.t, tipo: r.tipo, motivo: r.motivo, dist: r.dist, con: texto(r.con, 80) }); }));
+  fichas.forEach((p, i) => (p.rech || []).forEach(r => { const f = local(r.t).fecha; if (f >= desde && f <= hasta) rechazos.push({ uid: gente[i].uid, nombre: gente[i].nombre, fecha: f, hora: local(r.t).hora, t: r.t, tipo: r.tipo, motivo: r.motivo, dist: r.dist, con: texto(r.con, 80), ofi: texto(r.ofi, 120), ap: texto(r.ap, 40) }); }));
   rechazos.sort((a, b) => b.t - a.t);
-  return { ok: true, ahora, hoy, desde, hasta, estadoConfig: conf.estado, horaEntrada: c.horaEntrada, tolerancia: c.tolerancia, inicio: c.inicio || '', personas, dias, alertas: [...new Set(alertas)], rechazos: rechazos.slice(0, 60) };
+  // Aunque ya se haya quitado la otra oficina, en esas fechas se sigue viendo dónde fue cada registro
+  const varias = oficinas.length > 1 || porDia.some(x => x.registros.some(r => r.ofi && r.ofi !== PRINCIPAL));
+  // Lo que Dirección debe atender del wifi: guardados que no sirven y lo que hizo o no pudo hacer la computadora fija
+  const wifiMalo = conf.estado === 'ok' ? oficinas.filter(o => o.redes.some(r => esRetransmision(r.ip))).map(o => o.nombre) : [];
+  const computadora = c.pcHist.filter(h => ahora - h.t < 3 * 86400000).slice(-8).reverse()
+    .map(h => ({ fecha: local(h.t).fecha, hora: local(h.t).hora, que: h.que, texto: texto(h.texto, 300), oficina: (oficinas.find(o => o.id === h.oficina) || { nombre: '' }).nombre }));
+  // Lo marcado de las fechas pedidas; y lo de los últimos 7 días se ve siempre
+  const marcas = conf.estado === 'ok' ? vistaMarcas(c.marcas.filter(m => { const f = local(m.t).fecha; return f >= sumarDias(hoy, -6) || (f >= desde && f <= hasta); })) : [];
+  return { ok: true, ahora, hoy, desde, hasta, marcas, varias, estadoConfig: conf.estado, horaEntrada: c.horaEntrada, tolerancia: c.tolerancia, inicio: c.inicio || '', personas, dias, alertas: [...new Set(alertas)], rechazos: rechazos.slice(0, 60), wifiMalo, computadora };
 }
 
 module.exports = {
   TIPOS, MAX_DIAS, MAX_FOTOS_DIA, texto, local, epochDe, metros, redDe, ipDe, mensajeFirmado, usarReloj,
-  reto, checar, estado, codigos, adminConfig, adminGuardar, adminRed, adminLiberar, adminKiosco, adminCorregir, adminReporte, adminFoto
+  reto, checar, estado, codigos, probar, fallaAparato, cuentaReactivada, adminPc, adminPcReto, adminPcLatido, adminConfig, adminGuardar, adminOficina, adminRed, adminLiberar, adminKiosco, adminCorregir, adminReporte, adminFoto
 };

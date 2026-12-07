@@ -249,7 +249,8 @@ function pintarWhatsApp() {
   if (!caja) return;
   caja.hidden = window.currentRole !== 'admin';
   if (caja.hidden) return;
-  const usuarios = (window.data && window.data.usuarios) || [];
+  // Pepito no atiende a "Solo checador": solo sale si ya tenía número, para poder quitarlo
+  const usuarios = ((window.data && window.data.usuarios) || []).filter(u => u.whatsapp10 || !(window.mayaRoles && window.mayaRoles.soloChecador(u.rol)));
   const con = usuarios.filter(u => u.whatsapp10).length;
   $('#chat-wa-cuenta').textContent = con ? con + (con === 1 ? ' número registrado' : ' números registrados') : 'Nadie registrado todavía';
   $('#chat-wa-lista').innerHTML = `<p class="m-op-nota">Pepito solo contesta por WhatsApp a estos números (10 dígitos).</p>

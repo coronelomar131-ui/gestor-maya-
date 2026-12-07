@@ -2,6 +2,8 @@
 // Códigos y tokens se guardan en Firestore solo como hash SHA-256; el token real nunca se almacena.
 const crypto = require('crypto');
 const { fb, CONFIG_WEB } = require('./firebase');
+const { soloChecador } = require('../public/diseno/roles.js');
+const SOLO_CHECADOR = 'Tu cuenta es solo para el Checador: no se puede conectar con Claude.';
 
 const CODIGOS = 'mcp_codigos';
 const ACCESOS = 'mcp_tokens';
@@ -240,6 +242,8 @@ async function autorizar(req, p, metodo) {
   } catch (e) {
     return { status: 401, html: paginaLogin(v.ok, 'No se pudo verificar tu sesión. Intenta de nuevo.', nonce), encabezados: encabezadosPagina(v.ok, nonce) };
   }
+  const suyo = await fb().perfil(cuenta.uid);
+  if (suyo && soloChecador(suyo.rol)) return { status: 403, html: paginaLogin(v.ok, SOLO_CHECADOR, nonce), encabezados: encabezadosPagina(v.ok, nonce) };
   const codigo = aleatorio();
   await fb().guardar(CODIGOS, huella(codigo), {
     uid: cuenta.uid, email: cuenta.email, clientId: v.ok.clientId, cliente: v.ok.cliente.nombre,
@@ -283,6 +287,8 @@ async function token(req, p) {
     const r = await fb().tomar(REFRESCOS, huella(p.refresh_token));
     if (!r || r.expira < Date.now() || r.clientId !== p.client_id) return error('invalid_grant', 'The refresh token is invalid or expired');
     if (!(await fb().usuarioActivo(r.uid))) return error('invalid_grant', 'The account is disabled');
+    const suyo = await fb().perfil(r.uid);
+    if (suyo && soloChecador(suyo.rol)) return error('invalid_grant', 'This account has no access');
     return { status: 200, cuerpo: await emitir(req, r, p.client_id) };
   }
 
@@ -307,6 +313,8 @@ async function autenticar(req) {
     const creada = await fb().cuentaCreada(t.uid);
     if (!(creada && creada < CORTE_CUENTAS)) return { error: 'invalid_token' };
   }
+  // Un acceso que se dio antes de volverlo "Solo checador" deja de servir
+  if (perfil && soloChecador(perfil.rol)) return { error: 'invalid_token' };
   return {
     usuario: {
       uid: t.uid,

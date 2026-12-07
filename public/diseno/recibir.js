@@ -71,7 +71,7 @@ const escribirBorrador = (u, b) => enBase('readwrite', s => s.put(b, u)).catch(n
 const quitarBorrador = u => enBase('readwrite', s => s.delete(u)).catch(() => {});
 const claveCarro = () => 'maya.recibir.carro.' + uid();
 function ultimoCarro() { try { const c = JSON.parse(localStorage.getItem(claveCarro())); return c && (c.marca || c.modelo) ? c : null; } catch (e) { return null; } }
-function recordarCarro(c) { try { localStorage.setItem(claveCarro(), JSON.stringify({ marca: c.marca, modelo: c.modelo, anio: c.anio, generacion: c.generacion, catalogoId: c.catalogoId })); } catch (e) { /* modo privado */ } }
+function recordarCarro(c) { try { localStorage.setItem(claveCarro(), JSON.stringify({ marca: c.marca, modelo: c.modelo, anio: c.anio, anioIA: !!c.anioIA, generacion: c.generacion, catalogoId: c.catalogoId })); } catch (e) { /* modo privado */ } }
 const nombreCarro = c => [c.marca, modeloCon(c.modelo, c.generacion), String(c.anio || '').replace('-', ' al ')].filter(Boolean).join(' ');
 
 // ══ Estado ══
@@ -222,6 +222,7 @@ function abrirCaptura(paso) {
     fallo = null;
   }
   window.openModal(v.id);
+  consultarIA();
   pintar();
 }
 const pasoActual = () => (listo ? 'listo' : b ? b.paso : 'fotos');
@@ -277,8 +278,116 @@ function pedirCatalogo() {
   if (catalogoEnMemoria()) return;
   cargarCatalogo().then(() => {
     const caja = v && $('.rec-catalogo', v);
-    if (caja && b && b.paso === 'anio') caja.innerHTML = htmlDelCatalogo();
+    if (caja && b && b.paso === 'anio') caja.innerHTML = htmlDelCatalogo() + htmlAniosIA();
   }).catch(e => console.warn('Catálogo:', e.message));
+}
+
+// ── Años "según tus piezas anteriores" (memoria de la IA): solo SUGIERE, con un toque; el catálogo validado siempre manda ──
+// Los años salen de lo que el equipo ya capturó de este mismo modelo. Nunca se llenan solos y nunca de una foto.
+function pedirAniosIA() {
+  if (!b || !b.marca || !b.modelo || !conRed()) return;
+  const clave = norm(b.marca) + '|' + norm(b.modelo) + '|' + norm(b.generacion);
+  if (b.anioSugClave === clave) return;
+  const mio = b;
+  mio.anioSugClave = clave; mio.anioSug = null;
+  const u = window.auth && window.auth.currentUser;
+  if (!u) return;
+  u.getIdToken().then(token => fetch('/api/pepito', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ accion: 'ia_anios', marca: mio.marca, modelo: mio.modelo, generacion: mio.generacion || '' }) }))
+    .then(r => r.json()).then(j => {
+      if (b !== mio || mio.anioSugClave !== clave) return;
+      mio.anioSug = j && j.sugerencia && j.sugerencia.texto ? { texto: j.sugerencia.texto, frase: j.sugerencia.frase, piezas: j.sugerencia.piezas } : null;
+      const caja = v && $('.rec-catalogo', v);
+      if (caja && mio.paso === 'anio') caja.innerHTML = htmlDelCatalogo() + htmlAniosIA();
+    }).catch(() => {});
+}
+function htmlAniosIA() {
+  const lista = catalogoEnMemoria();
+  if (!lista || !b || !b.modelo || !b.anioSug) return '';
+  if (sugerencias(lista, b.marca, b.modelo, P).validas.length) return ''; // si el catálogo validado lo tiene, esa es la fuente
+  if (String(b.anio) === String(b.anioSug.texto)) return '';
+  b.anioMostrada = b.anioSug.texto;
+  const x = b.anioSug, r = String(x.texto).split('-');
+  return '<button type="button" class="rec-ia" data-anio-ia="1"><span><small>Según tus piezas anteriores de este modelo' + (x.piezas ? ' (' + x.piezas + ' piezas)' : '') + '</small><b>' + esc(r[1] ? r[0] + ' al ' + r[1] : r[0]) + '</b></span><em>Sí, igual</em></button>' +
+    '<p class="rec-suave">¿No es igual? Escribe o elige el año abajo.</p>';
+}
+// Después de guardar, la memoria aprende de lo que quedó guardado (nunca estorba: si falla, la pieza ya está guardada)
+function aprender(p, sugeridas) {
+  const u = window.auth && window.auth.currentUser;
+  if (!u || !p || !p.id) return;
+  u.getIdToken().then(token => fetch('/api/pepito', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ accion: 'aprender', productoId: p.id, sugeridas }) })).catch(() => {});
+}
+// Lo que la IA sugirió y se vio en pantalla, para medir cuánto se acepta y cuánto se corrige
+function sugeridasDe(mio) {
+  const antes = b; b = mio;
+  const r = {};
+  try {
+    ['tipo', 'lado', 'color', 'marca', 'modelo'].forEach(k => { const s = sugerido(k); if (s) r[k] = s.valor; });
+    if (mio.anioMostrada) r.anios = mio.anioMostrada;
+  } finally { b = antes; }
+  return r;
+}
+
+// ── "Sugerir con IA": de la foto, la IA SUGIERE pieza, lado, color y (si se ve claro) marca y modelo. Nada se llena solo:
+// cada sugerencia sale como un botón marcado "Sugerido por IA" y se confirma con un toque; el estado y los años nunca vienen de la IA.
+let iaActiva = null, iaCargando = false, iaMensaje = '';
+function consultarIA() {
+  if (iaActiva !== null) return;
+  iaActiva = false;
+  fetch('/api/pepito').then(r => r.json()).then(j => { iaActiva = !!(j && j.activo); if (b && pasoActual() === 'fotos') pintar(); }).catch(() => {});
+}
+// La foto va a la IA chica (~800 px, JPEG) para que sea rápida y barata
+function fotoParaIA(url) {
+  return new Promise((ok, mal) => {
+    const im = new Image();
+    im.onload = () => {
+      const k = Math.min(1, 800 / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+      ok(c.toDataURL('image/jpeg', 0.7));
+    };
+    im.onerror = () => mal(new Error('foto'));
+    im.src = url;
+  });
+}
+async function sugerirIA() {
+  const mio = b;
+  if (!mio || !mio.fotos.length || mio.ia || iaCargando) return;
+  iaCargando = true; iaMensaje = '';
+  pintar();
+  try {
+    const u = window.auth && window.auth.currentUser;
+    if (!u) throw new Error('sesion');
+    const [foto, token] = await Promise.all([fotoParaIA(mio.fotos[0].foto), u.getIdToken()]);
+    const ya = { tipo: mio.tipo, lado: mio.lado || '', color: mio.color, marca: mio.marca, modelo: mio.modelo };
+    const r = await fetch('/api/pepito', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify({ accion: 'sugerir_foto', foto, ya }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) iaMensaje = d.error || 'La IA no pudo ahora. Sigue a mano.';
+    else if (!d.disponible) iaMensaje = d.motivo || 'La IA no está disponible. Sigue a mano.';
+    else if (d.omitida) iaMensaje = 'Ya llenaste todo lo que la IA sabe sugerir.';
+    else if (d.es_pieza === false) iaMensaje = 'La foto no parece una pieza. Sigue a mano.';
+    else if (!Object.keys(d.sugerencia || {}).length) iaMensaje = 'La IA no vio nada con seguridad. Sigue a mano.';
+    else mio.ia = { sug: d.sugerencia };
+  } catch (e) { iaMensaje = 'La IA no pudo ahora. Sigue a mano.'; }
+  iaCargando = false;
+  if (b === mio) { guardarAvance(); pintar(); }
+}
+// Lo que sugirió la IA para este campo (solo si todavía no se ha elegido otra cosa y encaja con lo ya elegido)
+function sugerido(campo) {
+  const s = b && b.ia && b.ia.sug && b.ia.sug[campo];
+  if (!s || !s.valor) return null;
+  if (campo === 'lado' && (!b.tipo || !b.ia.sug.tipo || b.ia.sug.tipo.valor !== b.tipo)) return null;
+  if (campo === 'modelo' && (!b.ia.sug.marca || norm(b.ia.sug.marca.valor) !== norm(b.marca))) return null;
+  return s;
+}
+const fueIA = (campo, valor) => { const s = b && b.ia && b.ia.sug && b.ia.sug[campo]; return !!s && norm(s.valor) === norm(valor) && sugerido(campo) !== null; };
+const etiquetaIA = ' <i class="rec-ia-tag">IA</i>';
+// Botón de un toque; usa los mismos data-* que las opciones normales, así confirmar es igual que elegir
+function bannerIA(campo, nombre) {
+  const s = sugerido(campo);
+  if (!s || (campo === 'tipo' && b.tipo) || (campo === 'color' && b.color) || (campo === 'marca' && b.marca) || (campo === 'modelo' && b.modelo) || (campo === 'lado' && b.lado)) return '';
+  return '<button type="button" class="rec-ia" data-' + campo + '="' + esc(s.valor) + '"><span><small>Sugerido por IA' + (s.seguridad === 'media' ? ' (no muy seguro)' : '') + '</small><b>' + esc(nombre || s.valor) + '</b></span><em>Sí, es esa</em></button>' +
+    '<p class="rec-suave">¿No es? Elige otra abajo.</p>';
 }
 
 const PANTALLAS = {
@@ -293,14 +402,18 @@ const PANTALLAS = {
       (lleno ? '<p class="rec-suave">Ya están las ' + MAX_FOTOS + ' fotos.</p>'
         : '<label class="rec-grande' + (n ? ' chica' : '') + '" tabindex="0" for="rec-in-camara">' + icono('camera', 30) + '<span><b>' + (n ? 'Tomar otra foto' : 'Tomar foto') + '</b><small>' + n + ' de ' + MAX_FOTOS + '</small></span></label>' +
           '<label class="rec-liga" tabindex="0" for="rec-in-galeria">Elegir de la galería</label>');
-    const pie = '<button type="button" class="btn ' + (n ? 'btn-primary' : 'btn-secondary') + ' rec-sig" data-rec="seguir-fotos"' + (preparando ? ' disabled' : '') + '>' + (n ? 'Siguiente' : 'Seguir sin foto') + '</button>';
+    const ia = !n || preparando || !iaActiva ? '' :
+      b.ia ? '<p class="rec-ia-nota">' + icono('sparkles', 18) + ' La IA ya sugirió: ' + esc(['tipo', 'lado', 'color', 'marca', 'modelo'].map(k => b.ia.sug[k] && (k === 'tipo' ? b.ia.sug.tipo.nombre : b.ia.sug[k].valor)).filter(Boolean).join(' · ')) + '. En cada paso la confirmas con un toque. El estado y el año los pones tú.</p>'
+        : '<button type="button" class="rec-liga rec-ia-btn" data-rec="sugerir-ia"' + (iaCargando ? ' disabled' : '') + '>' + icono('sparkles', 18) + ' ' + (iaCargando ? 'Mirando la foto…' : 'Sugerir con IA') + '</button>' +
+          (iaMensaje ? '<p class="rec-suave" role="status">' + esc(iaMensaje) + '</p>' : '');
+    const pie = ia + '<button type="button" class="btn ' + (n ? 'btn-primary' : 'btn-secondary') + ' rec-sig" data-rec="seguir-fotos"' + (preparando ? ' disabled' : '') + '>' + (n ? 'Siguiente' : 'Seguir sin foto') + '</button>';
     return [cuerpo, pie];
   },
   tipo() {
     const boton = t => '<button type="button" class="rec-op rec-tipo' + elegida(b.tipo === t.prefijo) + '" data-tipo="' + t.prefijo + '" data-buscar="' + esc(norm(t.nombre + ' ' + (OTROS_NOMBRES[t.prefijo] || ''))) + '">' + esc(t.nombre) + '</button>';
     const usados = porUso(productos().filter(esPieza).map(p => p.tipoPieza)).map(x => P.tipoDe(x)).filter(t => t && t.prefijo !== 'OTR').slice(0, 6);
     const grupos = unicos(P.TIPOS.map(t => t.grupo)).filter(g => g !== 'Otra');
-    const cuerpo = '<input type="search" class="rec-buscar" placeholder="Escribe para buscar: puerta, faro…" aria-label="Buscar tipo de pieza" autocomplete="off" enterkeyhint="search">' +
+    const cuerpo = bannerIA('tipo', (sugerido('tipo') || {}).nombre) + '<input type="search" class="rec-buscar" placeholder="Escribe para buscar: puerta, faro…" aria-label="Buscar tipo de pieza" autocomplete="off" enterkeyhint="search">' +
       (usados.length >= 3 ? '<section class="rec-grupo rec-usados"><h3>Las más recibidas</h3><div class="rec-rejilla">' + usados.map(boton).join('') + '</div></section>' : '') +
       grupos.map(g => '<section class="rec-grupo"><h3>' + esc(g) + '</h3><div class="rec-rejilla">' + P.TIPOS.filter(t => t.grupo === g).map(boton).join('') + '</div></section>').join('') +
       '<section class="rec-otra"><h3>¿No está en la lista?</h3><div class="rec-libre"><input type="text" id="rec-otra" maxlength="60" placeholder="Escribe qué pieza es" value="' + esc(b.otra) + '" aria-label="Nombre de otra pieza"><button type="button" class="btn btn-secondary" data-rec="otra" data-enter>Usar</button></div></section>';
@@ -309,14 +422,14 @@ const PANTALLAS = {
   lado() {
     const t = P.tipoDe(b.tipo);
     const lados = P.LADOS[t.lados] || [];
-    const cuerpo = '<p class="rec-de">' + esc(t.prefijo === 'OTR' ? b.otra : t.nombre) + '</p><div class="rec-rejilla dos">' +
+    const cuerpo = '<p class="rec-de">' + esc(t.prefijo === 'OTR' ? b.otra : t.nombre) + '</p>' + bannerIA('lado') + '<div class="rec-rejilla dos">' +
       lados.map(l => opcion('lado', l, esc(l), ' alta' + elegida(b.lado === l))).join('') + '</div>' +
       '<button type="button" class="rec-liga" data-lado="">No lleva lado / no sé</button>';
     return [cuerpo, ''];
   },
   marca() {
     const carro = ultimoCarro();
-    const cuerpo = (carro ? '<button type="button" class="rec-mismo" data-rec="mismo">' + icono('refresh-cw', 22) + '<span><small>Mismo carro de la anterior</small><b>' + esc(nombreCarro(carro)) + '</b></span></button>' : '') +
+    const cuerpo = bannerIA('marca') + (carro ? '<button type="button" class="rec-mismo" data-rec="mismo">' + icono('refresh-cw', 22) + '<span><small>Mismo carro de la anterior</small><b>' + esc(nombreCarro(carro)) + '</b></span></button>' : '') +
       '<div class="rec-libre"><input type="text" id="rec-marca" maxlength="40" placeholder="Buscar o escribir otra marca" aria-label="Marca del carro" autocomplete="off"><button type="button" class="btn btn-secondary" data-rec="otra-marca" data-enter hidden>Usar</button></div>' +
       '<div class="rec-rejilla">' + marcasSugeridas().slice(0, 40).map((m, i) => '<button type="button" class="rec-op' + elegida(norm(b.marca) === norm(m)) + '" data-marca="' + esc(m) + '" data-buscar="' + esc(norm(m)) + '"' + (i >= 18 ? ' data-extra hidden' : '') + '>' + esc(m) + '</button>').join('') + '</div>' +
       '<button type="button" class="rec-liga" data-rec="sin-carro">No sé de qué carro es</button>';
@@ -325,7 +438,7 @@ const PANTALLAS = {
   modelo() {
     pedirCatalogo();
     const lista = modelosSugeridos(b.marca);
-    const cuerpo = '<p class="rec-de">' + esc(b.marca) + '</p>' +
+    const cuerpo = '<p class="rec-de">' + esc(b.marca) + '</p>' + bannerIA('modelo') +
       '<div class="rec-libre"><input type="text" id="rec-modelo" maxlength="40" placeholder="Buscar o escribir el modelo" aria-label="Modelo del carro" autocomplete="off"><button type="button" class="btn btn-secondary" data-rec="otro-modelo" data-enter hidden>Usar</button></div>' +
       '<div class="rec-rejilla">' + lista.slice(0, 40).map(m => '<button type="button" class="rec-op' + elegida(norm(b.modelo) === norm(m)) + '" data-modelo="' + esc(m) + '" data-buscar="' + esc(norm(m)) + '">' + esc(m) + '</button>').join('') + '</div>' +
       '<button type="button" class="rec-liga" data-modelo="">No sé el modelo</button>';
@@ -333,12 +446,13 @@ const PANTALLAS = {
   },
   anio() {
     pedirCatalogo();
+    pedirAniosIA();
     const hoy = new Date().getFullYear();
     const anios = Array.from({ length: hoy + 1 - 1999 }, (x, i) => hoy + 1 - i);
     const r = String(b.anio || '').split('-');
     const caja = (id, nombre, ejemplo, valor) => '<input type="text" id="' + id + '" inputmode="numeric" maxlength="4" placeholder="' + ejemplo + '" aria-label="' + nombre + '" value="' + esc(valor || '') + '">';
     const cuerpo = '<p class="rec-de">' + esc([b.marca, b.modelo].filter(Boolean).join(' ')) + '</p>' +
-      '<div class="rec-catalogo">' + htmlDelCatalogo() + '</div>' +
+      '<div class="rec-catalogo">' + htmlDelCatalogo() + htmlAniosIA() + '</div>' +
       '<p class="rec-suave">¿Son varios años? Escribe del primero al último (2011 o 11)</p>' +
       '<div class="rec-libre rec-rango"><span>Del</span>' + caja('rec-desde', 'Desde el año', '2011', r[1] ? r[0] : '') + '<span>al</span>' + caja('rec-hasta', 'Hasta el año', '2016', r[1]) + '<button type="button" class="btn btn-secondary" data-rec="otro-anio" data-enter>Usar</button></div>' +
       '<p class="rec-suave">¿Un solo año? Tócalo</p><div class="rec-rejilla anios">' +
@@ -348,7 +462,7 @@ const PANTALLAS = {
     return [cuerpo, ''];
   },
   color() {
-    const cuerpo = '<div class="rec-rejilla colores">' + P.COLORES.map(c => opcion('color', c, '<i style="background:' + (COLORES_CSS[c] || '#888') + '"></i><span>' + esc(c) + '</span>', ' rec-color' + elegida(b.color === c))).join('') + '</div>';
+    const cuerpo = bannerIA('color') + '<div class="rec-rejilla colores">' + P.COLORES.map(c => opcion('color', c, '<i style="background:' + (COLORES_CSS[c] || '#888') + '"></i><span>' + esc(c) + '</span>', ' rec-color' + elegida(b.color === c))).join('') + '</div>';
     return [cuerpo, ''];
   },
   estado() {
@@ -358,14 +472,14 @@ const PANTALLAS = {
   },
   revisar() {
     const t = P.tipoDe(b.tipo);
-    const fila = (nombre, valor, paso) => '<button type="button" class="rec-dato" data-cambiar="' + paso + '"><span>' + nombre + '</span><b>' + esc(valor) + '</b><em>Cambiar</em></button>';
+    const fila = (nombre, valor, paso, ia) => '<button type="button" class="rec-dato" data-cambiar="' + paso + '"><span>' + nombre + '</span><b>' + esc(valor) + (ia ? etiquetaIA : '') + '</b><em>Cambiar</em></button>';
     const lugares = unicos(productos().map(p => p.ubicacion)).slice(0, 100);
     const cuerpo = '<p class="rec-titulo-pieza">' + esc(descripcionBorrador(b, P)) + '</p><div class="rec-resumen">' +
       fila('Fotos', b.fotos.length ? b.fotos.length + (b.fotos.length === 1 ? ' foto' : ' fotos') : 'Sin foto', 'fotos') +
-      fila('Pieza', t.prefijo === 'OTR' ? b.otra : t.nombre, 'tipo') +
-      (t.lados ? fila('Lado', b.lado || 'Sin lado', 'lado') : '') +
-      fila('Carro', nombreCarro(b) || 'No se sabe', 'marca') +
-      fila('Color', b.color, 'color') +
+      fila('Pieza', t.prefijo === 'OTR' ? b.otra : t.nombre, 'tipo', fueIA('tipo', b.tipo)) +
+      (t.lados ? fila('Lado', b.lado || 'Sin lado', 'lado', fueIA('lado', b.lado)) : '') +
+      fila('Carro', nombreCarro(b) || 'No se sabe', 'marca', fueIA('marca', b.marca) || fueIA('modelo', b.modelo)) +
+      fila('Color', b.color, 'color', fueIA('color', b.color)) +
       '<button type="button" class="rec-dato" data-cambiar="estado"><span>Estado</span><b><i class="rec-estado e-' + esc(b.estado) + '">' + esc(b.estado) + '</i> ' + PALABRA_ESTADO[b.estado] + '</b><em>Cambiar</em></button></div>' +
       '<label class="rec-campo">Ubicación en bodega (opcional)<input type="text" id="rec-ubicacion" maxlength="60" list="rec-dl-lugar" placeholder="Ej. Anaquel B-3" value="' + esc(b.ubicacion) + '"></label>' +
       '<datalist id="rec-dl-lugar">' + lugares.map(x => '<option value="' + esc(x) + '"></option>').join('') + '</datalist>' +
@@ -502,7 +616,9 @@ function exito(mio, r, quien) {
   const p = r.producto;
   quitarBorrador(dueno);
   if (mio.marca || mio.modelo) recordarCarro(mio);
+  const sugeridas = sugeridasDe(mio);
   b = null; listo = p; pila = [];
+  if (!r.repetida) aprender(p, sugeridas);
   guardando = false; lento = false;
   // Historial de existencias de la ficha; si no se puede, la pieza ya quedó guardada
   const mov = ref('movimientos', 'recepcion_' + p.id);
@@ -577,9 +693,10 @@ function alTocarVentana(e) {
   if (!b) return;
   if (d.rec === 'guardar') return guardar();
   if (guardando && !lento) return;
-  if (d.quitar !== undefined) { pasar(); b.fotos.splice(Number(d.quitar), 1); guardarAvance(); return pintar(); }
-  if (d.portada !== undefined) { pasar(); b.fotos.unshift(...b.fotos.splice(Number(d.portada), 1)); guardarAvance(); return pintar(); }
+  if (d.quitar !== undefined) { pasar(); if (Number(d.quitar) === 0) { b.ia = null; iaMensaje = ''; } b.fotos.splice(Number(d.quitar), 1); guardarAvance(); return pintar(); }
+  if (d.portada !== undefined) { pasar(); b.ia = null; iaMensaje = ''; b.fotos.unshift(...b.fotos.splice(Number(d.portada), 1)); guardarAvance(); return pintar(); }
   if (d.cambiar) { pasar(); return irA(d.cambiar); }
+  if (d.rec === 'sugerir-ia') { pasar(); return sugerirIA(); }
   if (d.rec === 'seguir-fotos') { pasar(); return avanzar(); }
   const elegirTipo = (prefijo, otra) => {
     const t2 = P.tipoDe(prefijo);
@@ -607,12 +724,18 @@ function alTocarVentana(e) {
     Object.assign(b, { modelo: x.modelo, generacion: x.generacion || '', catalogoId: x.id, anio: x.anioHasta && x.anioHasta !== x.anioDesde ? x.anioDesde + '-' + x.anioHasta : x.anioDesde, carroListo: true });
     pasar(); return avanzar();
   }
+  if (d.anioIa !== undefined) {
+    const s = b.anioSug;
+    if (!s) return;
+    if (String(s.texto) !== String(b.anio)) { b.generacion = ''; b.catalogoId = ''; }
+    b.anio = s.texto; b.anioIA = true; b.carroListo = true; pasar(); return avanzar();
+  }
   if (d.rec === 'proponer') return abrirCatalogo({ proponer: { marca: b.marca, modelo: b.modelo } });
   const conocido = (lista, x) => lista.find(y => norm(y) === norm(x)) || x;
   if (d.marca !== undefined || d.rec === 'otra-marca') {
     const m = d.marca !== undefined ? d.marca : conocido(marcasSugeridas(), texto($('#rec-marca', v).value));
     if (!m) return;
-    if (norm(m) !== norm(b.marca)) { b.modelo = ''; b.anio = ''; b.generacion = ''; b.catalogoId = ''; b.carroListo = false; }
+    if (norm(m) !== norm(b.marca)) { b.modelo = ''; b.anio = ''; b.anioIA = false; b.generacion = ''; b.catalogoId = ''; b.carroListo = false; }
     b.marca = m; pasar(); return irA('modelo');
   }
   if (d.modelo !== undefined || d.rec === 'otro-modelo') {
@@ -630,7 +753,7 @@ function alTocarVentana(e) {
       a = rango.desde === rango.hasta ? rango.desde : rango.desde + '-' + rango.hasta;
     }
     // Años escritos a mano: ya no son los del catálogo
-    if (String(a) !== String(b.anio)) { b.generacion = ''; b.catalogoId = ''; }
+    if (String(a) !== String(b.anio)) { b.generacion = ''; b.catalogoId = ''; } b.anioIA = false;
     b.anio = a; b.carroListo = true; pasar(); return avanzar();
   }
   if (d.color) { b.color = d.color; pasar(); return avanzar(); }
@@ -659,6 +782,7 @@ async function abrirPedida() {
   const visible = () => { const a = document.getElementById('app'); return a && getComputedStyle(a).display !== 'none'; };
   // Sin tope: quien ve la ficha pública puede tardar en iniciar sesión
   if (!(await esperar(() => visible() && window.mayaInventario, Infinity))) return;
+  if (window.mayaRoles && window.mayaRoles.soloChecador(rol())) { quitarParametro(); return avisar('Tu cuenta es solo para el Checador.', 'info'); }
   const q = compacto(piezaPedida);
   const buscar = () => productos().find(p => compacto(p.sku) === q) || productos().find(p => compacto(p.codigo) === q);
   const hallada = q && await esperar(buscar, 20000);

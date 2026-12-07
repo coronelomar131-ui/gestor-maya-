@@ -9,6 +9,7 @@ const grupo = require('../mcp/grupo');
 const facturacion = require('../mcp/facturacion');
 const esXml = d => !!d && (/xml/i.test(d.mime_type || '') || /\.xml$/i.test(d.filename || ''));
 const acceso = require('../mcp/acceso');
+const { soloChecador } = require('../public/diseno/roles.js');
 const documentos = require('../mcp/documentos');
 const voz = require('../mcp/voz');
 const avisos = require('../mcp/avisos');
@@ -59,6 +60,10 @@ async function anotar(paso, detalle) {
   } catch (e) { console.error('whatsapp: no se pudo anotar', e.message); }
 }
 
+// El diagnóstico se abre sin cuenta: de estos pasos no sale el detalle (lo que se dijo, facturas, nombres de archivo)
+const CON_DATOS = ['nota de voz transcrita', 'factura XML recibida', 'no se pudo leer el XML', 'factura PDF recibida', 'PDF enviado'];
+const sinDatos = e => (e && CON_DATOS.includes(e.paso) ? Object.assign({}, e, { detalle: '' }) : e);
+
 async function enviar(para, texto) {
   const r = await wa.enviarTexto(para, texto);
   if (r.ok) { await anotar('respuesta enviada', 'a ...' + String(para).slice(-4)); return; }
@@ -95,8 +100,8 @@ module.exports = async (req, res) => {
     // Abierta en el navegador: dice qué variables ve el servidor (sin mostrar sus valores) y qué pasó con el último mensaje
     const estado = await fb().obtener('config', 'whatsapp_estado').catch(() => null);
     return res.status(200).json({
-      ultimo_evento: estado ? estado.ultimo : 'Todavía no ha llegado ningún mensaje de Meta',
-      historial: estado ? estado.historial : [],
+      ultimo_evento: estado ? sinDatos(estado.ultimo) : 'Todavía no ha llegado ningún mensaje de Meta',
+      historial: estado ? (estado.historial || []).map(sinDatos) : [],
       webhook: 'ok',
       variables: {
         WHATSAPP_VERIFY_TOKEN: !!esperado,
@@ -144,6 +149,12 @@ module.exports = async (req, res) => {
   if (!usuario) {
     await anotar('número no registrado en el gestor', '...' + String(msg.from).slice(-4) + ' (Pepito → WhatsApp del equipo)');
     await enviar(msg.from, 'Hola, soy Pepito Junior de Maya Autopartes. Este número no está dado de alta en el gestor; pídele a un administrador que lo registre.');
+    return res.status(200).json({ ok: true });
+  }
+  // "Solo checador": Pepito no le contesta nada del negocio (tampoco lo que hubiera quedado guardado para entregarle)
+  if (soloChecador(usuario.rol)) {
+    await anotar('número de una cuenta Solo checador', '...' + String(msg.from).slice(-4));
+    await enviar(msg.from, 'Hola, soy Pepito Junior de Maya Autopartes. Tu cuenta es solo para el Checador: tu entrada y tu salida se marcan en el gestor, no por aquí.');
     return res.status(200).json({ ok: true });
   }
   // Al escribir se abre su ventana de 24 horas: primero se le entrega lo que tenía guardado

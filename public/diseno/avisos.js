@@ -251,5 +251,8 @@ setInterval(() => {
   const u = window.auth && window.auth.currentUser;
   if (!window.db || !window.onSnapshot) return;
   if (!u) { escuchar(null); return; }
+  if (window.mayaPerfilUid !== u.uid) return; // primero hay que saber el rol
+  // "Solo checador" no tiene campanita: ni se escucha ni se pide nada
+  if (window.mayaRoles && window.mayaRoles.soloChecador(window.currentRole)) return;
   if (ponerBoton()) escuchar(u.uid);
 }, 1000);

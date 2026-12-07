@@ -58,6 +58,17 @@ function leerReto(uid, reto, ahora) {
   return ahora - t >= -5000 && ahora - t <= VIDA_RETO && iguales(m[4], firmaReto(uid, t, m[2], m[3])) ? { t, n: m[2], g: m[3] } : null;
 }
 
+// ── Reto de la computadora fija: sirve unos minutos, solo para esa sesión y desde el mismo internet que lo pidió (una
+// respuesta copiada no sirve para anotar otro internet) ──
+const firmaPc = (uid, ip, t, n) => hmac('pc|' + uid + '|' + ip + '|' + t + '|' + n);
+const crearRetoPc = (uid, ip, ahora) => { const n = azar(8); return [ahora, n, firmaPc(uid, ip, ahora, n)].join('.'); };
+function retoPcValido(uid, ip, reto, ahora) {
+  const m = /^(\d{10,16})\.([a-f0-9]{16})\.([A-Za-z0-9_-]{20,60})$/.exec(String(reto || ''));
+  if (!m) return false;
+  const t = Number(m[1]);
+  return ahora - t >= -5000 && ahora - t <= VIDA_RETO && iguales(m[3], firmaPc(uid, ip, t, m[2]));
+}
+
 // ── Código de la pantalla de la oficina: 6 números que cambian cada 30 segundos ──
 const PASO = 30000;
 const ATRAS = 2; // se aceptan el actual y los 2 anteriores (da tiempo de escribirlo y de que el GPS responda)
@@ -94,4 +105,4 @@ function aparatoDe(aparato, mensaje) {
 }
 const azar = n => crypto.randomBytes(n).toString('hex');
 
-module.exports = { sellar, valido, canon, crearReto, leerReto, VIDA_RETO, PASO, ATRAS, ventanaDe, codigoDe, codigoValido, enlaceKiosco, kioscoDe, aparatoDe, azar };
+module.exports = { sellar, valido, canon, crearReto, leerReto, crearRetoPc, retoPcValido, VIDA_RETO, PASO, ATRAS, ventanaDe, codigoDe, codigoValido, enlaceKiosco, kioscoDe, aparatoDe, azar };

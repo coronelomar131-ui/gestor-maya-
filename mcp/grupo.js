@@ -8,6 +8,7 @@
 // Todo queda en config/grupo_entregas_cobranza: { miembros: [uid], mensajes: [últimos 60] }.
 const { fb } = require('./firebase');
 const avisos = require('./avisos');
+const { soloChecador } = require('../public/diseno/roles.js');
 
 const COL = 'config';
 const ID = 'grupo_entregas_cobranza';
@@ -23,7 +24,7 @@ async function leer() {
 }
 
 async function esMiembro(usuario) {
-  if (!uidDe(usuario)) return false;
+  if (!uidDe(usuario) || soloChecador(usuario.rol)) return false;
   return (await leer()).miembros.includes(uidDe(usuario));
 }
 
@@ -43,7 +44,7 @@ async function mandar(autor, texto, opciones = {}) {
   if (autor && !g.miembros.includes(uidDe(autor))) throw Object.assign(new Error('No estás en el grupo ' + NOMBRE + '. Pídele al admin que te agregue.'), { noMiembro: true });
   const quitar = new Set([uidDe(autor), opciones.excluir].filter(Boolean));
   const equipo = await fb().leerColeccion('usuarios');
-  const destinos = equipo.filter(u => g.miembros.includes(uidDe(u)) && !quitar.has(uidDe(u)));
+  const destinos = equipo.filter(u => g.miembros.includes(uidDe(u)) && !quitar.has(uidDe(u)) && !soloChecador(u.rol));
   const de = autor ? primerNombre(autor) : 'Pepito';
   const mensaje = { de, uid: uidDe(autor) || 'pepito', texto: limpio, ts: Date.now(), canal: opciones.canal || 'gestor' };
   await fb().guardar(COL, ID, { miembros: g.miembros, mensajes: [mensaje].concat(g.mensajes).slice(0, MAX_MENSAJES) });
@@ -64,7 +65,7 @@ async function ultimos(n = 15) {
 
 async function verGrupo(usuario) {
   const g = await leer();
-  const equipo = await fb().leerColeccion('usuarios');
+  const equipo = (await fb().leerColeccion('usuarios')).filter(u => !soloChecador(u.rol));
   const nombres = g.miembros.map(id => equipo.find(u => uidDe(u) === id)).filter(Boolean).map(u => ({ id: uidDe(u), nombre: u.nombre || u.email, whatsapp: !!u.whatsapp10 }));
   const r = { grupo: NOMBRE, miembros: nombres, soy_miembro: g.miembros.includes(uidDe(usuario)), mensajes: g.mensajes.slice(0, 30) };
   if (usuario && usuario.rol === 'admin') r.equipo = equipo.map(u => ({ id: uidDe(u), nombre: u.nombre || u.email, rol: u.rol || 'vendedor', whatsapp: !!u.whatsapp10 }));
@@ -73,7 +74,7 @@ async function verGrupo(usuario) {
 
 async function guardarMiembros(usuario, ids) {
   if (!usuario || usuario.rol !== 'admin') throw new Error('Solo un admin puede cambiar quién está en el grupo');
-  const equipo = await fb().leerColeccion('usuarios');
+  const equipo = (await fb().leerColeccion('usuarios')).filter(u => !soloChecador(u.rol));
   const validos = [...new Set((ids || []).map(String))].filter(id => equipo.some(u => uidDe(u) === id));
   if (validos.length > MAX_MIEMBROS) throw new Error('El grupo es de máximo ' + MAX_MIEMBROS + ' personas');
   const g = await leer();

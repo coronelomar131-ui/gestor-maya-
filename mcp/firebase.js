@@ -78,6 +78,18 @@ const real = {
       return cambios || null;
     });
   },
+  // Lee y escribe UN documento en una transacción (1 lectura + 1 escritura), exista o no: fn recibe los datos (o null si
+  // no existe) y regresa el documento completo nuevo (o null para no tocar nada). Regresa lo que se escribió o null.
+  async escribir(coleccion, id, fn) {
+    const db = app().firestore();
+    const ref = db.collection(coleccion).doc(id);
+    return db.runTransaction(async t => {
+      const snap = await t.get(ref);
+      const nuevo = fn(snap.exists ? snap.data() : null);
+      if (nuevo) t.set(ref, nuevo);
+      return nuevo || null;
+    });
+  },
   // El documento con el valor más alto de un campo
   async ultimo(coleccion, campo) {
     const snap = await app().firestore().collection(coleccion).orderBy(campo, 'desc').limit(1).get();
