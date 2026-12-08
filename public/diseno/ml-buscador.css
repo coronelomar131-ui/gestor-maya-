@@ -1,0 +1,32 @@
+/* Buscador de publicaciones de Mercado Libre */
+.mlb { display: grid; gap: 10px; margin: 0 0 14px; }
+.mlb[hidden] { display: none; }
+.mlb-caja { position: relative; }
+.mlb-q { width: 100%; box-sizing: border-box; min-height: 46px; padding: 10px 44px 10px 14px; font: inherit; font-size: 16px; color: var(--white); background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; -webkit-appearance: none; appearance: none; }
+.mlb-q::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+.mlb-q:focus { outline: 2px solid var(--blue); outline-offset: 1px; }
+.mlb-x { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; border: 0; background: transparent; color: var(--gray-light); font-size: 24px; line-height: 1; cursor: pointer; border-radius: 8px; }
+.mlb-x:hover { color: var(--white); background: rgba(255, 255, 255, 0.08); }
+.mlb-x[hidden] { display: none; }
+.mlb-filtros { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.mlb-grupo { display: flex; flex-wrap: wrap; gap: 6px; }
+.mlb-chip { min-height: 38px; padding: 6px 12px; font: inherit; font-size: 0.9em; color: var(--gray-light); background: var(--surface2); border: 1px solid var(--border); border-radius: 999px; cursor: pointer; }
+.mlb-chip b { font-weight: 600; margin-left: 4px; opacity: 0.75; }
+.mlb-chip:hover { color: var(--white); }
+.mlb-chip[aria-pressed="true"] { color: #06202b; background: var(--blue); border-color: var(--blue); }
+.mlb-chip:focus-visible, .mlb-sel:focus-visible, .mlb-limpiar:focus-visible, .mlb-x:focus-visible { outline: 2px solid var(--blue-light); outline-offset: 2px; }
+.mlb-orden { display: inline-flex; align-items: center; gap: 8px; color: var(--gray); font-size: 0.9em; margin-left: auto; }
+.mlb-sel { min-height: 38px; padding: 6px 10px; font: inherit; font-size: 16px; color: var(--white); background: var(--surface2); border: 1px solid var(--border); border-radius: 8px; }
+.mlb-fila { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 28px; }
+.mlb-cuenta { color: var(--gray-light); font-size: 0.92em; }
+.mlb-limpiar { min-height: 36px; padding: 4px 12px; font: inherit; font-size: 0.9em; color: var(--blue-light); background: transparent; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; }
+.mlb-limpiar[hidden] { display: none; }
+.mlb-pie { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 18px; color: var(--gray); font-size: 0.92em; text-align: center; }
+.mlb-mas { min-height: 44px; padding: 8px 22px; }
+.mlb-vacio { padding: 36px 12px; color: var(--gray-light); }
+.mlb-vacio b { font-size: 1.1em; color: var(--white); }
+@media (max-width: 600px) {
+  .mlb-orden { margin-left: 0; width: 100%; }
+  .mlb-sel { flex: 1; }
+}
+@media (prefers-reduced-motion: reduce) { .mlb * { transition: none !important; } }

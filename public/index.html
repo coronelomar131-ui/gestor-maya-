@@ -912,6 +912,7 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <link rel="stylesheet" href="/diseno/checador.css">
 <link rel="stylesheet" href="/diseno/movil.css">
 <link rel="stylesheet" href="/diseno/cargando.css">
+<link rel="stylesheet" href="/diseno/ml-buscador.css">
 <!-- Firebase se pide desde ya (antes empezaba hasta que llegaba todo el HTML) -->
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js">
 <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js">
@@ -5295,7 +5296,8 @@ window.renderProductosMLGrid = function(items, syncInfo) {
 
   // Orden: activos con stock, activos sin stock, pausados, resto
   const peso = p => p.status === 'active' ? (p.available_quantity > 0 ? 0 : 1) : (p.status === 'paused' ? 2 : 3);
-  const listaFinal = items.slice().sort((a, b) => peso(a) - peso(b));
+  // Si el buscador ya ordenó (window._mlOrdenPropio), se respeta su orden
+  const listaFinal = window._mlOrdenPropio ? items.slice() : items.slice().sort((a, b) => peso(a) - peso(b));
 
   let html = (syncInfo || '') + `
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px;margin-top:20px">
@@ -10779,6 +10781,7 @@ window.previewNotaEntregaPDFById = function(id, sinPrecio, soloActualizar) {
 </div>
 
 <script defer src="/diseno/cargando.js"></script>
+<script defer src="/diseno/ml-buscador.js"></script>
 <script type="module" src="/diseno/seguridad.js"></script>
 <script type="module" src="/diseno/mlcuenta.js"></script>
 <script type="module" src="/diseno/maya.js"></script>
