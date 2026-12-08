@@ -20,7 +20,7 @@ function conCandado(nombre) {
     const objetivo = window.event && window.event.target;
     const boton = objetivo && objetivo.closest ? objetivo.closest('button') : null;
     const antes = boton ? { html: boton.innerHTML, disabled: boton.disabled } : null;
-    if (boton) { boton.disabled = true; boton.innerHTML = 'Guardando…'; }
+    if (boton) { boton.disabled = true; boton.innerHTML = 'Guardando…'; boton.classList.add('mk-ocupado'); boton.setAttribute('aria-busy', 'true'); } // con giro (cargando.css)
     // Sin conexión Firebase no responde hasta reconectar: se avisa para que no lo capturen otra vez
     const lento = setTimeout(() => window.toast('Sin respuesta todavía. Se enviará al recuperar la conexión; no lo captures otra vez.', 'info'), 9000);
     try {
@@ -31,6 +31,7 @@ function conCandado(nombre) {
     } finally {
       clearTimeout(lento);
       enCurso.delete(clave);
+      if (boton) { boton.classList.remove('mk-ocupado'); boton.removeAttribute('aria-busy'); }
       if (boton && boton.innerHTML === 'Guardando…') { boton.innerHTML = antes.html; boton.disabled = antes.disabled; }
       else if (boton) boton.disabled = antes.disabled;
     }

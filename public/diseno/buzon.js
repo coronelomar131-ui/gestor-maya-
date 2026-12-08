@@ -90,7 +90,7 @@ async function enviar(e) {
   const texto = campo.value.trim();
   if (!u || !texto) return;
   const boton = $('#buzon-enviar');
-  boton.disabled = true;
+  boton.disabled = true; boton.classList.add('mk-ocupado');
   try {
     const nombre = ($('#user-name-display') && $('#user-name-display').textContent.trim()) || u.email;
     const pedido = {
@@ -106,7 +106,7 @@ async function enviar(e) {
   } catch (err) {
     window.toast && window.toast('No se pudo enviar: ' + err.message, 'error');
   } finally {
-    boton.disabled = false;
+    boton.disabled = false; boton.classList.remove('mk-ocupado');
   }
 }
 
@@ -180,6 +180,8 @@ function escuchar() {
   if (quitar) quitar();
   const base = window.collection(window.db, COLECCION);
   const q = verTodos && esAdmin() ? base : window.query(base, window.where('uid', '==', u.uid));
+  const espera = $('#buzon-lista');
+  if (espera && !pedidos.length && window.mayaCarga) window.mayaCarga.poner(espera, 'lista', 3); // hasta que llegue la primera respuesta
   quitar = window.onSnapshot(q, snap => {
     pedidos = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
     pintar();

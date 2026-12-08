@@ -134,7 +134,12 @@ function cargarPanelIA() {
 function pintarLista() {
   const caja = $('.cat-lista');
   if (!caja) return;
-  if (!memoria) { caja.innerHTML = '<li class="cat-vacio">' + (fallo ? esc(fallo) : 'Cargando…') + '</li>'; return; }
+  if (!memoria) {
+    caja.setAttribute('aria-busy', fallo ? 'false' : 'true');
+    caja.innerHTML = fallo || !window.mayaCarga ? '<li class="cat-vacio">' + (fallo ? esc(fallo) : 'Cargando…') + '</li>' : '<li>' + window.mayaCarga.html('lista', 4) + '</li>';
+    return;
+  }
+  caja.removeAttribute('aria-busy');
   const lista = visibles()
     .sort((a, b) => (a.activo === false) - (b.activo === false) || !!a.validado - !!b.validado || nombreVehiculo(a).localeCompare(nombreVehiculo(b), 'es'));
   caja.innerHTML = lista.length ? lista.map(x => '<li><button type="button" data-cat="ver" data-id="' + esc(x.id) + '"><span><b>' + esc(nombreVehiculo(x)) + '</b><small>' + esc(rangoDe(x) || 'Años sin saber') + ((x.alias || []).length ? ' · ' + esc(x.alias.join(', ')) : '') + '</small></span>' + etiqueta(x) + '</button></li>').join('')

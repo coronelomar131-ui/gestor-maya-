@@ -836,13 +836,13 @@ function montar() {
   async function conBoton(boton, textoOcupado, tarea) {
     if (boton.disabled) return;
     const antes = boton.innerHTML;
-    boton.disabled = true;
+    boton.disabled = true; boton.classList.add('mk-ocupado'); boton.setAttribute('aria-busy', 'true');
     boton.textContent = textoOcupado;
     const lento = setTimeout(() => avisar('Sin respuesta todavía. Revisa tu internet y no lo captures otra vez.', 'info'), 9000);
     try { await tarea(); }
     catch (e) { console.error('Inventario:', e); avisar(mensajeError(e, COL), 'error'); }
     // Si la ventana ya se está cerrando, el botón queda apagado: otro toque repetiría el guardado
-    finally { clearTimeout(lento); boton.disabled = !!boton.closest('.m-cerrando'); boton.innerHTML = antes; }
+    finally { clearTimeout(lento); boton.disabled = !!boton.closest('.m-cerrando'); boton.innerHTML = antes; boton.classList.remove('mk-ocupado'); boton.removeAttribute('aria-busy'); }
   }
 
   // ── Existencias ──

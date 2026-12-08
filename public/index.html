@@ -8,6 +8,8 @@
 <link rel="icon" type="image/svg+xml" href="/maya-logo.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
 :root {
@@ -909,10 +911,69 @@ tr:hover td { background: rgba(59,188,212,0.03); }
 <link rel="stylesheet" href="/diseno/ficha-publica.css">
 <link rel="stylesheet" href="/diseno/checador.css">
 <link rel="stylesheet" href="/diseno/movil.css">
-<script defer src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/diseno/cargando.css">
+<!-- Firebase se pide desde ya (antes empezaba hasta que llegaba todo el HTML) -->
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js">
+<link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js">
+<script>
+// Librerías pesadas (Excel, PDF y la gráfica de Reportes). Antes se bajaban y corrían ANTES de abrir el sistema y lo frenaban
+// (casi medio MB, sobre todo con datos del celular). Ahora se bajan ya con el sistema abierto, sin estorbar. Si alguien usa una
+// antes de que llegue (por ejemplo, descarga un PDF a los pocos segundos de entrar), se baja en ese momento y todo funciona igual.
+(function () {
+  var P = 'https://cdnjs.cloudflare.com/ajax/libs/';
+  var LIBS = {
+    chart: { global: 'Chart', urls: ['https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js'] },
+    pdf: { global: 'jspdf', urls: [P + 'jspdf/2.5.1/jspdf.umd.min.js', P + 'jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js'] }, // el plugin de tablas va después de jsPDF
+    xlsx: { global: 'XLSX', urls: ['https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js'] }
+  };
+  var hecho = {}, enCurso = {};
+  function correr(codigo) { var s = document.createElement('script'); s.text = codigo; document.head.appendChild(s); document.head.removeChild(s); }
+  function instalar(n, codigos) { if (hecho[n]) return; delete window[LIBS[n].global]; codigos.forEach(correr); hecho[n] = true; }
+  function bajarSync(url) {
+    var x = new XMLHttpRequest(); x.open('GET', url, false); x.send();
+    if (x.status !== 200) throw new Error('No se pudo descargar la librería (revisa tu internet)');
+    return x.responseText;
+  }
+  // XLSX y jspdf se pueden pedir en cualquier momento: si todavía no llegaron, se bajan en ese instante
+  function aviso(n) {
+    Object.defineProperty(window, LIBS[n].global, {
+      configurable: true, enumerable: true,
+      get: function () {
+        try { if (!hecho[n]) instalar(n, LIBS[n].urls.map(bajarSync)); } catch (e) { console.warn(e.message); aviso(n); return undefined; }
+        return window[LIBS[n].global];
+      },
+      set: function (v) { Object.defineProperty(window, LIBS[n].global, { value: v, writable: true, configurable: true, enumerable: true }); }
+    });
+  }
+  aviso('xlsx'); aviso('pdf');
+  // Baja una librería sin frenar nada; devuelve una promesa que se cumple cuando ya se puede usar
+  function cargar(n) {
+    if (hecho[n]) return Promise.resolve();
+    if (enCurso[n]) return enCurso[n];
+    var p = LIBS[n].urls.reduce(function (antes, url) {
+      return antes.then(function (acum) { return fetch(url, { priority: 'low' }).then(function (r) { if (!r.ok) throw new Error('No se pudo descargar la librería'); return r.text(); }).then(function (t) { acum.push(t); return acum; }); });
+    }, Promise.resolve([])).then(function (codigos) { instalar(n, codigos); if (!window[LIBS[n].global]) throw new Error('Librería no disponible'); });
+    enCurso[n] = p;
+    p.catch(function () { delete enCurso[n]; });
+    return p;
+  }
+  window.mayaLibs = { cargar: cargar };
+  // Ya con el sistema abierto y sin hacer nada más, se van dejando listas (no con datos ahorrados ni conexión 2G)
+  window.addEventListener('load', function () {
+    var c = navigator.connection || {};
+    if (c.saveData || /(^|-)2g$/.test(c.effectiveType || '') || /[?&]pieza=/.test(location.search)) return; // con datos ahorrados, 2G o abriendo la ficha de una pieza, solo cuando se necesiten
+    setTimeout(function () {
+      (window.requestIdleCallback || setTimeout)(function () {
+        // Quien entra solo al Checador (celular de un empleado) no exporta ni imprime: no se le gastan datos
+        if (window.mayaRoles && window.mayaRoles.soloChecador(window.currentRole)) return;
+        var nada = function () {};
+        cargar('chart').catch(nada).then(function () { return cargar('pdf'); }).catch(nada).then(function () { return cargar('xlsx'); }).catch(nada);
+      });
+    }, 3000);
+  });
+})();
+</script>
 <script src="/diseno/duplicados.js"></script>
 <script src="/diseno/plazos.js"></script>
 <script src="/diseno/roles.js"></script>
@@ -2835,12 +2896,18 @@ function escucharFinanzas() {
   escuchar('finanzas_pagos', lista => { window.renderPagos?.(lista); window.actualizarResumenFinanzas?.(lista); });
 }
 
+// Si la primera respuesta llega antes de que cargue cargando.js, se anota y cargando.js la recoge (si no, la lista se quedaría esperando para siempre)
+function marcarCarga(col) {
+  if (window.mayaCarga) window.mayaCarga.marcar(col);
+  else (window.__mkYa = window.__mkYa || {})[col] = 1;
+}
 function listenCollection(colName, bodyId, renderFn, sinOrden) {
   // orderBy() también excluye los documentos que no tienen ese campo; sinOrden trae todos y se ordena en pantalla
   const q = sinOrden ? collection(db, colName) : query(collection(db, colName), orderBy('createdAt', 'desc'));
   const unsub = onSnapshot(q, (snap) => {
     // FIX: Create new objects from Firestore docs to avoid readonly property errors
     // Don't use spread operator with Firestore readonly objects
+    marcarCarga(colName); // ya llegó la primera respuesta: desde aquí "vacío" es verdad
     data[colName] = snap.docs.map(d => {
       const docData = d.data() || {};
       const newObj = { id: d.id };
@@ -2855,6 +2922,7 @@ function listenCollection(colName, bodyId, renderFn, sinOrden) {
     updateClienteSelects();
   }, (err) => {
     console.log('Listener error:', colName, err.message);
+    marcarCarga(colName);
     data[colName] = [];
     renderFn();
   });
@@ -2910,7 +2978,11 @@ function folio(prefix, id) {
   return prefix + id.slice(-5).toUpperCase();
 }
 
+// Mientras la primera respuesta de una colección no llega se queda el esqueleto: ahí "vacío" sería mentira
+const cargandoDe = (...cols) => !!(window.mayaCarga && window.mayaCarga.pendiente(...cols));
+window.cargandoDe = cargandoDe; // el script clásico de más abajo (Notas de entrega) también la usa
 function renderVentas() {
+  if (cargandoDe('ventas')) return;
   const body = document.getElementById('ventas-body');
   const rol = window.currentRole || 'vendedor';
   if (!data.ventas.length) {
@@ -2981,6 +3053,7 @@ function renderProductos() {
 }
 
 function renderClientes() {
+  if (cargandoDe('clientes')) return;
   const body = document.getElementById('cli-body');
   const rol = window.currentRole || 'vendedor';
   if (!data.clientes.length) {
@@ -3010,6 +3083,7 @@ function renderClientes() {
 }
 
 function renderCotizaciones() {
+  if (cargandoDe('cotizaciones')) return;
   const body = document.getElementById('cot-body');
   const notasBody = document.getElementById('notas-cot-body');
   const rol = window.currentRole || 'vendedor';
@@ -3058,6 +3132,7 @@ function renderCotizaciones() {
   }
 }
 function renderProveedores() {
+  if (cargandoDe('proveedores')) return;
   const body = document.getElementById('prov-body');
   const rol = window.currentRole || 'vendedor';
   if (!data.proveedores.length) {
@@ -3076,6 +3151,7 @@ function renderProveedores() {
 }
 
 function renderEntregas() {
+  if (cargandoDe('entregas')) return;
   data.entregas.forEach(e => { e.cliente = nombreDeCliente(e.cliente); });
   const body = document.getElementById('ent-body');
   const rol = window.currentRole || 'vendedor';
@@ -3104,6 +3180,7 @@ function renderEntregas() {
 }
 
 function renderUsuarios() {
+  if (cargandoDe('usuarios')) return;
   const body = document.getElementById('users-body');
   const rol = window.currentRole || 'vendedor';
   if (!data.usuarios.length) {
@@ -3151,14 +3228,16 @@ function updateDashboard(envios = []) {
     return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
   });
   const totalMes = monthVentas.reduce((s, v) => s + (parseFloat(v.total) || 0), 0);
-  document.getElementById('dash-ventas').textContent = fmtMoney(totalMes);
-  document.getElementById('dash-productos').textContent = data.productos.filter(p => !p.archivado).length;
-  document.getElementById('dash-clientes').textContent = data.clientes.length;
-  document.getElementById('dash-entregas').textContent = data.entregas.filter(e => e.estatus === 'pending').length;
+  // Una cifra se escribe hasta que llegan sus datos (antes se veía un "0" falso); mientras tanto brilla suave
+  if (!cargandoDe('ventas', 'notasEntrega')) document.getElementById('dash-ventas').textContent = fmtMoney(totalMes);
+  if (!cargandoDe('productos')) document.getElementById('dash-productos').textContent = data.productos.filter(p => !p.archivado).length;
+  if (!cargandoDe('clientes')) document.getElementById('dash-clientes').textContent = data.clientes.length;
+  if (!cargandoDe('entregas')) document.getElementById('dash-entregas').textContent = data.entregas.filter(e => e.estatus === 'pending').length;
 
   // last 5 ventas
   const vEl = document.getElementById('dash-ventas-list');
   const last5 = data.ventas.slice(0, 5);
+  if (!last5.length && !cargandoDe('ventas')) window.mayaCarga?.sinDatos(vEl);
   if (last5.length) {
     vEl.innerHTML = `<table style="width:100%"><tbody>${last5.map(escCopia).map(v => `
       <tr class="${window.mayaCancelar ? window.mayaCancelar.clase('ventas', v.id) : ''}">
@@ -3174,6 +3253,7 @@ function updateDashboard(envios = []) {
     const d = e.createdAt.toDate ? e.createdAt.toDate() : new Date(e.createdAt);
     return d.toDateString() === now.toDateString();
   });
+  if (!todayEnt.length && !cargandoDe('entregas')) window.mayaCarga?.sinDatos(eEl);
   if (todayEnt.length) {
     eEl.innerHTML = `<table style="width:100%"><tbody>${todayEnt.map(escCopia).map(e => `
       <tr>
@@ -3952,7 +4032,7 @@ function vtVisitasFiltradas() {
 
 function renderVisitasTalleres() {
   const body = document.getElementById('vt-body');
-  if (!body) return;
+  if (!body || cargandoDe('visitasTalleres')) return;
   const rol = window.currentRole || 'vendedor';
 
   const sel = document.getElementById('vt-filtro-colab');
@@ -5427,6 +5507,12 @@ window.abrirSyncML = function(itemId) {
 // syncInventarioML vive en /diseno/seguridad.js (el navegador no lee tokens de Mercado Libre)
 
 window.cargarOrdenesML = async function() {
+  const mkCifras = ['ml-total-ordenes', 'ml-ordenes-pagadas', 'ml-ordenes-pendientes', 'ml-ordenes-enviadas', 'ml-monto-total'].map(id => document.getElementById(id));
+  const mkTb = document.getElementById('ml-ordenes-tbody');
+  if (window.mayaCarga) { // cifras y renglones en espera (solo si la tabla no tenía ya órdenes)
+    mkCifras.forEach(el => window.mayaCarga.pendienteTexto(el));
+    if (mkTb && mkTb.children.length <= 1) window.mayaCarga.ponerTabla(mkTb, 5, 3);
+  }
   try {
     const mlUserId = await obtenerMLUserId();
     if (!mlUserId) {
@@ -5539,6 +5625,11 @@ window.cargarOrdenesML = async function() {
     if (tbody) {
       tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--gray)">Sin órdenes disponibles</td></tr>';
     }
+  } finally {
+    if (window.mayaCarga) { // si salió sin pintar nada, no quedan esqueletos pegados
+      mkCifras.forEach(el => window.mayaCarga.liberar(el));
+      if (mkTb && mkTb.querySelector('.mk-sk')) window.mayaCarga.sinDatos(mkTb, '<tr><td colspan="5" style="text-align:center;color:var(--gray)">Sin órdenes disponibles</td></tr>');
+    }
   }
 };
 
@@ -5554,7 +5645,7 @@ let notasData = [];
 
 window.cargarDocumentos = async function() {
   const box = document.getElementById('doc-contenedor');
-  box.innerHTML = '<div style="text-align:center;padding:40px;color:var(--gray)">⏳ Cargando...</div>';
+  if (window.mayaCarga) window.mayaCarga.poner(box, 'lista', 5); else box.innerHTML = '<div style="text-align:center;padding:40px;color:var(--gray)">⏳ Cargando...</div>';
 
   try {
     const snap = await window.getDocs(window.collection(window.db, 'ventas'));
@@ -6692,6 +6783,13 @@ window.showModule = function(name) {
 // ═══════════════════════════════════════
 function updateReportes() {
   const data = window.data || {};
+  if (window.mayaCarga && window.mayaCarga.pendiente('ventas')) {
+    // Todavía no llega la primera respuesta de ventas: esqueletos (no "Sin datos") y se pinta de nuevo cuando llegue
+    ['rep-top-clientes', 'rep-top-vendedores', 'rep-top-piezas'].forEach(id => { const el = document.getElementById(id); if (el && !el.querySelector('.mk-sk')) window.mayaCarga.poner(el, 'lista', 3); });
+    const gr = document.getElementById('chart-container'); if (gr) gr.classList.add('mk-grafica');
+    document.addEventListener('maya:carga', () => setTimeout(updateReportes, 80), { once: true });
+    return;
+  }
   const ventas = window.ventasVigentes(data.ventas);
   updateChartVentasPorMes(ventas);
   cargarVendedoresSelect();
@@ -6777,7 +6875,14 @@ function updateReportes() {
 let _ventasChart = null;
 function updateChartVentasPorMes(ventas) {
   const canvas = document.getElementById("ventas-chart");
-  if (!canvas || typeof Chart === "undefined") return;
+  if (!canvas) return;
+  const contGrafica = canvas.parentElement; if (contGrafica) contGrafica.classList.add('mk-grafica'); // bloque que brilla hasta que se dibuje
+  if (typeof Chart === "undefined") {
+    // Chart.js se baja aparte (sin frenar el arranque): si todavía no llega, se pinta en cuanto llegue
+    if (window.mayaLibs) window.mayaLibs.cargar("chart").then(() => updateChartVentasPorMes(ventas)).catch(() => { if (contGrafica) contGrafica.classList.remove('mk-grafica'); });
+    else if (contGrafica) contGrafica.classList.remove('mk-grafica');
+    return;
+  }
 
   // Últimos 12 meses
   const now = new Date();
@@ -6803,6 +6908,7 @@ function updateChartVentasPorMes(ventas) {
   }
 
   if (_ventasChart) _ventasChart.destroy();
+  if (contGrafica) requestAnimationFrame(() => contGrafica.classList.remove('mk-grafica'));
   _ventasChart = new Chart(canvas, {
     type: "bar",
     data: {
@@ -9523,6 +9629,7 @@ function neDescargarBlob(blob, nombre) {
 }
 
 function renderNotasEntrega() {
+  if (cargandoDe('notasEntrega')) return;
   var registros = neRegistros();
   var dl = document.getElementById('ne-filter-clientes-list');
   if (dl) {
@@ -9547,7 +9654,7 @@ function renderNotasEntrega() {
 
 function renderNotasEntregaFiltrado() {
   var tbody = document.getElementById('ne-body');
-  if (!tbody) return;
+  if (!tbody || cargandoDe('notasEntrega')) return;
   var cuantas = neRegistros().filter(function(x) { return !x.cancelada; }).length;
   var todas = neFiltrarNotas(neFiltrosActuales()); // se ven todas; las canceladas no suman
   var r = neResumen(todas);
@@ -10671,6 +10778,7 @@ window.previewNotaEntregaPDFById = function(id, sinPrecio, soloActualizar) {
   </div>
 </div>
 
+<script defer src="/diseno/cargando.js"></script>
 <script type="module" src="/diseno/seguridad.js"></script>
 <script type="module" src="/diseno/mlcuenta.js"></script>
 <script type="module" src="/diseno/maya.js"></script>

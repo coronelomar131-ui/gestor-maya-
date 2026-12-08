@@ -1,0 +1,104 @@
+/* Cargando: esqueletos que brillan suave, botones que giran mientras guardan y un aviso discreto para trabajos largos.
+   Solo se animan opacity y transform (baratas en celulares viejos). Un esqueleto que ya no está en pantalla no consume nada. */
+:root { --mk-tono: rgba(255, 255, 255, 0.075); --mk-tono-alto: rgba(255, 255, 255, 0.14); }
+
+@keyframes mk-pulso { 0%, 100% { opacity: 0.5; } 50% { opacity: 1; } }
+@keyframes mk-gira { to { transform: rotate(1turn); } }
+@keyframes mk-entra { from { opacity: 0; } to { opacity: 1; } }
+@keyframes mk-sube { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+/* Texto solo para lectores de pantalla */
+.mk-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+
+/* ── Barras base ── */
+.mk-sk { animation: mk-pulso 1.5s ease-in-out infinite; }
+.mk-sk i, .mk-b { display: block; height: 12px; border-radius: 6px; background: var(--mk-tono); }
+.mk-sk i:nth-child(3n + 1) { width: 86%; }
+.mk-sk i:nth-child(3n + 2) { width: 64%; }
+.mk-sk i:nth-child(3n) { width: 42%; }
+.mk-sk:nth-child(2) { animation-delay: 0.12s; }
+.mk-sk:nth-child(3) { animation-delay: 0.24s; }
+.mk-sk:nth-child(4) { animation-delay: 0.36s; }
+.mk-sk:nth-child(5) { animation-delay: 0.48s; }
+
+/* ── Renglones de tabla (misma cantidad de columnas que la tabla real) ── */
+.mk-fila td { padding: 15px 16px; }
+.mk-cols { display: grid; grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr)); gap: 18px; align-items: center; min-height: 22px; }
+.mk-cols i:last-child { width: 56%; }
+
+/* ── Listas (renglón con título y detalle) ── */
+.mk-lista { display: grid; gap: 0; }
+.mk-item { display: grid; gap: 9px; padding: 14px 18px; border-bottom: 1px solid var(--mk-tono); }
+.mk-item:last-child { border-bottom: 0; }
+.mk-item i:first-child { height: 13px; }
+.mk-item i:last-child { height: 10px; }
+
+/* ── Tarjetas ── */
+.mk-tarjetas { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+.mk-tarjeta { display: grid; gap: 10px; align-content: start; padding: 12px; border-radius: 14px; border: 1px solid var(--mk-tono); background: rgba(255, 255, 255, 0.025); }
+.mk-tarjeta .mk-foto { height: 110px; border-radius: 10px; background: var(--mk-tono); }
+.mk-tarjeta i { height: 11px; }
+
+/* ── Tarjeta del Checador ── */
+.mk-checa { display: grid; gap: 14px; justify-items: center; padding: 6px 0; }
+.mk-checa i { width: 45%; height: 12px; }
+.mk-checa .mk-reloj { width: 52%; height: 44px; border-radius: 12px; }
+.mk-checa .mk-gran { width: min(100%, 420px); height: 92px; border-radius: 22px; }
+
+/* ── Texto que todavía no llega (cifras de las tarjetas de resumen) ── */
+.mk-pend { display: inline-block; min-width: 3.4ch; border-radius: 6px; background: var(--mk-tono); color: transparent !important; text-shadow: none !important; user-select: none; animation: mk-pulso 1.5s ease-in-out infinite; }
+
+/* ── Aviso cuando tarda demasiado (sin animación) ── */
+.mk-aviso { margin: 0; padding: 18px 16px; text-align: center; font-size: 13px; color: var(--m-texto-2, #a9bacd); }
+.mk-lento td { padding: 18px 16px; text-align: center; font-size: 13px; color: var(--m-texto-2, #a9bacd); }
+
+/* Cuando llega el contenido real se asienta con un fundido corto */
+.mk-entra { animation: mk-entra 0.2s ease-out both; }
+
+/* ── Vacío claro (solo cuando de verdad no hay datos) ── */
+.mk-vacio { display: grid; justify-items: center; gap: 6px; padding: 36px 20px; text-align: center; color: var(--m-texto-2, #a9bacd); }
+.mk-vacio b { font-size: 16px; font-weight: 600; color: var(--gray-light, #c5d0dd); }
+.mk-vacio span { font-size: 13px; }
+
+/* ── Botón ocupado: gira y no deja tocar otra vez ── */
+.mk-ocupado { cursor: progress; opacity: 0.85; }
+.mk-ocupado::before {
+  content: ''; display: inline-block; flex: none; width: 1em; height: 1em; margin-right: 0.5em; vertical-align: -0.14em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: mk-gira 0.7s linear infinite;
+}
+.chk-boton.mk-ocupado::before { width: 28px; height: 28px; margin: 0; border-width: 3px; }
+.chk-boton.mk-ocupado > svg, .chk-boton.mk-ocupado > .m-icono { display: none; }
+
+/* ── Aviso discreto de trabajos largos (subir, PDF, Excel, IA) ── */
+#mk-trabajo {
+  position: fixed; z-index: 100000; left: 50%; bottom: 24px; translate: -50% 0; max-width: calc(100vw - 32px);
+  display: none; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 999px; font-size: 14px;
+  color: var(--m-texto, #e8f0f8); background: rgba(13, 28, 49, 0.94); border: 1px solid var(--m-vidrio-borde, rgba(255, 255, 255, 0.13));
+  box-shadow: 0 8px 24px -8px rgba(0, 0, 0, 0.6); pointer-events: none;
+}
+#mk-trabajo.ver { display: flex; animation: mk-sube 0.2s ease-out both; }
+#mk-trabajo::before { content: ''; flex: none; width: 14px; height: 14px; border: 2px solid var(--m-faro-claro, #7ad8ea); border-right-color: transparent; border-radius: 50%; animation: mk-gira 0.7s linear infinite; }
+@media (max-width: 900px) { #mk-trabajo { bottom: 88px; } }
+
+/* ── Teléfono: cada renglón es una tarjeta con pocas barras ── */
+@media (max-width: 640px) {
+  .mk-cols { grid-template-columns: 1fr 1fr; gap: 12px 16px; min-height: 64px; }
+  .mk-cols i:first-child { grid-column: 1 / -1; width: 62%; height: 14px; }
+  .mk-cols i:nth-child(n + 4) { display: none; }
+}
+
+/* ── Sin movimiento: un tono fijo ── */
+@media (prefers-reduced-motion: reduce) {
+  .mk-sk, .mk-pend { animation: none; opacity: 0.8; }
+  .mk-entra, #mk-trabajo.ver { animation: none; }
+  .mk-ocupado::before, #mk-trabajo::before { animation: none; border-right-color: currentColor; opacity: 0.6; }
+  #mk-trabajo::before { border-right-color: var(--m-faro-claro, #7ad8ea); }
+}
+
+/* ── Gráfica que todavía no se dibuja: un bloque que brilla encima del lienzo vacío ── */
+.mk-grafica { position: relative; min-height: 220px; }
+.mk-grafica::after { content: ''; position: absolute; inset: 20px; border-radius: 12px; background: var(--mk-tono); pointer-events: none; animation: mk-pulso 1.5s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .mk-grafica::after { animation: none; opacity: 0.8; } }
+
+/* Cajita de una cifra de resumen (3 juntas en Oficina de inventario) */
+.mk-caja { display: block; min-height: 64px; border-radius: 14px; background: var(--mk-tono); }

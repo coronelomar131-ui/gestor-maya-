@@ -501,7 +501,7 @@ function olvidoReciente() {
   return l.some(h => h.tipo === 'entrada') && !l.some(h => h.tipo === 'salida') ? antes : '';
 }
 function htmlMio() {
-  if (!est) return `<section class="table-card chk-caja">${errorEstado ? `<p class="chk-alerta" role="alert">${esc(errorEstado)}</p><button type="button" class="btn btn-secondary" data-chk="recargar">Reintentar</button>` : '<p class="chk-suave">Cargando…</p>'}</section>`;
+  if (!est) return `<section class="table-card chk-caja">${errorEstado ? `<p class="chk-alerta" role="alert">${esc(errorEstado)}</p><button type="button" class="btn btn-secondary" data-chk="recargar">Reintentar</button>` : (window.mayaCarga ? window.mayaCarga.html('checador') : '<p class="chk-suave">Cargando…</p>')}</section>`;
   if (!est.configurado) {
     const roto = est.estadoConfig !== 'nueva';
     return `<section class="table-card chk-caja"><p class="${roto ? 'chk-alerta' : 'chk-suave'}">${roto ? 'La configuración del checador fue modificada o borrada por fuera del sistema. ' : 'El checador todavía no está configurado. '}${est.direccion ? 'Configúralo en Ajustes.' : 'Avísale a Dirección.'}</p>
@@ -524,12 +524,12 @@ function htmlMio() {
       ${est.faltaWifi ? '<p class="chk-aviso">Dirección todavía no registra el wifi de tu oficina.</p>' : ''}
       ${campoCodigo ? `<label class="chk-codigo">Código de la pantalla de la oficina${botonesHoy.includes('salida') ? ' (para la salida no se pide)' : ''}
         <input type="text" id="chk-codigo" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000" value="${esc(codigo)}"></label>` : ''}
-      ${s.principal ? `<button type="button" class="chk-boton ${s.principal === 'salida' ? 'salida' : ''}" data-checar="${s.principal}"${trabajando ? ' disabled' : ''}>${icono(s.principal === 'salida' ? 'log-out' : 'clock', 30)}<span>${TEXTO_BOTON[s.principal]}</span></button>`
+      ${s.principal ? `<button type="button" class="chk-boton ${s.principal === 'salida' ? 'salida' : ''}${trabajando ? ' mk-ocupado' : ''}" data-checar="${s.principal}"${trabajando ? ' disabled aria-busy="true"' : ''}>${icono(s.principal === 'salida' ? 'log-out' : 'clock', 30)}<span>${TEXTO_BOTON[s.principal]}</span></button>`
       : '<p class="chk-listo">' + icono('circle-check', 24) + ' Ya checaste tu salida. Hasta mañana.</p>'}
       ${s.otros.length ? `<div class="chk-otros">${s.otros.map(t => `<button type="button" class="btn btn-secondary" data-checar="${t}"${trabajando ? ' disabled' : ''}>${TEXTO_BOTON[t]}</button>`).join('')}</div>` : ''}
       <p class="chk-mensaje ${mensaje ? mensaje.tipo : ''}" role="${mensaje && mensaje.tipo === 'mal' ? 'alert' : 'status'}">${mensaje ? esc(mensaje.texto) : ''}</p>
       ${htmlPasos(mensaje && mensaje.ayuda)}
-      <button type="button" class="btn btn-secondary chk-probar" data-chk="probar"${trabajando ? ' disabled' : ''}>${icono('circle-check', 18)} Probar mi conexión</button>
+      <button type="button" class="btn btn-secondary chk-probar${trabajando ? ' mk-ocupado' : ''}" data-chk="probar"${trabajando ? ' disabled aria-busy="true"' : ''}>${icono('circle-check', 18)} Probar mi conexión</button>
       ${est.foto && ENTRADA_O_SALIDA(s.principal) ? '<p class="chk-suave">Se va a abrir la cámara para una foto con un gesto.</p>' : ''}
       <p class="chk-privacidad">${est.foto ? icono('camera', 14) + ' La foto de tu entrada y salida solo la ve Dirección y se borra después de ' + Number(est.fotoDias) + ' días. <button type="button" class="chk-enlace" data-chk="aviso">Ver aviso</button><br>' : ''}${exige.ubicacion ? icono('map-pin', 14) + ' Tu ubicación se pide solo en el momento de checar, para comprobar que estás en la oficina. No se te sigue.' : 'No se pide tu ubicación.'}
         ${exige.telefono ? (est.telefono ? '<br>Tu teléfono ligado: ' + esc(est.telefono.equipo) + '. Si cambias de teléfono, pide a Dirección que lo libere.' : '<br>El primer teléfono con el que cheques queda ligado a ti: hazlo desde el tuyo, sin modo incógnito.') : ''}</p>
@@ -810,7 +810,7 @@ function htmlAvisosWifi(r) {
   return malos + pc;
 }
 function htmlHoy() {
-  if (!hoy) return `<section class="table-card chk-caja"><p class="chk-suave">${pidiendo.has('hoy') ? 'Cargando…' : ''}</p>${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}<button type="button" class="btn btn-secondary" data-chk="hoy">Actualizar</button></section>`;
+  if (!hoy) return `<section class="table-card chk-caja">${pidiendo.has('hoy') ? (window.mayaCarga ? window.mayaCarga.html('lista', 4) : '<p class="chk-suave">Cargando…</p>') : ''}${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}<button type="button" class="btn btn-secondary" data-chk="hoy">Actualizar</button></section>`;
   const d = hoy.dias[hoy.dias.length - 1];
   const n = s => d.filas.filter(f => s.includes(f.situacion)).length;
   const orden = { falta: 0, retardo: 1, sin_entrada: 2, por_llegar: 3, a_tiempo: 4, justificado: 5, descanso: 6 };
@@ -845,7 +845,7 @@ function verFotos(lista, desde) {
     $$('[data-paso]', v).forEach(b => { b.disabled = Number(b.dataset.paso) < 0 ? i === 0 : i === lista.length - 1; });
     let r = vistas.get(clave);
     if (!r) {
-      caja.innerHTML = '<p class="chk-suave">Cargando foto…</p>';
+      caja.innerHTML = window.mayaCarga ? window.mayaCarga.html('texto') : '<p class="chk-suave">Cargando foto…</p>';
       try {
         r = await api({ accion: 'admin_foto', fecha: x.fecha, id: x.id });
         if (quien !== sesionUid()) return v.remove();
@@ -899,7 +899,7 @@ function htmlReporte() {
   }
   return `<section class="table-card chk-caja">
       <div class="chk-rango"><label>Desde<input type="date" id="chk-desde" value="${esc(q.desde)}" max="${esc(est.hoy)}"></label><label>Hasta<input type="date" id="chk-hasta" value="${esc(q.hasta)}" max="${esc(est.hoy)}"></label>
-        <button type="button" class="btn btn-primary" data-chk="ver"${pidiendo.has('rango') ? ' disabled' : ''}>${pidiendo.has('rango') ? 'Cargando…' : 'Ver'}</button>
+        <button type="button" class="btn btn-primary" data-chk="ver"${pidiendo.has('rango') ? ' disabled aria-busy="true"' : ''}>${pidiendo.has('rango') ? 'Cargando…' : 'Ver'}</button>
         ${rango ? `<button type="button" class="btn btn-secondary" data-chk="excel">${icono('file-spreadsheet', 16)} Exportar Excel</button>` : ''}
         <button type="button" class="btn btn-secondary" data-corregir="">Corrección manual</button></div>
       ${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}${cuerpo}
@@ -1072,7 +1072,7 @@ function htmlAsignar(c, gente, mia) {
     </section>`;
 }
 function htmlAjustes() {
-  if (!ajustes) return `<section class="table-card chk-caja"><p class="chk-suave">${pidiendo.has('ajustes') ? 'Cargando…' : ''}</p>${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p><button type="button" class="btn btn-secondary" data-chk="ajustes">Reintentar</button>` : ''}</section>`;
+  if (!ajustes) return `<section class="table-card chk-caja">${pidiendo.has('ajustes') ? (window.mayaCarga ? window.mayaCarga.html('lista', 4) : '<p class="chk-suave">Cargando…</p>') : ''}${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p><button type="button" class="btn btn-secondary" data-chk="ajustes">Reintentar</button>` : ''}</section>`;
   const c = ajustes.config, gente = ajustes.equipo;
   const roto = ajustes.estadoConfig === 'alterada' || ajustes.estadoConfig === 'borrada';
   const yo = ajustes.yo || {}, bloqueo = yo.bloqueo || '';

@@ -66,7 +66,11 @@ const desdeFac = () => (cargarDesde(), desdeGeraldine || (plazos() && plazos().D
 const estadoFac = r => { const p = plazos(); return p ? p.estadoFacturacion(r.raw, etapa(r), p.diasFacturarDe(clientePorNombreORfc(r.cliente)), Date.now(), desdeFac()) : null; };
 
 let facturas = [];
+let facturasListas = false; // la primera respuesta de facturas ya llegó (o falló): desde aquí "vacío" es verdad
 let quitarFacturas = null;
+// Cargando y vacío no son lo mismo: mientras no llegue la primera respuesta se ven esqueletos (diseno/cargando.js)
+const carg = (...cols) => !!(window.mayaCarga && window.mayaCarga.pendiente(...cols));
+function esqueleto(el, tipo, n) { if (el && window.mayaCarga && !el.querySelector('.mk-sk')) window.mayaCarga.poner(el, tipo, n); }
 const facturaDe = r => r.raw.facturaId && facturas.find(f => f.id === r.raw.facturaId);
 function etapa(r) {
   const f = facturaDe(r);
@@ -85,8 +89,9 @@ function escucharFacturas() {
   if (quitarFacturas || !window.onSnapshot || !window.db) return;
   quitarFacturas = window.onSnapshot(window.collection(window.db, 'facturas'), snap => {
     facturas = snap.docs.map(d => Object.assign({ id: d.id }, d.data()));
+    facturasListas = true;
     pintarActivo();
-  }, err => console.warn('facturas:', err.message));
+  }, err => { facturasListas = true; console.warn('facturas:', err.message); pintarActivo(); });
 }
 
 // ── Plazo de crédito por cliente (campo diasCredito en clientes) ──
@@ -120,6 +125,7 @@ function pintarSeguimiento() {
     $('#seg-etapas', mod).addEventListener('click', e => { const b = e.target.closest('[data-etapa]'); if (b) { filtroSeg.etapa = b.dataset.etapa; pintarSeguimiento(); } });
     $('#seg-lista', mod).addEventListener('click', e => { const b = e.target.closest('[data-abrir]'); if (b) abrirPieza(b.dataset.col, b.dataset.abrir); });
   }
+  if (carg('notasEntrega', 'ventas')) { $('#seg-resumen', mod).innerHTML = ''; esqueleto($('#seg-lista', mod), 'lista', 5); return; }
   const todos = registros();
   const cuenta = id => todos.filter(r => etapa(r) === id).length;
   $('#seg-etapas', mod).innerHTML = [{ id: 'activas', nombre: 'Por entregar' }, { id: 'todas', nombre: 'Todas' }].concat(ETAPAS, [CANCELADA])
@@ -295,6 +301,7 @@ function pintarFacturacion() {
   }
   $$('#fac-tabs [data-tab]', mod).forEach(b => b.classList.toggle('activo', b.dataset.tab === pestanaFac));
   const cuerpo = $('#fac-cuerpo', mod);
+  if (pestanaFac === 'pendientes' ? carg('notasEntrega', 'ventas') : !facturasListas) { esqueleto(cuerpo, 'lista', 4); return; }
   if (pestanaFac === 'pendientes') {
     const pend = registros().filter(facturable).filter(r => r.total > 0);
     const porCliente = {};
@@ -647,6 +654,7 @@ function pintarCobranza() {
     // Que la lista de pagadas siga abierta al repintar
     $('#cob-cuerpo', mod).addEventListener('toggle', e => { if (e.target.classList.contains('m-pagadas')) verPagadas = e.target.open; }, true);
   }
+  if (!facturasListas) { $('#cob-resumen', mod).innerHTML = ''; esqueleto($('#cob-cuerpo', mod), 'lista', 4); return; }
   const lista = porCobrar();
   const h = hoy0();
   const vencidas = lista.filter(f => inicioDia(f.vencimiento) < h);
@@ -1110,7 +1118,7 @@ function pintarEnviosNotas() {
         <span class="m-op-info"><strong>${escapar(r.cliente || 'Sin cliente')}</strong><small>${escapar(e.paqueteria || 'Sin paquetería')}${e.guia ? ' · guía ' + escapar(e.guia) : ''} · ${escapar(r.piezas || '—')}</small></span>
         ${semaforoHtml(r.raw)}
       </button>`; }).join('')}</div>`
-      : `<p class="m-op-nota">Ninguna nota va por paquetería ahora. La guía de cada nota se captura en Seguimiento de piezas (o díselo a Pepito); las ventas de Mercado Libre la traen sola. Abajo sigue el registro de envíos sueltos.</p>`);
+      : carg('notasEntrega', 'ventas') ? window.mayaCarga.html('lista', 2) : `<p class="m-op-nota">Ninguna nota va por paquetería ahora. La guía de cada nota se captura en Seguimiento de piezas (o díselo a Pepito); las ventas de Mercado Libre la traen sola. Abajo sigue el registro de envíos sueltos.</p>`);
 }
 
 const PINTORES = { seguimiento: pintarSeguimiento, facturacion: pintarFacturacion, cobranza: pintarCobranza, oficina: pintarOficina, envios: pintarEnviosNotas };
@@ -1131,6 +1139,9 @@ setInterval(() => {
     PINTORES[id]();
   }
 }, 1500);
+
+// Cuando llega la primera respuesta de una colección se pinta otra vez (ya con los datos guardados por la app)
+document.addEventListener('maya:carga', () => setTimeout(pintarActivo, 60));
 
 Object.keys(PINTORES).forEach(id => {
   const m = document.getElementById('mod-' + id);

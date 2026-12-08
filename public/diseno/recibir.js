@@ -404,7 +404,7 @@ const PANTALLAS = {
           '<label class="rec-liga" tabindex="0" for="rec-in-galeria">Elegir de la galería</label>');
     const ia = !n || preparando || !iaActiva ? '' :
       b.ia ? '<p class="rec-ia-nota">' + icono('sparkles', 18) + ' La IA ya sugirió: ' + esc(['tipo', 'lado', 'color', 'marca', 'modelo'].map(k => b.ia.sug[k] && (k === 'tipo' ? b.ia.sug.tipo.nombre : b.ia.sug[k].valor)).filter(Boolean).join(' · ')) + '. En cada paso la confirmas con un toque. El estado y el año los pones tú.</p>'
-        : '<button type="button" class="rec-liga rec-ia-btn" data-rec="sugerir-ia"' + (iaCargando ? ' disabled' : '') + '>' + icono('sparkles', 18) + ' ' + (iaCargando ? 'Mirando la foto…' : 'Sugerir con IA') + '</button>' +
+        : '<button type="button" class="rec-liga rec-ia-btn' + (iaCargando ? ' mk-ocupado' : '') + '" data-rec="sugerir-ia"' + (iaCargando ? ' disabled aria-busy="true"' : '') + '>' + icono('sparkles', 18) + ' ' + (iaCargando ? 'Mirando la foto…' : 'Sugerir con IA') + '</button>' +
           (iaMensaje ? '<p class="rec-suave" role="status">' + esc(iaMensaje) + '</p>' : '');
     const pie = ia + '<button type="button" class="btn ' + (n ? 'btn-primary' : 'btn-secondary') + ' rec-sig" data-rec="seguir-fotos"' + (preparando ? ' disabled' : '') + '>' + (n ? 'Siguiente' : 'Seguir sin foto') + '</button>';
     return [cuerpo, pie];
@@ -486,7 +486,7 @@ const PANTALLAS = {
       '<label class="rec-campo">Daños o detalles (opcional)<textarea id="rec-detalle" maxlength="500" rows="2" placeholder="Ej. rayón en la esquina, sin vidrio">' + esc(b.detalle) + '</textarea></label>';
     const pie = (fallo ? '<div class="rec-error" role="alert"><p>' + esc(fallo) + '</p><p>Lo que capturaste no se perdió.</p></div>' : '') +
       (guardando && lento ? '<p class="rec-error" role="status">Está tardando. Revisa el internet; puedes reintentar sin miedo, no se repite la pieza.</p>' : '') +
-      '<button type="button" class="btn btn-primary rec-sig" data-rec="guardar"' + (guardando && !lento ? ' disabled' : '') + '>' + (guardando ? (lento ? 'Reintentar' : 'Guardando…') : 'Guardar y sacar SKU') + '</button>';
+      '<button type="button" class="btn btn-primary rec-sig' + (guardando && !lento ? ' mk-ocupado' : '') + '" data-rec="guardar"' + (guardando && !lento ? ' disabled aria-busy="true"' : '') + '>' + (guardando ? (lento ? 'Reintentar' : 'Guardando…') : 'Guardar y sacar SKU') + '</button>';
     return [cuerpo, pie];
   },
   listo() {

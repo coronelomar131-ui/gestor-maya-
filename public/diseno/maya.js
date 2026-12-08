@@ -927,11 +927,15 @@ const observador = new MutationObserver(registros => {
     const nodos = Array.from(pendientes);
     pendientes.clear();
     let tocarResumen = false;
+    // Al pintar una lista llegan la tabla y cada renglón como cambios aparte: etiquetar la tabla otra vez por cada renglón
+    // era repetir el mismo trabajo (en el celular tardaba cientos de milisegundos). Se vuelve a etiquetar solo si algo fuera de ella pudo cambiar su encabezado.
+    let etiquetada = null;
     nodos.forEach(n => {
       if (!n.isConnected || n.closest('.m-tour, #m-hoja, #m-tabbar, .m-nav')) return;
       pulirTextos(n);
       const tb = n.matches('tbody') ? n : n.closest('tbody');
-      if (tb && TABLAS.includes(tb.id)) etiquetarTabla(tb);
+      if (tb && TABLAS.includes(tb.id) && tb !== etiquetada) { etiquetarTabla(tb); etiquetada = tb; }
+      else if (etiquetada && !etiquetada.contains(n)) etiquetada = null;
       if (n.closest('#mod-dashboard')) tocarResumen = true;
     });
     if (tocarResumen) refrescarDatosResumen();

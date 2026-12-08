@@ -51,6 +51,13 @@ function pintar() {
   if (!caja || !P) return;
   if (!puede()) { caja.innerHTML = ''; return; }
   if (!caja.firstChild) armar();
+  if (window.mayaCarga && window.mayaCarga.pendiente('productos')) {
+    // Todavía no llega el inventario: esqueletos, no ceros ni "no hay entradas" que serían falsos
+    const C = window.mayaCarga;
+    const tot = $('.oi-totales'); if (tot && !tot.querySelector('.mk-sk')) tot.innerHTML = '<span class="mk-sk mk-caja" aria-hidden="true"></span>'.repeat(3) + '<span class="mk-sr">Cargando…</span>';
+    [['.oi-dia-cuerpo', 'lista', 3], ['.oi-cubos', 'lista', 2], ['.oi-alertas-cuerpo', 'texto', 1], ['.oi-resultados', 'lista', 2]].forEach(([q, t, n]) => { const el = $(q); if (el && !el.querySelector('.mk-sk')) C.poner(el, t, n); });
+    return;
+  }
   const ahora = Date.now();
   const todas = piezasDe(productos());
   const t = totales(todas, ahora);
@@ -137,6 +144,7 @@ function alTocar(e) {
 }
 
 let pendiente = 0;
+document.addEventListener('maya:carga', () => setTimeout(() => { if (mod && mod.classList.contains('active')) pintar(); }, 80));
 function programar() {
   clearTimeout(pendiente);
   pendiente = setTimeout(() => { if (mod.classList.contains('active')) pintar(); }, 80);
