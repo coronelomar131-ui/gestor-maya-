@@ -224,6 +224,43 @@ function ventana(id, titulo, cuerpo, pie) {
   document.body.appendChild(v);
   return v;
 }
+// Reemplazo de window.confirm y window.prompt. En iPhone esas ventanitas del navegador a veces no salen y responden
+// "cancelar" solas, y entonces no se guardaba nada. Estas son parte de la pantalla del sistema.
+function confirmar(texto, si, no) {
+  return new Promise(resolver => {
+    const viejas = document.getElementById('chk-m-confirmar');
+    if (viejas) viejas.remove();
+    const v = ventana('chk-m-confirmar', 'Confirma', `<p style="white-space:pre-line;margin:0">${esc(texto)}</p>`,
+      `<button type="button" class="btn btn-secondary" data-no style="width:auto">${esc(no || 'Cancelar')}</button><button type="button" class="btn btn-primary" data-si style="width:auto">${esc(si || 'Sí, continuar')}</button>`);
+    let listo = false, parar = () => {};
+    const fin = r => { if (listo) return; listo = true; parar(); v.remove(); resolver(r); };
+    parar = alCerrar(v, () => fin(false));
+    v.addEventListener('click', e => {
+      if (e.target.closest('[data-si]')) fin(true);
+      else if (e.target.closest('[data-no], .modal-close') || e.target === v) fin(false);
+    });
+    const b = v.querySelector('[data-si]');
+    if (b) b.focus();
+  });
+}
+function pedirTexto(titulo, inicial) {
+  return new Promise(resolver => {
+    const viejas = document.getElementById('chk-m-texto');
+    if (viejas) viejas.remove();
+    const v = ventana('chk-m-texto', 'Escribe', `<label>${esc(titulo)}<input type="text" maxlength="40" data-texto value="${esc(inicial || '')}"></label>`,
+      '<button type="button" class="btn btn-secondary" data-no style="width:auto">Cancelar</button><button type="button" class="btn btn-primary" data-si style="width:auto">Aceptar</button>');
+    let listo = false, parar = () => {};
+    const campo = v.querySelector('[data-texto]');
+    const fin = ok => { if (listo) return; listo = true; const t = campo.value; parar(); v.remove(); resolver(ok ? t : null); };
+    parar = alCerrar(v, () => fin(false));
+    v.addEventListener('click', e => {
+      if (e.target.closest('[data-si]')) fin(true);
+      else if (e.target.closest('[data-no], .modal-close') || e.target === v) fin(false);
+    });
+    campo.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); fin(true); } });
+    campo.focus();
+  });
+}
 // Avisa cuando la ventana deja de verse, por lo que sea (botón Atrás, cambio de módulo, la quitaron)
 function alCerrar(v, fn) {
   const mirar = setInterval(() => { if (!v.isConnected || !v.classList.contains('open')) { clearInterval(mirar); fn(); } }, 200);
@@ -544,7 +581,7 @@ function decir(texto, tipo) {
 async function checar(tipo) {
   if (trabajando || !est) return;
   const entrada = (est.registros || []).find(r => r.tipo === 'entrada');
-  if (tipo === 'salida' && entrada && ahora() - entrada.t < 60 * 60000 && !window.confirm('Tu entrada fue hace ' + Math.max(1, Math.round((ahora() - entrada.t) / 60000)) + ' min. ¿Seguro que ya sales?')) return;
+  if (tipo === 'salida' && entrada && ahora() - entrada.t < 60 * 60000 && !await confirmar('Tu entrada fue hace ' + Math.max(1, Math.round((ahora() - entrada.t) / 60000)) + ' min. ¿Seguro que ya sales?')) return;
   const exige = est.requiere || {};
   const campo = $('#chk-codigo', mod);
   const conCodigo = pideCodigo(exige, tipo);
@@ -1208,7 +1245,7 @@ async function usarAqui(id) {
     mensajeAjustes(id, '');
     if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). Hazlo con un teléfono, cerca de una ventana o de la puerta, o pega abajo las coordenadas de Google Maps.');
     const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, u) <= x.radio);
-    if (!window.confirm('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
+    if (!await confirmar('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
     await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat: u.lat, lng: u.lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada', id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
@@ -1337,14 +1374,14 @@ async function registrarWifi(id) {
       throw new Error('No se guardó: este aparato está escondiendo su internet (Relay privado o VPN). Sigue los pasos de abajo y vuelve a intentar.');
     }
     const otras = ajustes.config.oficinas.length > 1;
-    if (!window.confirm('¿Estás AHORA en "' + o.nombre + '", conectado a SU WIFI (no con los datos del celular)?\n\n'
+    if (!await confirmar('¿Estás AHORA en "' + o.nombre + '", conectado a SU WIFI (no con los datos del celular)?\n\n'
       + (ES_IPHONE ? 'En iPhone, antes apaga "Limitar rastreo de dirección IP" en esa red.\n\n' : '')
       + (ajustes.config.requiere.red || !otras ? 'Quien checa aquí solo podrá hacerlo conectado a ese wifi.' : 'El wifi se empezará a exigir cuando todas las oficinas con gente tengan el suyo.'))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
     await cambiarAjustes({ accion: 'admin_red', oficina: id, cambios: pendientes() }, r => (r.faltaWifi.length ? 'Wifi de "' + o.nombre + '" guardado. Todavía no se exige: falta registrar el de ' + r.faltaWifi.join(', ') + '.' : 'Wifi de "' + o.nombre + '" registrado: ya se exige para checar'), id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
-function quitarWifi(id, ip) {
+async function quitarWifi(id, ip) {
   const o = oficinaGuardada(id), c = ajustes.config;
   const r = o && o.redes.find(x => x.ip === ip);
   if (!r) return;
@@ -1353,7 +1390,7 @@ function quitarWifi(id, ip) {
   if (r.pc) avisos.push('Este wifi lo mantiene la computadora fija: al quitarlo, también deja de usarse esa computadora.');
   if (c.requiere.red && o.redes.length === 1) avisos.push(otros ? 'Es el único wifi de "' + o.nombre + '". Mientras no registres otro, ahí nadie podrá checar.' : 'Es el único wifi registrado: el wifi dejará de exigirse hasta que registres otro.');
   else if (c.requiere.red && r.sirve && o.redes.filter(x => x.sirve).length === 1) avisos.push('Es el único wifi que sirve en "' + o.nombre + '". Mientras no registres otro, ahí nadie podrá checar.');
-  if (avisos.length && !window.confirm(avisos.join('\n\n') + '\n\n¿Quitarlo?')) return;
+  if (avisos.length && !await confirmar(avisos.join('\n\n') + '\n\n¿Quitarlo?')) return;
   cambiarAjustes({ accion: 'admin_red', oficina: id, quitar: ip, cambios: pendientes() }, 'Wifi quitado', id);
 }
 async function marcarPc(id) {
@@ -1361,7 +1398,7 @@ async function marcarPc(id) {
   if (!o || ocupada(id)) return;
   const forma = $('.chk-ajustes', mod);
   try {
-    if (!window.confirm('¿Esta computadora SIEMPRE se queda en "' + o.nombre + '" y está conectada ahorita a su wifi o cable?\n\nMientras tenga el gestor abierto con tu sesión, actualizará sola el wifi de esa oficina. Quien checa ahí tendrá que estar en ese mismo internet (si el wifi todavía no se exige, empieza a exigirse cuando todas las oficinas con gente tengan el suyo). No la uses si es una laptop que se va a casa.')) return;
+    if (!await confirmar('¿Esta computadora SIEMPRE se queda en "' + o.nombre + '" y está conectada ahorita a su wifi o cable?\n\nMientras tenga el gestor abierto con tu sesión, actualizará sola el wifi de esa oficina. Quien checa ahí tendrá que estar en ese mismo internet (si el wifi todavía no se exige, empieza a exigirse cuando todas las oficinas con gente tengan el suyo). No la uses si es una laptop que se va a casa.')) return;
     mensajeAjustes(id, 'Revisando la computadora y su ubicación…');
     const llave = await llaveDelTelefono('pc');
     const u = await pedirUbicacion(200);
@@ -1374,21 +1411,21 @@ async function marcarPc(id) {
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
-function quitarPc(id) {
+async function quitarPc(id) {
   const pc = (ajustes.config.computadoras || []).find(p => p.id === id);
-  if (!pc || !window.confirm('¿Dejar de usar esta computadora fija? Ya no actualizará nada. El wifi que tenía puesto se queda guardado (puedes quitarlo aparte).')) return;
+  if (!pc || !await confirmar('¿Dejar de usar esta computadora fija? Ya no actualizará nada. El wifi que tenía puesto se queda guardado (puedes quitarlo aparte).')) return;
   cambiarAjustes({ accion: 'admin_pc', quitar: id, cambios: pendientes() }, () => { if (marcaPc().id === id) guardarPc(null); return 'Ya no se usa como computadora fija'; }, pc.oficina);
 }
-function agregarOficina() {
-  const n = window.prompt('Nombre de la nueva oficina (ej. Bodega norte)', '');
+async function agregarOficina() {
+  const n = await pedirTexto('Nombre de la nueva oficina (ej. Bodega norte)', '');
   if (n === null || !n.trim()) return;
   cambiarAjustes({ accion: 'admin_oficina', agregar: n, cambios: pendientes() }, 'Oficina agregada. Estando allá, registra su ubicación y su wifi.');
 }
-function quitarOficina(id) {
+async function quitarOficina(id) {
   const o = oficinaGuardada(id), c = ajustes.config;
   if (!o) return;
   const soloAhi = ajustes.equipo.filter(u => { const a = c.asignadas[u.uid]; return Array.isArray(a) && a.length === 1 && a[0] === id; }).map(u => u.nombre);
-  if (!window.confirm('¿Quitar la oficina "' + o.nombre + '"? Se borran su ubicación y su wifi; los registros ya hechos no cambian.' + (soloAhi.length ? '\n\n' + soloAhi.join(', ') + ': quedará en "' + c.oficinas[0].nombre + '".' : ''))) return;
+  if (!await confirmar('¿Quitar la oficina "' + o.nombre + '"? Se borran su ubicación y su wifi; los registros ya hechos no cambian.' + (soloAhi.length ? '\n\n' + soloAhi.join(', ') + ': quedará en "' + c.oficinas[0].nombre + '".' : ''))) return;
   cambiarAjustes({ accion: 'admin_oficina', quitar: id, cambios: pendientes() }, 'Oficina quitada');
 }
 // "Todas" marca las demás y las deja fijas
@@ -1438,7 +1475,7 @@ mod.addEventListener('click', async e => {
     return;
   }
   if (d.corregir !== undefined) return ventanaCorregir(d.corregir, d.fecha);
-  if (d.liberar) { if (window.confirm('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
+  if (d.liberar) { if (await confirmar('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
   if (d.ubicar) return usarAqui(d.ubicar);
   if (d.coord) return ponerCoordenadas(d.coord);
   if (d.mapaIr) return buscarEnMapa(d.mapaIr);
@@ -1448,7 +1485,7 @@ mod.addEventListener('click', async e => {
   if (d.marcarPc) return marcarPc(d.marcarPc);
   if (d.quitarPc) return quitarPc(d.quitarPc);
   if (d.quitarOficina) return quitarOficina(d.quitarOficina);
-  if (d.quitarKiosco) { if (window.confirm('¿Quitar este enlace? La pantalla que lo use dejará de funcionar.')) cambiarAjustes({ accion: 'admin_kiosco', quitar: d.quitarKiosco }, 'Enlace quitado'); return; }
+  if (d.quitarKiosco) { if (await confirmar('¿Quitar este enlace? La pantalla que lo use dejará de funcionar.')) cambiarAjustes({ accion: 'admin_kiosco', quitar: d.quitarKiosco }, 'Enlace quitado'); return; }
   if (d.copiar !== undefined) {
     const i = $('input', b.parentElement);
     try { await navigator.clipboard.writeText(i.value); aviso('Enlace copiado', 'success'); } catch (x) { i.select(); aviso('Selecciona el enlace y cópialo', 'info'); }
@@ -1471,7 +1508,7 @@ mod.addEventListener('click', async e => {
     case 'agregar': agregarOficina(); break;
     // Solo lo que se cambió aquí: una pantalla abierta desde antes no deshace lo que se hizo en otro aparato
     case 'guardar': cambiarAjustes({ accion: 'admin_guardar', cambios: ajustes.estadoConfig === 'ok' ? pendientes() : leerFormulario() }, 'Ajustes guardados'); break;
-    case 'enlace': { const n = window.prompt('Nombre de la pantalla (ej. Tableta del mostrador)', 'Pantalla de la oficina'); if (n !== null) cambiarAjustes({ accion: 'admin_kiosco', nombre: n }, 'Enlace creado'); break; }
+    case 'enlace': { const n = await pedirTexto('Nombre de la pantalla (ej. Tableta del mostrador)', 'Pantalla de la oficina'); if (n !== null) cambiarAjustes({ accion: 'admin_kiosco', nombre: n }, 'Enlace creado'); break; }
     default: break;
   }
 });
