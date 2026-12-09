@@ -2098,3 +2098,501 @@ test('tarjeta NFC: quien visita varias oficinas necesita la tarjeta de la oficin
   // Con la de su oficina sí
   assert.equal((await checar('beto', tel, 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(norte)))).status, 200);
 });
+
+// ── Modo «Basta con uno» (modoPresencia): ubicación, wifi o tarjeta NFC ──
+const NOM_P = { u: 'ubicacion', r: 'red', n: 'nfc' };
+const PRES_ORDEN = ['u', 'r', 'n'];
+const FRASE_P = { u: 'estar en la ubicación de la oficina', r: 'estar en su wifi', n: 'acercar tu celular a la tarjeta NFC' };
+const textoEsperado = S => {
+  const l = PRES_ORDEN.filter(k => S.includes(k)).map(k => FRASE_P[k]);
+  return 'Para checar necesitas ' + (l.length > 1 ? l.slice(0, -1).join(', ') + ' o ' + l[l.length - 1] : l[0]) + '. Prueba cualquiera de las ' + (l.length === 2 ? 'dos' : 'tres') + '.';
+};
+function reiniciar() { db = crearBase(); usar(db); aLas('08:55'); }
+// Configura el checador con esos candados de presencia (u = ubicación, r = wifi, n = tarjeta) y ese modo. Devuelve la respuesta y la tarjeta
+async function prepararPresencia(S, modo, extra = {}) {
+  await configurar();
+  await dir('admin_red', {}, IP1);
+  const tok = tokenDe(await nfcDe('crear'));
+  const r = await cambiar('dir', Object.assign({ modoPresencia: modo, requiere: { ubicacion: S.includes('u'), qr: !!extra.qr, telefono: true, red: S.includes('r'), nfc: S.includes('n') } }, extra.cambios || {}));
+  return { r, tok };
+}
+// Qué cumple esta persona: M = lista de candados que sí coinciden
+const cumple = (M, tok) => ({ ubicacion: M.includes('u') ? enOficina() : enOficina({ lat: NORTE.lat }), cambiar: d => { if (M.includes('n')) d.nfc = tok; } });
+const ipDeM = M => ({ ip: M.includes('r') ? IP1 : IPX });
+const presenciaEn = r => r.pruebas.filter(k => ['ubicacion', 'red', 'nfc'].includes(k)).sort();
+const subconjuntos = l => l.reduce((a, x) => a.concat(a.map(y => y.concat(x))), [[]]);
+const claveMala = tok => { const k = tok.split('.')[1]; return tok.split('.')[0] + '.' + k.slice(0, -1) + (k.slice(-1) === 'A' ? 'B' : 'A'); };
+
+test('basta con uno: por defecto es «todos» (idéntico a antes) y se ve en la configuración y en el estado', async () => {
+  const c = await configurar();
+  assert.equal(c.config.modoPresencia, 'todos');
+  assert.equal(guardada().modoPresencia, 'todos');
+  const e = (await pide('ana', 'estado')).c;
+  assert.equal(e.modoPresencia, 'todos');
+  assert.deepEqual(e.candadosPresencia, ['ubicacion']);
+  // Todos los candados a la vez, como siempre: con la ubicación mala no se checa aunque la tarjeta esté bien
+  await dir('admin_red', {}, IP1);
+  const tok = tokenDe(await nfcDe('crear'));
+  assert.equal((await cambiar('dir', { requiere: { ubicacion: true, qr: false, telefono: true, red: true, nfc: true } })).status, 200);
+  const r = await checar('ana', telefono(), 'entrada', cumple(['r', 'n'], tok), ipDeM(['r', 'n']));
+  assert.equal(r.status, 403);
+  assert.notEqual(r.c.motivo, 'presencia');
+  assert.equal(db.col('checador_dias').get('2026-12-03'), undefined);
+  const b = await checar('ana', telefono(), 'entrada', cumple(['u', 'r', 'n'], tok), ipDeM(['u', 'r', 'n']));
+  assert.equal(b.status, 200, JSON.stringify(b.c));
+  assert.deepEqual(presenciaEn(registros()[0]), ['nfc', 'red', 'ubicacion']);
+  assert.equal(registros()[0].modo, undefined, 'en «todos» el registro queda como siempre');
+  assert.equal(registros()[0].presencia, undefined);
+});
+
+test('basta con uno: solo se cambia con admin_guardar, se valida, entra en el historial y quien no lo manda lo conserva', async () => {
+  await configurar();
+  for (const malo of ['cualquiera', '', 'ALGUNO', 1, true, null, { a: 1 }, ['alguno']]) {
+    const r = await cambiar('dir', { modoPresencia: malo });
+    assert.deepEqual([r.status, r.c.motivo], [400, 'modo_presencia'], JSON.stringify(malo));
+  }
+  assert.equal(guardada().modoPresencia, 'todos');
+  for (const uid of ['ana', 'beto']) assert.equal((await cambiar(uid, { modoPresencia: 'alguno' })).status, 403);
+  assert.equal(guardada().modoPresencia, 'todos');
+  const bit = guardada().bitacora.length;
+  const r = await cambiar('dir', { modoPresencia: 'alguno' });
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(r.c.config.modoPresencia, 'alguno');
+  assert.equal((await pide('ana', 'estado')).c.modoPresencia, 'alguno');
+  assert.match(guardada().bitacora.slice(bit).map(b => b.que).join('\n'), /Cambió: cómo se comprueba que está en la oficina \(basta con uno\)/);
+  assert.ok(guardada().marcas.some(m => /cambió a «basta con uno»/.test(m.que)), 'aflojar le conviene a quien también checa: se marca');
+  // Una pantalla que guarda «qué se exige» sin mandar el modo no lo cambia
+  assert.equal((await cambiar('dir', { requiere: { ubicacion: true, qr: false, telefono: true, red: false } })).c.config.modoPresencia, 'alguno');
+  assert.equal(guardada().modoPresencia, 'alguno');
+  // Volver a «todos» también queda dicho
+  const v = await cambiar('dir', { modoPresencia: 'todos' });
+  assert.equal(v.c.config.modoPresencia, 'todos');
+  assert.match(guardada().bitacora.map(b => b.que).join('\n'), /cómo se comprueba que está en la oficina \(todos a la vez\)/);
+  // Guardar lo mismo no anota nada
+  const n = guardada().bitacora.length;
+  assert.equal((await cambiar('dir', { modoPresencia: 'todos' })).status, 200);
+  assert.equal(guardada().bitacora.length, n);
+});
+
+test('basta con uno: matriz completa, cada combinación de candados prendidos por cuáles coinciden, en los dos modos', async () => {
+  const combos = subconjuntos(PRES_ORDEN).filter(S => S.length);
+  let celdas = 0;
+  for (const modo of ['todos', 'alguno']) {
+    for (const S of combos) {
+      for (const M of subconjuntos(PRES_ORDEN)) {
+        reiniciar();
+        const { r, tok } = await prepararPresencia(S, modo);
+        const etiqueta = modo + ' S=' + S.join('') + ' M=' + M.join('');
+        if (modo === 'todos' && S.join('') === 'n') { assert.equal(r.status, 400, etiqueta); continue; } // solo tarjeta no cuenta como antes
+        assert.equal(r.status, 200, etiqueta + JSON.stringify(r.c));
+        const inter = S.filter(k => M.includes(k));
+        const pasa = modo === 'alguno' ? inter.length > 0 : inter.length === S.length;
+        const alguno2 = modo === 'alguno' && S.length >= 2;
+        const x = await checar('ana', telefono(), 'entrada', cumple(M, tok), ipDeM(M));
+        celdas++;
+        if (pasa) {
+          assert.equal(x.status, 200, etiqueta + ' ' + JSON.stringify(x.c));
+          const reg = registros()[0];
+          assert.deepEqual(presenciaEn(reg), (alguno2 ? inter : S).map(k => NOM_P[k]).sort(), etiqueta);
+          assert.deepEqual([reg.modo, reg.presencia], alguno2 ? ['alguno', inter.map(k => NOM_P[k]).sort()] : [undefined, undefined], etiqueta);
+          assert.equal(reg.ofi, 'principal');
+          assert.ok(!JSON.stringify(reg).includes(tok.split('.')[1]), 'la clave no se guarda');
+        } else {
+          assert.equal(x.status, 403, etiqueta + ' ' + JSON.stringify(x.c));
+          if (alguno2) assert.deepEqual([x.c.motivo, x.c.error], ['presencia', textoEsperado(S)], etiqueta);
+          else assert.notEqual(x.c.motivo, 'presencia', etiqueta);
+          assert.equal(db.col('checador_dias').get('2026-12-03'), undefined, etiqueta + ': nada se registró');
+        }
+      }
+    }
+  }
+  assert.ok(celdas >= 100, 'se revisaron ' + celdas + ' combinaciones');
+});
+
+test('basta con uno: con un solo candado prendido se comporta igual que «todos» (mismos motivos y mensajes)', async () => {
+  const casos = [['u', 'lejos', /a 8\.\d km/], ['r', 'red', /wifi/]];
+  for (const [S, motivo, texto] of casos) {
+    const res = {};
+    for (const modo of ['todos', 'alguno']) {
+      reiniciar();
+      const { tok } = await prepararPresencia([S], modo);
+      const x = await checar('ana', telefono(), 'entrada', cumple([], tok), ipDeM([]));
+      res[modo] = [x.status, x.c.motivo, x.c.error];
+      assert.equal(x.c.motivo, motivo);
+      assert.match(x.c.error, texto);
+    }
+    assert.deepEqual(res.alguno, res.todos, S);
+  }
+  reiniciar();
+  const { tok } = await prepararPresencia(['n'], 'alguno');
+  assert.equal((await checar('ana', telefono(), 'entrada', { cambiar: d => { d.nfc = claveMala(tok); } })).c.error, NFC_MALA);
+  assert.equal((await checar('beto', telefono(), 'entrada', cumple(['u'], ''))).c.error, NFC_PIDE);
+  assert.equal((await checar('cho', telefono(), 'entrada', cumple(['u', 'r'], ''))).c.motivo, 'nfc');
+  // Sin ningún candado de presencia prendido: no se puede guardar (como antes)
+  assert.equal((await cambiar('dir', { requiere: { ubicacion: false, qr: false, telefono: true, red: false, nfc: false } })).c.motivo, 'sin_presencia');
+});
+
+test('basta con uno: una tarjeta falsa, vieja, de otra oficina o vacía nunca cuenta; la buena sí y manda la oficina', async () => {
+  const { id } = await dosOficinas({ wifi: false });
+  const principal = tokenDe(await nfcDe('crear'));
+  const norte = tokenDe(await nfcDe('crear', { oficina: id }));
+  assert.equal((await cambiar('dir', { modoPresencia: 'alguno', requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: true } })).status, 200);
+  const clave = principal.split('.')[1];
+  const malas = [undefined, null, '', claveMala(principal), 'zzz.' + clave, clave, 'principal.', { a: 1 }, ['principal.' + clave], '__proto__.' + clave, 'constructor.' + clave, norte];
+  const cho = telefono(), ana = telefono();
+  // Lejos de todo: ninguna tarjeta mala sirve (ana es de la principal; la tarjeta del Norte no es de su oficina)
+  for (const t of malas) {
+    aLas('08:55');
+    const x = await checar('ana', ana, 'entrada', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = t; } });
+    assert.deepEqual([x.status, x.c.motivo, x.c.error], [403, 'presencia', textoEsperado(['u', 'n'])], JSON.stringify(t));
+    assert.ok(!JSON.stringify(x.c).includes(clave));
+  }
+  assert.equal(db.col('checador_dias').get('2026-12-03'), undefined);
+  // La de la principal no sirve para cho (que es solo del Norte)
+  const x = await checar('cho', cho, 'entrada', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = principal; } });
+  assert.equal(x.c.motivo, 'presencia');
+  // La buena pasa aun con la ubicación mala, y la oficina es la de la tarjeta
+  const b = await checar('ana', ana, 'entrada', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = principal; } });
+  assert.equal(b.status, 200, JSON.stringify(b.c));
+  const c2 = await checar('cho', cho, 'entrada', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = norte; } });
+  assert.equal(c2.status, 200, JSON.stringify(c2.c));
+  assert.deepEqual(registros().map(r => [r.uid, r.ofi, r.presencia]), [['ana', 'principal', ['nfc']], ['cho', id, ['nfc']]]);
+  // Cambiar la clave anula la tarjeta vieja
+  const nueva = tokenDe(await nfcDe('cambiar'));
+  aLas('18:00');
+  assert.equal((await checar('ana', ana, 'salida', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = principal; } })).c.motivo, 'presencia');
+  assert.equal((await checar('ana', ana, 'salida', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = nueva; } })).status, 200);
+});
+
+test('basta con uno: la ubicación sigue pidiendo precisión y radio; un GPS impreciso o lejano no cuenta, pero la tarjeta o el wifi sí valen', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  const imprecisa = enOficina({ precision: 500 }), lejos = enOficina({ lat: NORTE.lat });
+  // Solo GPS: impreciso, lejos, viejo o ausente no pasa
+  for (const u of [imprecisa, lejos, enOficina({ precision: 100.5 }), enOficina({ edad: 120000 }), null]) {
+    aLas('08:55');
+    const x = await checar('ana', telefono(), 'entrada', { ubicacion: u }, { ip: IPX });
+    assert.deepEqual([x.status, x.c.motivo], [403, 'presencia'], JSON.stringify(u));
+  }
+  // El GPS impreciso con la tarjeta: pasa por la tarjeta, no por la ubicación
+  let x = await checar('ana', telefono(), 'entrada', { ubicacion: imprecisa, cambiar: d => { d.nfc = tok; } }, { ip: IPX });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  assert.deepEqual(registros()[0].presencia, ['nfc']);
+  // Impreciso con el wifi de la oficina: pasa por el wifi
+  x = await checar('beto', telefono(), 'entrada', { ubicacion: imprecisa }, { ip: IP1 });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  assert.deepEqual(registros().find(r => r.uid === 'beto').presencia, ['red']);
+  // Lejos del todo pero con la tarjeta: queda como señal para Dirección
+  x = await checar('cho', telefono(), 'entrada', { ubicacion: lejos, cambiar: d => { d.nfc = tok; } }, { ip: IPX });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  const fc = registros().find(r => r.uid === 'cho');
+  assert.ok(fc.sosp.some(s => /Checó con la tarjeta NFC, pero su ubicación quedó a 8\.\d km/.test(s)), JSON.stringify(fc.sosp));
+  assert.ok(fc.dist > 8000);
+});
+
+test('basta con uno: el wifi por Relay o VPN no cuenta; la ubicación buena sí aunque el wifi esté escondido', async () => {
+  await prepararPresencia(['u', 'r'], 'alguno');
+  for (const ip of OCULTAS) {
+    aLas('08:55');
+    const x = await checar('ana', telefono(), 'entrada', { ubicacion: enOficina({ lat: NORTE.lat }) }, { ip });
+    assert.deepEqual([x.status, x.c.motivo], [403, 'presencia'], ip);
+  }
+  const b = await checar('beto', telefono(), 'entrada', { ubicacion: enOficina() }, { ip: OCULTAS[0] });
+  assert.equal(b.status, 200, JSON.stringify(b.c));
+  assert.deepEqual(registros()[0].presencia, ['ubicacion']);
+  assert.ok(!registros()[0].pruebas.includes('red'));
+  assert.equal((await checar('cho', telefono(), 'entrada', { ubicacion: enOficina({ lat: NORTE.lat }) }, { ip: IP1 })).status, 200, 'el wifi bueno sí');
+});
+
+test('basta con uno: una configuración rota (wifi exigido sin wifi, tarjeta prendida sin tarjeta) no bloquea si otro candado pasa; en «todos» sigue igual', async () => {
+  const sellar = f => { const cfg = comoFirestore(guardada()); delete cfg.firma; f(cfg); db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg)); };
+  for (const [k, S] of [['red', ['u', 'r']], ['nfc', ['u', 'n']]]) {
+    reiniciar();
+    await prepararPresencia(['u'], 'alguno');
+    sellar(cfg => {
+      if (k === 'red') { cfg.redes = []; cfg.requiere.red = true; }
+      if (k === 'nfc') { cfg.nfc = {}; cfg.requiere.nfc = true; }
+    });
+    const ok = await checar('ana', telefono(), 'entrada', cumple(['u'], ''), { ip: IPX });
+    assert.equal(ok.status, 200, k + JSON.stringify(ok.c));
+    assert.deepEqual(registros()[0].presencia, ['ubicacion'], k);
+    const mal = await checar('beto', telefono(), 'entrada', cumple([], ''), { ip: IPX });
+    assert.deepEqual([mal.status, mal.c.motivo, mal.c.error], [403, 'presencia', textoEsperado(S)], k);
+    // En «todos» sigue como antes: hay que avisarle a Dirección
+    sellar(cfg => { cfg.modoPresencia = 'todos'; });
+    const t = await checar('cho', telefono(), 'entrada', cumple(['u'], ''), { ip: IPX });
+    assert.deepEqual([t.status, t.c.motivo], [409, k === 'red' ? 'sin_red' : 'sin_nfc'], k);
+  }
+});
+
+test('basta con uno: sin ubicación en el cuerpo se puede checar si otro candado pasa; sin ninguno, no', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  const sinGps = t => ({ ubicacion: null, cambiar: d => { delete d.ubicacion; if (t) d.nfc = t; } });
+  assert.equal((await checar('ana', telefono(), 'entrada', sinGps(tok), { ip: IPX })).status, 200);
+  assert.equal(registros()[0].ubic, null);
+  assert.equal(registros()[0].dist, null);
+  assert.deepEqual(registros()[0].presencia, ['nfc']);
+  assert.equal((await checar('beto', telefono(), 'entrada', sinGps(''), { ip: IP1 })).status, 200, 'solo con el wifi');
+  const x = await checar('cho', telefono(), 'entrada', sinGps(''), { ip: IPX });
+  assert.deepEqual([x.status, x.c.motivo], [403, 'presencia']);
+  // Una ubicación mal formada o en 0,0 tampoco cuenta
+  for (const raro of [{ lat: 0, lng: 0, precision: 5, edad: 1 }, { lat: 'a', lng: 1, precision: 1, edad: 1 }, { lat: 19.43, lng: -99.13 }]) {
+    aLas('08:55');
+    assert.equal((await checar('cho', telefono(), 'entrada', { ubicacion: null, cambiar: d => { d.ubicacion = raro; } }, { ip: IPX })).c.motivo, 'presencia', JSON.stringify(raro));
+  }
+});
+
+test('basta con uno: cuenta, teléfono ligado, foto y código se piden siempre', async () => {
+  const { tok } = await prepararPresencia(['u', 'n'], 'alguno');
+  assert.equal((await pedir(null, { accion: 'checar', tipo: 'entrada' })).status, 401);
+  // Sin teléfono identificable aunque la tarjeta esté bien
+  let x = await checar('ana', null, 'entrada', cumple(['u', 'n'], tok));
+  assert.deepEqual([x.status, x.c.motivo], [400, 'sin_telefono']);
+  // Sin foto (o con una que no sirve)
+  for (const foto of ['', 'no-es-foto', null]) {
+    aLas('08:55');
+    x = await checar('ana', telefono(), 'entrada', Object.assign(cumple(['u', 'n'], tok), { foto }));
+    assert.equal(x.status, 400, JSON.stringify(foto));
+    assert.notEqual(x.c.motivo, 'presencia');
+  }
+  assert.equal(db.col('checador_dias').get('2026-12-03'), undefined);
+  // Bien: queda ligado el teléfono; otro aparato no pasa ni con tarjeta buena
+  const ana = telefono();
+  assert.equal((await checar('ana', ana, 'entrada', cumple(['n'], tok))).status, 200);
+  aLas('18:00');
+  x = await checar('ana', telefono(), 'salida', cumple(['u', 'n'], tok));
+  assert.deepEqual([x.status, x.c.motivo], [403, 'otro_telefono']);
+  // Un teléfono que ya es de otra persona
+  x = await checar('beto', ana, 'entrada', cumple(['u', 'n'], tok));
+  assert.deepEqual([x.status, x.c.motivo], [403, 'telefono_ajeno']);
+  assert.equal((await checar('ana', ana, 'salida', cumple(['u'], tok))).status, 200);
+  // Código de pantalla: se pide a la entrada aunque la tarjeta esté bien
+  reiniciar();
+  const q = await prepararPresencia(['u', 'n'], 'alguno', { qr: true });
+  assert.equal(q.r.status, 200, JSON.stringify(q.r.c));
+  x = await checar('ana', telefono(), 'entrada', cumple(['u', 'n'], q.tok));
+  assert.deepEqual([x.status, x.c.motivo], [400, 'sin_codigo']);
+  x = await checar('ana', telefono(), 'entrada', Object.assign(cumple(['u', 'n'], q.tok), { codigo: '000000' }));
+  assert.deepEqual([x.status, x.c.motivo], [403, 'codigo']);
+});
+
+test('basta con uno: quien no checa no puede aunque tenga la tarjeta; la oficina sale de lo permitido a esa persona', async () => {
+  const { tok } = await prepararPresencia(['u', 'n'], 'alguno');
+  assert.equal((await cambiar('dir', { excluidos: ['cho'] })).status, 200);
+  const x = await checar('cho', telefono(), 'entrada', cumple(['u', 'n'], tok));
+  assert.deepEqual([x.status, x.c.motivo], [403, 'excluido']);
+  assert.equal((await pide('cho', 'probar', { ubicacion: enOficina() })).c.excluido, true);
+  // Con dos oficinas, la tarjeta solo vale en las oficinas de esa persona
+  reiniciar();
+  const { id } = await dosOficinas({ wifi: false });
+  const principal = tokenDe(await nfcDe('crear'));
+  const norte = tokenDe(await nfcDe('crear', { oficina: id }));
+  await cambiar('dir', { modoPresencia: 'alguno', requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: true } });
+  assert.equal((await checar('beto', telefono(), 'entrada', { ubicacion: enOficina({ lat: 20 }), cambiar: d => { d.nfc = norte; } })).c.motivo, 'presencia', 'beto es de la principal');
+  assert.equal((await cambiar('dir', { asignadas: { beto: '*' } })).status, 200);
+  // Con las dos oficinas: si pasan varias, gana la tarjeta (principal) y no la ubicación (Norte)
+  const beto = telefono();
+  const x2 = await checar('beto', beto, 'entrada', { ubicacion: enNorte(), cambiar: d => { d.nfc = principal; } });
+  assert.equal(x2.status, 200, JSON.stringify(x2.c));
+  assert.deepEqual([registros()[0].ofi, registros()[0].presencia], ['principal', ['nfc', 'ubicacion']]);
+  assert.ok(registros()[0].dist > 8000, 'la distancia es a la oficina de la tarjeta');
+  aLas('18:00');
+  assert.equal((await checar('beto', beto, 'salida', { ubicacion: enNorte(), cambiar: d => { d.nfc = 'x'; } })).status, 200);
+  assert.equal(registros().find(r => r.tipo === 'salida').ofi, id, 'solo ubicación: la oficina Norte');
+});
+
+test('basta con uno: con ubicación y wifi de oficinas distintas se registra la oficina del candado que pasó (no se exige la misma)', async () => {
+  const { id } = await dosOficinas();
+  await cambiar('dir', { modoPresencia: 'alguno', asignadas: { beto: '*' } });
+  const beto = telefono();
+  // En la principal por GPS y en el wifi de la Norte: antes se rechazaba; ahora pasa por la ubicación
+  const x = await checar('beto', beto, 'entrada', { ubicacion: enOficina() }, { ip: IP2 });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  assert.deepEqual([registros()[0].ofi, registros()[0].presencia], ['principal', ['red', 'ubicacion']]);
+  // Lejos de todo y solo en el wifi de la Norte
+  aLas('18:00');
+  const s = await checar('beto', beto, 'salida', { ubicacion: enOficina({ lat: 20 }) }, { ip: IP2 });
+  assert.equal(s.status, 200, JSON.stringify(s.c));
+  assert.deepEqual([registros()[1].ofi, registros()[1].presencia], [id, ['red']]);
+  // Cho es solo de la Norte: el wifi de la principal no le sirve
+  const c = await checar('cho', telefono(), 'entrada', { ubicacion: enOficina({ lat: 20 }) }, { ip: IP1 });
+  assert.deepEqual([c.status, c.c.motivo], [403, 'presencia']);
+});
+
+test('basta con uno: salida y comida usan las mismas reglas', async () => {
+  const { tok } = await prepararPresencia(['u', 'n'], 'alguno', { cambios: { comida: true } });
+  const ana = telefono();
+  assert.equal((await checar('ana', ana, 'entrada', cumple(['n'], tok))).status, 200);
+  aLas('12:00');
+  assert.equal((await checar('ana', ana, 'comida_sale', cumple(['u'], tok))).status, 200);
+  aLas('12:40');
+  let x = await checar('ana', ana, 'comida_regresa', cumple([], tok));
+  assert.deepEqual([x.status, x.c.motivo, x.c.error], [403, 'presencia', textoEsperado(['u', 'n'])]);
+  assert.equal((await checar('ana', ana, 'comida_regresa', cumple(['n'], tok))).status, 200);
+  aLas('18:00');
+  x = await checar('ana', ana, 'salida', cumple([], tok));
+  assert.equal(x.c.motivo, 'presencia');
+  assert.equal((await checar('ana', ana, 'salida', cumple(['u'], tok))).status, 200);
+  assert.deepEqual(registros().map(r => [r.tipo, r.modo, r.presencia]), [['entrada', 'alguno', ['nfc']], ['comida_sale', 'alguno', ['ubicacion']], ['comida_regresa', 'alguno', ['nfc']], ['salida', 'alguno', ['ubicacion']]]);
+});
+
+test('basta con uno: «probar» marca cada candado y da el resumen; en «todos» no hay resumen', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  const nada = (await probar('ana', telefono(), { ubic: enOficina({ lat: NORTE.lat }), ip: IPX })).c;
+  assert.equal(nada.modoPresencia, 'alguno');
+  assert.deepEqual(nada.candados.map(x => [x.id, x.ok]), [['ubicacion', false], ['wifi', false], ['telefono', true], ['nfc', false]]);
+  assert.deepEqual(nada.resumen, { modo: 'alguno', candados: ['ubicacion', 'wifi', 'nfc'], pasan: [], puedes: false, texto: 'Pasas si cumples cualquiera de las tres: ubicación, wifi o tarjeta NFC.', resultado: 'Todavía no cumples ninguno.' });
+  const wifi = (await probar('beto', telefono(), { ubic: enOficina({ lat: NORTE.lat }), ip: IP1 })).c;
+  assert.deepEqual([wifi.resumen.puedes, wifi.resumen.pasan, wifi.resumen.resultado], [true, ['wifi'], 'Ya puedes checar: cumples wifi.']);
+  const tres = (await probar('cho', telefono(), { ubic: enOficina(), ip: IP1, nfc: tok })).c;
+  assert.deepEqual([tres.resumen.puedes, tres.resumen.pasan], [true, ['ubicacion', 'wifi', 'nfc']]);
+  assert.ok(!JSON.stringify([nada, wifi, tres]).includes(tok.split('.')[1]));
+  assert.deepEqual((await reporte()).rechazos, [], 'probar no anota rechazos');
+  // Dos candados: «las dos»
+  reiniciar();
+  await prepararPresencia(['u', 'r'], 'alguno');
+  const p2 = (await probar('ana', telefono(), { ubic: enOficina({ lat: 20 }), ip: IPX })).c;
+  assert.equal(p2.resumen.texto, 'Pasas si cumples cualquiera de las dos: ubicación o wifi.');
+  // En «todos»: sin resumen y con la revisión de siempre
+  reiniciar();
+  await prepararPresencia(['u', 'r'], 'todos');
+  const t = (await probar('ana', telefono(), { ubic: enOficina(), ip: IP1 })).c;
+  assert.equal(t.modoPresencia, 'todos');
+  assert.equal(t.resumen, undefined);
+  // Con un solo candado en «alguno» tampoco hay resumen
+  reiniciar();
+  await prepararPresencia(['u'], 'alguno');
+  assert.equal((await probar('ana', telefono())).c.resumen, undefined);
+});
+
+test('basta con uno: quien checa sin candado de wifi no cuenta el wifi en su pantalla ni en su revisión', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  assert.equal((await cambiar('dir', { sinWifi: ['ana'] })).status, 200);
+  const e = (await pide('ana', 'estado')).c;
+  assert.deepEqual([e.modoPresencia, e.candadosPresencia, e.requiere.red], ['alguno', ['ubicacion', 'nfc'], false]);
+  assert.deepEqual((await pide('beto', 'estado')).c.candadosPresencia, ['ubicacion', 'red', 'nfc']);
+  assert.equal((await probar('ana', telefono(), { ubic: enOficina(), ip: IPX })).c.resumen.texto, 'Pasas si cumples cualquiera de las dos: ubicación o tarjeta NFC.');
+  assert.equal((await checar('ana', telefono(), 'entrada', cumple([], tok), { ip: IP1 })).c.motivo, 'presencia', 'su wifi no cuenta, ni para pasar');
+  aLas('08:55');
+  assert.equal((await checar('ana', telefono(), 'entrada', cumple(['u'], tok), { ip: IPX })).status, 200);
+});
+
+test('basta con uno: validaciones al guardar (al menos un candado que sirva; lo que falte no estorba si otro sirve)', async () => {
+  await configurar();
+  const req = (u, r, n) => ({ ubicacion: u, qr: false, telefono: true, red: r, nfc: n });
+  // Ninguno prendido
+  let r = await cambiar('dir', { modoPresencia: 'alguno', requiere: req(false, false, false) });
+  assert.deepEqual([r.status, r.c.motivo], [400, 'sin_presencia']);
+  // Solo wifi, pero no hay wifi registrado; solo tarjeta, pero no hay tarjeta
+  assert.equal((await cambiar('dir', { modoPresencia: 'alguno', requiere: req(false, true, false) })).c.motivo, 'sin_presencia');
+  assert.equal((await cambiar('dir', { modoPresencia: 'alguno', requiere: req(false, false, true) })).c.motivo, 'sin_presencia');
+  assert.equal(guardada().modoPresencia, 'todos');
+  // Con la ubicación prendida, no estorba que falte el wifi o la tarjeta (en «todos» sí estorbaba)
+  assert.equal((await cambiar('dir', { requiere: req(true, true, false) })).status, 400, 'en «todos» sin wifi registrado no se puede');
+  r = await cambiar('dir', { modoPresencia: 'alguno', requiere: req(true, true, true) });
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.deepEqual(r.c.faltaNfc, ['Oficina principal']);
+  // Volver a «todos» con eso prendido y sin wifi ni tarjeta: no se deja (nadie podría checar)
+  r = await cambiar('dir', { modoPresencia: 'todos' });
+  assert.equal(r.status, 400);
+  assert.equal(guardada().modoPresencia, 'alguno');
+  // Solo tarjeta sí vale en «alguno» cuando ya hay tarjeta; en «todos» no (como antes)
+  await nfcDe('crear');
+  r = await cambiar('dir', { requiere: req(false, false, true) });
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal((await cambiar('dir', { modoPresencia: 'todos' })).status, 400);
+  // Quitar la única tarjeta cuando era el único candado no deja el checador sin pruebas
+  assert.equal((await nfcDe('quitar')).status, 400);
+  assert.ok(guardada().nfc.principal);
+  // Una oficina con gente y sin wifi: en «alguno» con ubicación no estorba exigir el wifi
+  reiniciar();
+  await dosOficinas({ wifi: false, exigir: false });
+  await dir('admin_red', {}, IP1);
+  assert.equal((await cambiar('dir', { requiere: req(true, true, false) })).status, 400, 'en «todos» falta el wifi de la otra oficina');
+  assert.equal((await cambiar('dir', { modoPresencia: 'alguno', requiere: req(true, true, false) })).status, 200);
+  assert.equal((await cambiar('dir', { modoPresencia: 'todos' })).status, 400, 'al volver a «todos» se revisa el wifi de cada oficina');
+});
+
+test('basta con uno: «Hoy» y los registros dicen qué candado pasó o por qué ningún candado coincidió, sin secretos', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  const clave = tok.split('.')[1];
+  assert.equal((await checar('ana', telefono(), 'entrada', cumple(['n'], claveMala(tok)), { ip: IPX })).c.motivo, 'presencia');
+  assert.equal((await checar('beto', telefono(), 'entrada', cumple(['n'], tok), { ip: IPX })).status, 200);
+  const rep = await reporte();
+  const rc = rep.rechazos.find(x => x.motivo === 'presencia');
+  assert.equal(rc.uid, 'ana');
+  assert.equal(rc.det, 'ubicacion=lejos, red=red, nfc=nfc');
+  assert.ok(rc.dist > 8000);
+  assert.deepEqual(fila(rep, 'beto').registros[0].presencia, ['nfc']);
+  assert.ok(!JSON.stringify([rep, guardada().bitacora, db.col('checador_personas').get('ana')]).includes(clave));
+  // Un rechazo en «todos» no trae el campo
+  reiniciar();
+  await prepararPresencia(['u', 'r'], 'todos');
+  await checar('ana', telefono(), 'entrada', cumple([], ''), { ip: IPX });
+  assert.equal((await reporte()).rechazos[0].det, undefined);
+});
+
+test('basta con uno: la configuración guardada antes sin el campo vale igual y leerla no ensucia la bitácora ni la firma', async () => {
+  await configurar();
+  const cfg = comoFirestore(guardada());
+  delete cfg.modoPresencia;
+  delete cfg.firma;
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  assert.equal(guardada().modoPresencia, undefined);
+  const bit = guardada().bitacora.length;
+  const a = await dir('admin_config');
+  assert.equal(a.estadoConfig, 'ok');
+  assert.equal(a.config.modoPresencia, 'todos');
+  assert.equal((await pide('ana', 'estado')).c.modoPresencia, 'todos');
+  assert.equal((await probar('ana', telefono())).c.modoPresencia, 'todos');
+  assert.equal(guardada().modoPresencia, undefined, 'leer no escribe');
+  assert.equal((await checar('ana', telefono(), 'entrada')).status, 200);
+  // Al guardar otra cosa se completa, sin anotar un cambio de modo
+  assert.equal((await cambiar('dir', { tolerancia: 15 })).status, 200);
+  assert.equal(guardada().modoPresencia, 'todos');
+  const nuevas = guardada().bitacora.slice(bit).map(b => b.que).join('\n');
+  assert.ok(!/cómo se comprueba/.test(nuevas), nuevas);
+  assert.ok(!guardada().marcas.some(m => /basta con uno/.test(m.que)));
+  assert.deepEqual((await reporte()).alertas, []);
+  // Un valor raro guardado por fuera (firmado) se trata como «todos»
+  const raro = comoFirestore(guardada());
+  delete raro.firma;
+  raro.modoPresencia = 'cualquiera';
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', raro));
+  assert.equal((await dir('admin_config')).config.modoPresencia, 'todos');
+});
+
+test('basta con uno: nunca queda registrada una checada sin ningún candado válido (intento de atacante con todo tipo de basura)', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  const basura = [undefined, null, '', ' ', 0, 1, true, false, [], {}, 'principal', 'principal.', '.x', 'x'.repeat(5000), { id: 'principal', clave: 'x' }, 'principal.' + 'A'.repeat(24), 'PRINCIPAL.' + tok.split('.')[1]];
+  const ubics = [undefined, null, {}, { lat: 19.4326, lng: -99.1332 }, { lat: OFICINA.lat, lng: OFICINA.lng, precision: -1, edad: 0 }, { lat: OFICINA.lat, lng: OFICINA.lng, precision: 5000, edad: 0 }, { lat: NaN, lng: 1, precision: 1, edad: 1 }, { lat: OFICINA.lat, lng: OFICINA.lng, precision: 10, edad: 999999 }, { lat: 90, lng: 180, precision: 5, edad: 1 }];
+  const ips = [IPX, OCULTAS[0], OCULTAS[2], '1.2.3.4', IP2];
+  let n = 0;
+  for (const t of basura) for (const u of ubics) {
+    aLas('08:55');
+    const ip = ips[n++ % ips.length];
+    const x = await checar('ana', telefono(), 'entrada', { ubicacion: u, cambiar: d => { d.nfc = t; d.ubicacion = u; } }, { ip });
+    assert.notEqual(x.status, 200, JSON.stringify([t, u, ip]));
+  }
+  assert.equal(db.col('checador_dias').get('2026-12-03'), undefined, 'nada se registró');
+  // Un encabezado de IP falso o raro no hace pasar el wifi
+  for (const h of [{ 'x-forwarded-for': IP1 }, { 'x-real-ip': IP1 + ', ' + IPX }]) {
+    aLas('08:55');
+    const x = await checar('ana', telefono(), 'entrada', cumple([], ''), { ip: IPX, headers: h });
+    assert.notEqual(x.status, 200, JSON.stringify(h));
+  }
+});
+
+test('basta con uno: checar solo con la tarjeta o el wifi, sin una ubicación válida, deja una señal para Dirección', async () => {
+  const { tok } = await prepararPresencia(['u', 'r', 'n'], 'alguno');
+  aLas('08:55');
+  // Sin ubicación y con la tarjeta (por ejemplo, negó el permiso del GPS)
+  let x = await checar('ana', telefono(), 'entrada', { ubicacion: null, cambiar: d => { d.nfc = tok; } }, { ip: IPX });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  const fa = registros().find(r => r.uid === 'ana');
+  assert.ok(fa.sosp.some(s => /Checó con la tarjeta NFC sin una ubicación válida/.test(s)), JSON.stringify(fa.sosp));
+  // Solo con el wifi y sin ubicación
+  x = await checar('beto', telefono(), 'entrada', { ubicacion: null }, { ip: IP1 });
+  assert.equal(x.status, 200, JSON.stringify(x.c));
+  const fb = registros().find(r => r.uid === 'beto');
+  assert.ok(fb.sosp.some(s => /Checó con el wifi sin una ubicación válida/.test(s)), JSON.stringify(fb.sosp));
+});

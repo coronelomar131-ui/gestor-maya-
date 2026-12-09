@@ -174,3 +174,5 @@ details.chk-sobre-pc ul.chk-puntos { list-style: disc; padding-left: 18px; }
 .chk-nfc-enlace { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--m-relleno, rgba(255, 255, 255, 0.05)); border: 1px solid rgba(245, 185, 66, 0.45); }
 .chk-nfc-enlace label { display: grid; gap: 4px; margin: 0; font-size: 13.5px; }
 .chk-nfc-enlace input { width: 100%; font-size: 13px; }
+.chk-modo { border: 0; margin: 0 0 10px; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.chk-modo legend { padding: 0; margin-bottom: 6px; font-weight: 700; font-size: 15px; }

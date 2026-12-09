@@ -88,6 +88,8 @@ function redDe(ip) {
 const POR_DEFECTO = () => ({
   oficinaNombre: 'Oficina principal', sucursales: [], asignadas: {},
   oficina: null, radio: 100, precisionMax: 100, requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: false }, redes: [],
+  // Cómo se comprueba que está en la oficina: 'todos' (todos los candados de presencia prendidos a la vez) o 'alguno' (basta con uno)
+  modoPresencia: 'todos',
   horaEntrada: '08:00', tolerancia: 10, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: [],
   computadoras: [], pcHist: [],
   // Quién no necesita el wifi (por persona), quién se lo puso, quién dejó de administrar y lo que debe saltar a la vista
@@ -102,6 +104,7 @@ function desdeDoc(doc) {
   const c = Object.assign(POR_DEFECTO(), copia(doc));
   c.requiere = Object.assign({}, c.requiere, { nfc: !!c.requiere && c.requiere.nfc === true });
   if (!c.nfc || typeof c.nfc !== 'object' || Array.isArray(c.nfc)) c.nfc = {};
+  c.modoPresencia = c.modoPresencia === 'alguno' ? 'alguno' : 'todos';
   return c;
 }
 const dondeAjustes = AJUSTES + '/general';
@@ -183,6 +186,7 @@ function aflojado(antes, c, uid) {
   if (antes.foto && !c.foto) l.push('apagó la foto al checar');
   const NOMBRES = { ubicacion: 'la ubicación', telefono: 'un teléfono por persona', red: 'el wifi', qr: 'el código de pantalla', nfc: 'la tarjeta NFC' };
   Object.keys(NOMBRES).forEach(k => { if (antes.requiere[k] && !c.requiere[k]) l.push('dejó de exigir ' + NOMBRES[k]); });
+  if (antes.modoPresencia !== 'alguno' && c.modoPresencia === 'alguno') l.push('cambió a «basta con uno» para comprobar que está en la oficina');
   if (minutosDe(c.horaEntrada) > minutosDe(antes.horaEntrada)) l.push('hora de entrada más tarde (' + antes.horaEntrada + ' a ' + c.horaEntrada + ')');
   if (c.tolerancia > antes.tolerancia) l.push('más tolerancia (' + antes.tolerancia + ' a ' + c.tolerancia + ' min)');
   if (antes.dias.some(d => !c.dias.includes(d))) l.push('quitó días laborales');
@@ -536,6 +540,47 @@ function revisarLugar(c, mias, ubic, ip) {
   throw falla(403, (mias.length > 1 ? 'Tus oficinas son ' + nombresDe(mias) + '. De ' + o.nombre + ' estás a ' : 'Tu oficina es ' + o.nombre + ' y estás a ') + distanciaTexto(x.dist) + ' (se puede checar hasta ' + o.radio + ' m).'
     + (exige.red && !enRed.length && conWifi(o) ? (oculto ? ' Además: ' + OCULTO : ' Además, conéctate a su wifi.') : ''), 'lejos', { distancia: Math.round(x.dist), ofi: o.nombre });
 }
+// ── Modo de presencia ──
+// 'todos': hay que cumplir TODOS los candados de presencia prendidos (ubicación, wifi, tarjeta NFC). 'alguno': basta con uno.
+// Con un solo candado prendido (o ninguno) los dos modos son lo mismo. Cuenta, teléfono, foto y código se piden siempre
+const PRESENCIA = ['ubicacion', 'red', 'nfc'];
+const PRIORIDAD = ['nfc', 'ubicacion', 'red']; // de cuál candado sale la oficina si pasan varios
+const candadosPresencia = c => PRESENCIA.filter(k => c.requiere[k]);
+const bastaUno = c => c.modoPresencia === 'alguno' && candadosPresencia(c).length >= 2;
+const FRASE_PRESENCIA = { ubicacion: 'estar en la ubicación de la oficina', red: 'estar en su wifi', nfc: 'acercar tu celular a la tarjeta NFC' };
+const textoPresencia = activos => 'Para checar necesitas ' + enLista(activos.map(k => FRASE_PRESENCIA[k]), 'o') + '. Prueba cualquiera de las ' + (activos.length === 2 ? 'dos' : 'tres') + '.';
+const aDistancia = (o, ubic) => (o.punto && ubic ? metros(o.punto, ubic) : null);
+// Regresa { lugar: { oficina, dist }, pasaron: [candados que dieron ok], alguno: bool, sosp: [] }. Nunca incluye la clave de la tarjeta
+function revisarPresencia(reglas, mias, ubic, ip, valorNfc) {
+  const activos = candadosPresencia(reglas);
+  if (!bastaUno(reglas)) {
+    const lugar = revisarLugar(reglas, mias, ubic, ip);
+    const nfc = revisarNfc(reglas, lugar && lugar.oficina ? [lugar.oficina] : mias, valorNfc);
+    if (!nfc.ok) throw falla(nfc.status, nfc.texto, nfc.motivo);
+    return { lugar, pasaron: activos, alguno: false, sosp: [] };
+  }
+  // Cada candado se revisa por separado: uno roto o que no coincide no estorba si otro sí pasa
+  const base = { qr: false, telefono: false, ubicacion: false, red: false, nfc: false };
+  const ok = {}, mal = {};
+  const intentar = (k, fn) => { try { ok[k] = fn(); } catch (e) { if (!e.status) throw e; mal[k] = e; } };
+  if (reglas.requiere.nfc) {
+    const r = revisarNfc(reglas, mias, valorNfc);
+    if (r.ok) ok.nfc = { oficina: r.oficina }; else mal.nfc = r;
+  }
+  if (reglas.requiere.ubicacion) intentar('ubicacion', () => revisarLugar(Object.assign({}, reglas, { requiere: Object.assign({}, base, { ubicacion: true }) }), mias, ubic, ip));
+  if (reglas.requiere.red) intentar('red', () => revisarLugar(Object.assign({}, reglas, { requiere: Object.assign({}, base, { red: true }) }), mias, ubic, ip));
+  const pasaron = PRESENCIA.filter(k => ok[k]);
+  if (!pasaron.length) {
+    const det = PRESENCIA.filter(k => mal[k]).map(k => k + '=' + (mal[k].motivo || 'x')).join(', ');
+    throw falla(403, textoPresencia(activos), 'presencia', { ofi: nombresDe(mias, 'o'), det, distancia: mal.ubicacion && mal.ubicacion.distancia != null ? mal.ubicacion.distancia : undefined });
+  }
+  // La oficina sale del candado que pasó: tarjeta, luego ubicación, luego wifi
+  const oficina = ok[PRIORIDAD.find(k => ok[k])].oficina;
+  const sosp = [];
+  if (!ok.ubicacion && mal.ubicacion && mal.ubicacion.motivo === 'lejos') sosp.push('Checó con ' + (ok.nfc ? 'la tarjeta NFC' : 'el wifi') + ', pero su ubicación quedó a ' + distanciaTexto(mal.ubicacion.distancia) + ' de la oficina.');
+  else if (!ok.ubicacion && mal.ubicacion) sosp.push('Checó con ' + (ok.nfc ? 'la tarjeta NFC' : 'el wifi') + ' sin una ubicación válida (' + (mal.ubicacion.motivo || 'sin dato') + ').');
+  return { lugar: { oficina, dist: aDistancia(oficina, ubic) }, pasaron, alguno: true, sosp };
+}
 const decimales = x => (String(x).split('.')[1] || '').length;
 // Señales raras. No bloquean: Dirección las ve
 function sospechasDe(c, p, ubic, ahora) {
@@ -654,13 +699,24 @@ async function probar(quien, d, req) {
   const libre = sinCandadoWifi(c, quien.uid), suyo = reglasDe(c, quien.uid);
   const candados = [candadoUbicacion(c, mias, ubic), candadoWifi(c, mias, ip, libre), candadoTelefono(c, quien.uid, aparato)];
   if (c.requiere.nfc) candados.push(candadoNfc(c, mias, d.nfc)); // apagado: la lista queda igual que siempre
-  // Cada uno puede estar bien por separado y aun así no ser de la misma oficina
-  if (candados[0].ok !== false && candados[1].ok !== false) {
+  // Cada uno puede estar bien por separado y aun así no ser de la misma oficina (con «basta con uno» no hace falta)
+  const alguno = bastaUno(suyo);
+  if (!alguno && candados[0].ok !== false && candados[1].ok !== false) {
     try { revisarLugar(suyo, mias, ubic, ip); } catch (e) {
       candados[1] = candado('wifi', false, e.message, 'La ubicación y el wifi tienen que ser de la misma oficina.');
     }
   }
-  return { ok: true, candados, oculto: !!suyo.requiere.red && esRetransmision(ip), foto: !!c.foto, excluido: c.excluidos.includes(quien.uid) };
+  const salida = { ok: true, candados, oculto: !!suyo.requiere.red && esRetransmision(ip), foto: !!c.foto, excluido: c.excluidos.includes(quien.uid), modoPresencia: c.modoPresencia };
+  if (alguno) {
+    const ids = { ubicacion: 'ubicacion', red: 'wifi', nfc: 'nfc' }, nombres = { ubicacion: 'ubicación', red: 'wifi', nfc: 'tarjeta NFC' };
+    const activos = candadosPresencia(suyo), pasan = activos.filter(k => candados.find(x => x.id === ids[k]).ok === true);
+    salida.resumen = {
+      modo: 'alguno', candados: activos.map(k => ids[k]), pasan: pasan.map(k => ids[k]), puedes: pasan.length > 0,
+      texto: 'Pasas si cumples cualquiera de las ' + (activos.length === 2 ? 'dos' : 'tres') + ': ' + enLista(activos.map(k => nombres[k]), 'o') + '.',
+      resultado: pasan.length ? 'Ya puedes checar: cumples ' + enLista(pasan.map(k => nombres[k])) + '.' : 'Todavía no cumples ninguno.'
+    };
+  }
+  return salida;
 }
 
 // ── Checar ──
@@ -718,7 +774,7 @@ async function checar(quien, d, req) {
 
   const ubic = leerUbicacion(d.ubicacion);
   const sosp = sospechasDe(c, persona, ubic, ahora);
-  let dist = null, lugar = null, qr = null, foto = null;
+  let dist = null, lugar = null, qr = null, foto = null, pres = { alguno: false, pasaron: [] };
   const ip = ipDe(req);
   const mias = oficinasPermitidas(c, quien.uid);
   const aparato = F.aparatoDe(d.aparato, mensajeFirmado(d, ubic, FOTO.huellaDe(d.foto)));
@@ -729,10 +785,10 @@ async function checar(quien, d, req) {
       if (ligado && ligado.h !== aparato.h) throw falla(403, 'Este no es tu teléfono ligado (es otro aparato, otro navegador, modo incógnito o se borraron los datos). Usa el tuyo o pide a Dirección que lo libere.', 'otro_telefono');
       if (!ligado && duenoDe(c, quien.uid, aparato.h)) throw telefonoAjeno(c, duenoDe(c, quien.uid, aparato.h));
     }
-    lugar = revisarLugar(reglasDe(c, quien.uid), mias, ubic, ip);
+    pres = revisarPresencia(reglasDe(c, quien.uid), mias, ubic, ip, d.nfc);
+    lugar = pres.lugar;
     dist = lugar.dist;
-    const nfc = revisarNfc(c, lugar && lugar.oficina ? [lugar.oficina] : mias, d.nfc);
-    if (!nfc.ok) throw falla(nfc.status, nfc.texto, nfc.motivo);
+    sosp.push(...pres.sosp);
     if (pideFoto) {
       const g = persona.reto;
       if (!g || g.n !== rt.n || String(g.g) !== rt.g) throw falla(400, 'Ese gesto ya se usó o ya no vale. Vuelve a tocar el botón para tomar otra foto.', 'reto');
@@ -770,8 +826,10 @@ async function checar(quien, d, req) {
       const cerca = cercana(mias, ubic);
       const anotado = { t: ahora, tipo, motivo: e.motivo, dist: e.distancia != null ? e.distancia : cerca ? Math.round(cerca.dist) : null, con: texto(e.con, 80), ap: texto(d.equipo, 40) };
       if (c.sucursales.length) anotado.ofi = texto(e.ofi || (cerca ? cerca.oficina.nombre : nombresDe(mias, 'o')), 120);
+      if (e.det) anotado.det = texto(e.det, 160);
       await anotarRechazo(quien.uid, ahora, anotado, ubic);
     }
+    delete e.det;
     delete e.con; // el nombre es solo para Dirección
     throw e;
   }
@@ -845,8 +903,9 @@ async function checar(quien, d, req) {
         dist: dist == null ? null : Math.round(dist), radio: lugar.oficina.radio, ofi: lugar.oficina.id, ofiNombre: lugar.oficina.nombre,
         ubic: ubic ? { lat: ubic.lat, lng: ubic.lng, precision: ubic.precision } : null,
         ip, equipo: aparato ? aparato.h : '', equipoNombre: texto(d.equipo, 40), qr: qr ? { w: qr.w, c: qr.c } : null,
-        pruebas: Object.keys(c.requiere).filter(k => (k === 'qr' ? pideCodigo(c, tipo) : c.requiere[k] && !(k === 'red' && sinWifi))).concat(foto ? 'foto' : []).sort(), cfgV: c.v || 0, reto: rt.n,
+        pruebas: Object.keys(c.requiere).filter(k => (k === 'qr' ? pideCodigo(c, tipo) : c.requiere[k] && !(k === 'red' && sinWifi) && !(pres.alguno && PRESENCIA.includes(k) && !pres.pasaron.includes(k)))).concat(foto ? 'foto' : []).sort(), cfgV: c.v || 0, reto: rt.n,
         ...(sinWifi ? { sinWifi: true } : {}),
+        ...(pres.alguno ? { modo: 'alguno', presencia: pres.pasaron.slice().sort() } : {}),
         foto: foto ? { doc: fotoDoc, h: foto.huella, bytes: foto.bytes, gesto: FOTO.GESTOS[Number(rt.g)], camara: texto(d.camara, 60) } : null
       }
     };
@@ -887,7 +946,7 @@ async function estado(quien) {
   const tel = c.telefonos[quien.uid];
   const mias = oficinasPermitidas(c, quien.uid), conPunto = mias.filter(o => o.punto), exige = reglasDe(c, quien.uid).requiere;
   return Object.assign(base, {
-    checa: !c.excluidos.includes(quien.uid), requiere: exige, comida: c.comida,
+    checa: !c.excluidos.includes(quien.uid), requiere: exige, modoPresencia: c.modoPresencia, candadosPresencia: candadosPresencia({ requiere: exige }), comida: c.comida,
     precisionMax: Math.min(...(conPunto.length ? conPunto : mias).map(o => o.precisionMax)),
     oficinas: c.sucursales.length ? mias.map(o => o.nombre) : [],
     faltaOficina: c.requiere.ubicacion && !conPunto.length, faltaWifi: exige.red && !mias.some(conWifi), faltaNfc: !!exige.nfc && !mias.some(o => conTarjeta(c, o)), laboral: c.dias.includes(l.dia),
@@ -903,7 +962,7 @@ function vistaConfig(c, ip) {
   const vistaRed = r => ({ ip: r.ip, desde: r.desde, pc: r.pc || '', sirve: !esRetransmision(r.ip), coincide: !!ip && !esRetransmision(r.ip) && mismaRed(r.ip, ip) });
   const nombreOfi = id => (oficinasDe(c).find(o => o.id === id) || { nombre: 'una oficina que ya se quitó' }).nombre;
   return {
-    oficina: c.oficina, radio: c.radio, precisionMax: c.precisionMax, requiere: c.requiere, redes: c.redes, horaEntrada: c.horaEntrada,
+    oficina: c.oficina, radio: c.radio, precisionMax: c.precisionMax, requiere: c.requiere, modoPresencia: c.modoPresencia, redes: c.redes, horaEntrada: c.horaEntrada,
     oficinas: oficinasDe(c).map(o => ({ id: o.id, nombre: o.nombre, oficina: o.punto, radio: o.radio, precisionMax: o.precisionMax, redes: o.redes.map(vistaRed), nfc: { activo: conTarjeta(c, o), desde: conTarjeta(c, o) && Number.isFinite(tarjetaDe(c, o.id).desde) ? tarjetaDe(c, o.id).desde : null } })), asignadas: c.asignadas,
     computadoras: c.computadoras.map(p => ({ id: p.id, oficina: p.oficina, equipo: p.equipo, uid: p.uid, por: p.por, desde: p.desde })),
     pcHist: c.pcHist.slice(-30).reverse().map(h => Object.assign({}, h, { nombreOficina: nombreOfi(h.oficina) })),
@@ -1009,17 +1068,21 @@ function validarCambios(d, gente) {
     x.requiere = { ubicacion: r.ubicacion === true, qr: r.qr === true, telefono: r.telefono === true, red: r.red === true };
     if (r.nfc !== undefined) x.requiere.nfc = r.nfc === true;
   }
+  if (d.modoPresencia !== undefined) {
+    if (d.modoPresencia !== 'todos' && d.modoPresencia !== 'alguno') throw falla(400, 'No se entendió cómo se comprueba que está en la oficina. Escoge «Basta con uno» o «Todos a la vez».', 'modo_presencia');
+    x.modoPresencia = d.modoPresencia;
+  }
   const uids = new Set(gente.map(u => u.uid));
   if (d.excluidos !== undefined) x.excluidos = [...new Set((Array.isArray(d.excluidos) ? d.excluidos : []).filter(u => uids.has(u)))];
   if (d.sinWifi !== undefined) x.sinWifi = [...new Set((Array.isArray(d.sinWifi) ? d.sinWifi : []).filter(u => uids.has(u)))];
   if (d.admins !== undefined) x.admins = [...new Set((Array.isArray(d.admins) ? d.admins : []).filter(u => gente.some(g => g.uid === u && g.rol === 'admin')))];
   return x;
 }
-const ETIQUETA_CAMBIO = { tolerancia: 'tolerancia', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', excluidos: 'quién checa', admins: 'quién administra' };
+const ETIQUETA_CAMBIO = { tolerancia: 'tolerancia', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', modoPresencia: 'cómo se comprueba que está en la oficina', excluidos: 'quién checa', admins: 'quién administra' };
 // Qué cambió, para el historial de Dirección
 function cambiosHechos(antes, c, gente) {
   const l = Object.keys(ETIQUETA_CAMBIO).filter(k => F.canon(antes[k]) !== F.canon(c[k])).map(k => ETIQUETA_CAMBIO[k] +
-    (k === 'foto' ? (c.foto ? ' (activada)' : ' (APAGADA)') : k === 'fotoDias' ? ' (' + antes[k] + ' a ' + c[k] + ')' : ''));
+    (k === 'foto' ? (c.foto ? ' (activada)' : ' (APAGADA)') : k === 'fotoDias' ? ' (' + antes[k] + ' a ' + c[k] + ')' : k === 'modoPresencia' ? (c.modoPresencia === 'alguno' ? ' (basta con uno)' : ' (todos a la vez)') : ''));
   const viejas = new Map(oficinasDe(antes).map(o => [o.id, o]));
   oficinasDe(c).forEach(o => {
     const v = viejas.get(o.id);
@@ -1052,13 +1115,24 @@ async function guardarConfig(quien, aplicar) {
     aplicar(c, gente);
     const sinBitacora = x => F.canon(Object.assign({}, x, { bitacora: null }));
     // El código de pantalla no cuenta aquí: a la salida no se pide, y la salida no puede quedar sin ninguna prueba
-    if (!c.requiere.ubicacion && !c.requiere.red) throw falla(400, 'Deja activada la ubicación (o el internet de la oficina). El código de pantalla es solo un extra al llegar: a la salida no se pide.');
+    const alguno = c.modoPresencia === 'alguno';
+    // Al volver de «basta con uno» a «todos», lo prendido se revisa como si se estrenara
+    const antesR = !alguno && antes.modoPresencia === 'alguno' ? Object.assign({}, antes.requiere, { red: false, nfc: false }) : antes.requiere;
+    const redValida = !!c.requiere.red && (hayRedes(c) || (antes.requiere.red && hayGuardadas(c)));
+    const nfcValida = !!c.requiere.nfc && hayNfcEnUso(c, gente);
+    // Con «basta con uno», si hay ubicación o una tarjeta que sirve, lo que falte de wifi o tarjeta ya no deja a nadie sin poder checar
+    const otroPasa = alguno && (!!c.requiere.ubicacion || nfcValida);
+    if (alguno) {
+      if (!c.requiere.ubicacion && !redValida && !nfcValida) throw falla(400, 'Deja prendido al menos un candado que sí funcione: la ubicación, el wifi de la oficina (ya registrado) o la tarjeta NFC (ya creada). Sin uno, nadie podría checar.', 'sin_presencia');
+    }
+    // El código de pantalla no cuenta aquí: a la salida no se pide, y la salida no puede quedar sin ninguna prueba
+    if (!alguno && !c.requiere.ubicacion && !c.requiere.red) throw falla(400, 'Deja activada la ubicación (o el internet de la oficina). El código de pantalla es solo un extra al llegar: a la salida no se pide.');
     // (si ya se exigía y lo guardado resulta ser de Relay o VPN, eso no impide guardar lo demás)
-    if (c.requiere.red && !hayRedes(c) && !(antes.requiere.red && hayGuardadas(c))) throw falla(400, 'Primero registra el wifi de una oficina (botón "Registrar el wifi de esta oficina").');
+    if (!alguno && c.requiere.red && !hayRedes(c) && !(antesR.red && hayGuardadas(c))) throw falla(400, 'Primero registra el wifi de una oficina (botón "Registrar el wifi de esta oficina").');
     // Sin ninguna tarjeta NFC creada (en una oficina con gente) nadie podría checar
-    if (c.requiere.nfc && !antes.requiere.nfc && !hayNfcEnUso(c, gente)) throw falla(400, 'Primero crea la tarjeta NFC de una oficina (botón "Crear la tarjeta"). Sin una tarjeta, nadie podría checar.', 'sin_nfc');
+    if (!alguno && c.requiere.nfc && !antesR.nfc && !hayNfcEnUso(c, gente)) throw falla(400, 'Primero crea la tarjeta NFC de una oficina (botón "Crear la tarjeta"). Sin una tarjeta, nadie podría checar.', 'sin_nfc');
     // Al empezar a exigirlo, ninguna oficina con gente puede quedar sin wifi registrado
-    const faltan = c.requiere.red && !antes.requiere.red ? sinWifiEnUso(c, gente) : [];
+    const faltan = c.requiere.red && !antesR.red && !otroPasa ? sinWifiEnUso(c, gente) : [];
     if (faltan.length) throw falla(400, 'Antes de exigir el wifi, registra el de ' + nombresDe(faltan) + '. Si no, quien checa ahí no podría checar.');
     if (!c.admins.includes(quien.uid)) c.admins = c.admins.concat(quien.uid); // nadie se puede dejar fuera a sí mismo
     c.quitado = { punto: !!(c.quitado.punto || (antes.oficina && !c.oficina)), red: !!(c.quitado.red || antes.redes.some(r => !c.redes.some(x => x.ip === r.ip))) };
@@ -1071,7 +1145,7 @@ async function guardarConfig(quien, aplicar) {
       throw falla(400, 'Sin la ubicación, quien está «sin candado de wifi» se quedaría sin ninguna prueba de dónde checa. Deja activada la ubicación o quita primero esa marca a ' + enLista(libres.map(u => u.nombre)) + '.');
     }
     // Volver a pedirle el wifi a alguien cuya oficina no tiene uno lo dejaría sin poder checar
-    const varado = c.requiere.red && gente.find(u => antes.sinWifi.includes(u.uid) && !c.sinWifi.includes(u.uid) && !c.excluidos.includes(u.uid) && !oficinasPermitidas(c, u.uid).some(conWifi));
+    const varado = c.requiere.red && !otroPasa && gente.find(u => antes.sinWifi.includes(u.uid) && !c.sinWifi.includes(u.uid) && !c.excluidos.includes(u.uid) && !oficinasPermitidas(c, u.uid).some(conWifi));
     if (varado) throw falla(400, 'Antes de volver a pedirle el wifi a ' + varado.nombre + ', registra el de ' + nombresDe(oficinasPermitidas(c, varado.uid), 'o') + '.');
     c.sinWifiDe = Object.fromEntries(c.sinWifi.map(u => [u, antes.sinWifi.includes(u) && c.sinWifiDe[u] ? c.sinWifiDe[u] : { por: quien.nombre, t: ahora }]));
     const quitados = nueva ? [] : antes.admins.filter(u => !c.admins.includes(u));
@@ -1579,14 +1653,14 @@ async function adminReporte(quien, d) {
         sinWifi: suyos.some(r => r.sinWifi), propio: suyos.some(r => r.manual && r.por === r.uid),
         manual: suyos.some(r => r.manual), alterado: malos.length > 0, justificante: e.justificante ? e.justificante.motivo : '',
         sospechas: [...new Set(suyos.reduce((a, r) => a.concat(r.sosp || []), []))],
-        registros: suyos.map(r => Object.assign(resumenReg(r), { sinWifi: !!r.sinWifi, propio: !!r.manual && r.por === r.uid, oficina: oficinaDe(r), dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '' }))
+        registros: suyos.map(r => Object.assign(resumenReg(r), { sinWifi: !!r.sinWifi, propio: !!r.manual && r.por === r.uid, oficina: oficinaDe(r), dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '', ...(r.presencia ? { presencia: r.presencia.map(k => texto(k, 12)) } : {}) }))
           .concat(malos.map(r => ({ tipo: tipoConocido(r.tipo), hora: texto(r.hora, 8), alterado: true, sosp: [] })))
       });
     });
     return { fecha: f, laboral, filas };
   });
   const rechazos = [];
-  fichas.forEach((p, i) => (p.rech || []).forEach(r => { const f = local(r.t).fecha; if (f >= desde && f <= hasta) rechazos.push({ uid: gente[i].uid, nombre: gente[i].nombre, fecha: f, hora: local(r.t).hora, t: r.t, tipo: r.tipo, motivo: r.motivo, dist: r.dist, con: texto(r.con, 80), ofi: texto(r.ofi, 120), ap: texto(r.ap, 40) }); }));
+  fichas.forEach((p, i) => (p.rech || []).forEach(r => { const f = local(r.t).fecha; if (f >= desde && f <= hasta) rechazos.push({ uid: gente[i].uid, nombre: gente[i].nombre, fecha: f, hora: local(r.t).hora, t: r.t, tipo: r.tipo, motivo: r.motivo, dist: r.dist, con: texto(r.con, 80), ofi: texto(r.ofi, 120), ap: texto(r.ap, 40), ...(r.det ? { det: texto(r.det, 160) } : {}) }); }));
   rechazos.sort((a, b) => b.t - a.t);
   // Aunque ya se haya quitado la otra oficina, en esas fechas se sigue viendo dónde fue cada registro
   const varias = oficinas.length > 1 || porDia.some(x => x.registros.some(r => r.ofi && r.ofi !== PRINCIPAL));

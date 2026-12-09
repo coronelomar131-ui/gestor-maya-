@@ -13,7 +13,7 @@ const aviso = (m, t) => window.toast && window.toast(String(m).replace(/</g, '�
 
 const NOMBRE = { entrada: 'Entrada', comida_sale: 'Salida a comer', comida_regresa: 'Regreso de comer', salida: 'Salida', justificante: 'Justificante' };
 const SITUACION = { a_tiempo: ['A tiempo', 'bien'], retardo: ['Retardo', 'ojo'], falta: ['No ha llegado', 'mal'], por_llegar: ['Por llegar', ''], justificado: ['Justificado', ''], descanso: ['Descanso', ''], sin_entrada: ['Sin entrada', 'ojo'] };
-const MOTIVOS = { sin_foto: 'Sin foto', foto: 'Foto no válida', reto: 'Foto o solicitud caducada o ya usada', aviso: 'No aceptó el aviso de la foto', lejos: 'Intentó checar lejos de la oficina', precision: 'GPS impreciso', ubicacion_vieja: 'Ubicación vieja', sin_ubicacion: 'Sin ubicación', otro_telefono: 'Con otro teléfono', sin_telefono: 'Teléfono no identificado', red: 'Fuera del wifi de su oficina', sin_red: 'Falta registrar el wifi de su oficina', codigo: 'Código de pantalla equivocado o caducado', sin_codigo: 'Sin código de pantalla', telefono_ajeno: 'Con el teléfono de otra persona', muchas_fotos: 'Mandó demasiadas fotos en el día', relay: 'Su aparato escondía el internet (Relay privado o VPN)', sin_oficina: 'Falta registrar la ubicación de su oficina', permiso_ubicacion: 'No dio permiso de ubicación', permiso_camara: 'No dio permiso de cámara', sin_camara: 'No le funcionó la cámara', nfc: 'Sin tarjeta NFC o tarjeta no válida', sin_nfc: 'Falta crear la tarjeta NFC de su oficina' };
+const MOTIVOS = { sin_foto: 'Sin foto', foto: 'Foto no válida', reto: 'Foto o solicitud caducada o ya usada', aviso: 'No aceptó el aviso de la foto', lejos: 'Intentó checar lejos de la oficina', precision: 'GPS impreciso', ubicacion_vieja: 'Ubicación vieja', sin_ubicacion: 'Sin ubicación', otro_telefono: 'Con otro teléfono', sin_telefono: 'Teléfono no identificado', red: 'Fuera del wifi de su oficina', sin_red: 'Falta registrar el wifi de su oficina', codigo: 'Código de pantalla equivocado o caducado', sin_codigo: 'Sin código de pantalla', telefono_ajeno: 'Con el teléfono de otra persona', muchas_fotos: 'Mandó demasiadas fotos en el día', relay: 'Su aparato escondía el internet (Relay privado o VPN)', sin_oficina: 'Falta registrar la ubicación de su oficina', permiso_ubicacion: 'No dio permiso de ubicación', permiso_camara: 'No dio permiso de cámara', sin_camara: 'No le funcionó la cámara', nfc: 'Sin tarjeta NFC o tarjeta no válida', sin_nfc: 'Falta crear la tarjeta NFC de su oficina', presencia: 'Ningún candado de presencia coincidió' };
 const DIAS = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']];
 const ZONA = 'America/Mexico_City';
 
@@ -58,6 +58,29 @@ function tarjetaActual() {
   if (!v && tarjetaNfc) olvidarNfc();
   return v;
 }
+// ── Modo "Basta con uno": ubicación, wifi o tarjeta NFC (lo que esté prendido); con cualquiera que coincida se puede checar ──
+const NOMBRE_PRESENCIA = { ubicacion: 'ubicación', red: 'wifi', wifi: 'wifi', nfc: 'tarjeta NFC' };
+function candadosPresencia(e) {
+  if (e && Array.isArray(e.candadosPresencia)) return e.candadosPresencia.filter(c => c === 'ubicacion' || c === 'red' || c === 'nfc');
+  const r = (e && e.requiere) || {};
+  return ['ubicacion', 'red', 'nfc'].filter(c => r[c]);
+}
+// Los que de verdad le sirven (a un candado sin ubicación, wifi o tarjeta registrados no se le puede pedir nada)
+const usablesMio = e => candadosPresencia(e).filter(k => !(k === 'ubicacion' && e.faltaOficina) && !(k === 'red' && e.faltaWifi) && !(k === 'nfc' && e.faltaNfc));
+// "Basta con uno" solo cambia algo cuando a esa persona le aplican dos o más candados de presencia
+const presenciaAlguno = e => !!e && e.modoPresencia === 'alguno' && candadosPresencia(e).length >= 2;
+function textoBasta(lista) {
+  const f = { ubicacion: 'estar en la oficina (ubicación)', red: 'estar en su wifi', nfc: 'acercar el celular a la tarjeta NFC' };
+  const l = lista.map(c => f[c]).filter(Boolean);
+  return 'Basta con una: ' + (l.length > 1 ? l.slice(0, -1).join(', ') + ' o ' + l[l.length - 1] : l.join(''));
+}
+// "ubicacion=lejos, red=red" -> "ubicación: Intentó checar lejos de la oficina; wifi: Fuera del wifi de su oficina"
+function detallePresencia(det) {
+  return String(det || '').split(',').map(p => p.trim().split('=')).filter(p => p.length === 2 && NOMBRE_PRESENCIA[p[0]])
+    .map(([c, m]) => NOMBRE_PRESENCIA[c] + ': ' + (MOTIVOS[m] || m)).join('; ');
+}
+// Espera la ubicación solo un rato (ms); si no llega, sigue sin ella. Nunca rechaza
+const conTope = (promesa, ms) => Promise.race([promesa.then(u => u, () => null), new Promise(ok => setTimeout(() => ok(null), ms))]);
 // Android con Chrome puede leer y escribir tarjetas desde la página; iPhone no (ahí se abre sola al acercarla)
 const hayNdef = () => typeof window !== 'undefined' && 'NDEFReader' in window && window.isSecureContext !== false;
 try {
@@ -602,6 +625,7 @@ function htmlMio() {
   const s = siguiente();
   const olvido = olvidoReciente();
   const exige = est.requiere || {};
+  const alguno = presenciaAlguno(est) && usablesMio(est).length > 0;
   const botonesHoy = [s.principal].concat(s.otros).filter(Boolean);
   const campoCodigo = botonesHoy.some(t => pideCodigo(exige, t));
   const registrados = (est.registros || []).map(r => `<li><b>${esc(r.hora)}</b> ${esc(NOMBRE[r.tipo])}${r.manual ? ' <em class="chk-etq">manual</em>' : ''}</li>`).join('');
@@ -611,9 +635,9 @@ function htmlMio() {
       ${registrados ? `<ul class="chk-hoy">${registrados}</ul>` : '<p class="chk-suave">Hoy todavía no checas.</p>'}
       ${olvido ? `<p class="chk-aviso">El ${esc(fechaCorta(olvido))} no checaste salida. Si trabajaste, pide a Dirección una corrección.</p>` : ''}
       ${(est.oficinas || []).length ? `<p class="chk-suave">${est.oficinas.length > 1 ? 'Puedes checar en: ' : 'Tu oficina: '}<b>${esc(est.oficinas.join(', '))}</b></p>` : ''}
-      ${est.faltaOficina ? '<p class="chk-aviso">Dirección todavía no registra la ubicación de tu oficina.</p>' : ''}
-      ${est.faltaWifi ? '<p class="chk-aviso">Dirección todavía no registra el wifi de tu oficina.</p>' : ''}
-      ${exige.nfc ? htmlNfcMio() : ''}
+      ${est.faltaOficina && !alguno ? '<p class="chk-aviso">Dirección todavía no registra la ubicación de tu oficina.</p>' : ''}
+      ${est.faltaWifi && !alguno ? '<p class="chk-aviso">Dirección todavía no registra el wifi de tu oficina.</p>' : ''}
+      ${alguno ? htmlBasta() : exige.nfc ? htmlNfcMio() : ''}
       ${campoCodigo ? `<label class="chk-codigo">Código de la pantalla de la oficina${botonesHoy.includes('salida') ? ' (para la salida no se pide)' : ''}
         <input type="text" id="chk-codigo" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000 000" value="${esc(codigo)}"></label>` : ''}
       ${s.principal ? `<button type="button" class="chk-boton ${s.principal === 'salida' ? 'salida' : ''}${trabajando ? ' mk-ocupado' : ''}" data-checar="${s.principal}"${trabajando ? ' disabled aria-busy="true"' : ''}>${icono(s.principal === 'salida' ? 'log-out' : 'clock', 30)}<span>${TEXTO_BOTON[s.principal]}</span></button>`
@@ -623,7 +647,7 @@ function htmlMio() {
       ${htmlPasos(mensaje && mensaje.ayuda)}
       <button type="button" class="btn btn-secondary chk-probar${trabajando ? ' mk-ocupado' : ''}" data-chk="probar"${trabajando ? ' disabled aria-busy="true"' : ''}>${icono('circle-check', 18)} Probar mi conexión</button>
       ${est.foto && ENTRADA_O_SALIDA(s.principal) ? '<p class="chk-suave">Se va a abrir la cámara para una foto con un gesto.</p>' : ''}
-      <p class="chk-privacidad">${est.foto ? icono('camera', 14) + ' La foto de tu entrada y salida solo la ve Dirección y se borra después de ' + Number(est.fotoDias) + ' días. <button type="button" class="chk-enlace" data-chk="aviso">Ver aviso</button><br>' : ''}${exige.ubicacion ? icono('map-pin', 14) + ' Tu ubicación se pide solo en el momento de checar, para comprobar que estás en la oficina. No se te sigue.' : 'No se pide tu ubicación.'}
+      <p class="chk-privacidad">${est.foto ? icono('camera', 14) + ' La foto de tu entrada y salida solo la ve Dirección y se borra después de ' + Number(est.fotoDias) + ' días. <button type="button" class="chk-enlace" data-chk="aviso">Ver aviso</button><br>' : ''}${exige.ubicacion ? icono('map-pin', 14) + ' Tu ubicación se pide solo en el momento de checar, para comprobar que estás en la oficina. No se te sigue.' + (alguno && candadosPresencia(est).includes('nfc') ? ' Si ya leíste la tarjeta NFC, no se espera la ubicación.' : '') : 'No se pide tu ubicación.'}
         ${exige.telefono ? (est.telefono ? '<br>Tu teléfono ligado: ' + esc(est.telefono.equipo) + '. Si cambias de teléfono, pide a Dirección que lo libere.' : '<br>El primer teléfono con el que cheques queda ligado a ti: hazlo desde el tuyo, sin modo incógnito.') : ''}</p>
     </section>${htmlHistorial()}`;
 }
@@ -637,6 +661,17 @@ function htmlNfcMio() {
   return `<div class="chk-nfc" role="status"><b>Acerca tu celular a la tarjeta NFC de la oficina</b>
     <span>${ES_IPHONE ? 'Toca con la parte de arriba de tu iPhone la tarjeta (iPhone XS o más nuevo) y abre el aviso que sale. No hace falta instalar nada.' : 'Prende el NFC de tu celular (en Ajustes) y toca la tarjeta con la parte de atrás.'} Luego toca el botón de checar.</span>
     ${hayNdef() ? '<button type="button" class="btn btn-secondary" data-chk="leernfc">Leer tarjeta</button>' : ''}</div>`;
+}
+// Modo "Basta con uno": no se dice qué candado falta, se dicen las formas de checar
+function htmlBasta() {
+  const lista = usablesMio(est), hay = !!tarjetaActual();
+  nfcPintado = hay;
+  const conNfc = lista.includes('nfc');
+  if (conNfc && hay) return `<p class="chk-nfc bien" role="status">${icono('circle-check', 18)} <b>Tarjeta leída</b> <span>Ya puedes checar: con la tarjeta no hace falta esperar la ubicación.</span></p>`;
+  return `<div class="chk-nfc" role="status"><b>${esc(textoBasta(lista))}</b>
+    ${conNfc ? `<span>${ES_IPHONE ? 'Con tarjeta: toca con la parte de arriba de tu iPhone la tarjeta (iPhone XS o más nuevo) y abre el aviso que sale.' : 'Con tarjeta: prende el NFC de tu celular y toca la tarjeta con la parte de atrás.'}</span>` : ''}
+    <span>Luego toca el botón de checar.</span>
+    ${conNfc && hayNdef() ? '<button type="button" class="btn btn-secondary" data-chk="leernfc">Leer tarjeta</button>' : ''}</div>`;
 }
 // Android/Chrome: leer la tarjeta sin salir de esta pantalla
 let leyendoNfc = null;
@@ -678,13 +713,14 @@ function decir(texto, tipo) {
 }
 async function checar(tipo) {
   if (trabajando || !est) return;
-  if (est.requiere && est.requiere.nfc && !tarjetaActual()) {
+  if (est.requiere && est.requiere.nfc && !tarjetaActual() && !presenciaAlguno(est)) {
     mensaje = { tipo: 'mal', texto: est.faltaNfc ? 'Dirección todavía no crea la tarjeta NFC de tu oficina. Avísale.' : 'Acerca tu celular a la tarjeta NFC de la oficina para checar.' };
     return pintar();
   }
   const entrada = (est.registros || []).find(r => r.tipo === 'entrada');
   if (tipo === 'salida' && entrada && ahora() - entrada.t < 60 * 60000 && !await confirmar('Tu entrada fue hace ' + Math.max(1, Math.round((ahora() - entrada.t) / 60000)) + ' min. ¿Seguro que ya sales?')) return;
   const exige = est.requiere || {};
+  const alguno = presenciaAlguno(est); // con "basta con uno" la ubicación ayuda pero no es indispensable
   const campo = $('#chk-codigo', mod);
   const conCodigo = pideCodigo(exige, tipo);
   const cod = conCodigo && campo ? campo.value.replace(/\D/g, '') : '';
@@ -694,6 +730,7 @@ async function checar(tipo) {
   const quien = sesionUid();
   let flujo = null;
   const cancelado = () => { mensaje = { tipo: '', texto: 'No se checó nada.' }; };
+  let errGps = null; // por qué falló el GPS (se agrega al aviso si ningún candado de presencia pasó)
   try {
     const conFoto = est.foto && ENTRADA_O_SALIDA(tipo);
     const avisar = async () => {
@@ -713,19 +750,28 @@ async function checar(tipo) {
     if (r1.foto && !(await avisar())) return cancelado();
     if (r1.foto && !flujo) { decir('Abriendo la cámara…'); flujo = await abrirCamara(); }
     // La ubicación se va buscando mientras te tomas la foto
-    const buscando = exige.ubicacion ? pedirUbicacion(est.precisionMax) : null;
+    let buscando = exige.ubicacion ? pedirUbicacion(est.precisionMax) : null;
     if (buscando) buscando.catch(() => {});
+    // En "basta con uno" un GPS que falla no corta la foto ni la checada: el servidor decide si otro candado pasa
+    const buscandoSuave = buscando && alguno ? buscando.then(u => u, e => { errGps = e; return null; }) : null;
     let foto = '', camara = '';
     if (r1.foto) {
       decir('Toma tu foto…');
       const pista = flujo.getVideoTracks()[0];
       camara = String((pista && pista.label) || '').slice(0, 60);
-      foto = await tomarFoto(flujo, r1.gesto, tipo, r1.vence, buscando);
+      foto = await tomarFoto(flujo, r1.gesto, tipo, r1.vence, buscandoSuave || buscando);
       if (!foto) return cancelado();
     }
     parar(flujo);
     let ubicacion = null;
-    if (buscando) {
+    if (buscando && alguno) {
+      // Con tarjeta leída no se espera el GPS: se manda si ya llegó (o llega en unos segundos)
+      const conTarjeta = !!tarjetaActual();
+      decir(conTarjeta ? 'Registrando…' : 'Revisando tu ubicación…');
+      let u = await (conTarjeta ? conTope(buscandoSuave, 3000) : buscandoSuave);
+      if (u && Date.now() - u.tomada > 40000) u = conTarjeta ? null : await conTope(pedirUbicacion(est.precisionMax), 25000);
+      if (u) ubicacion = { lat: u.lat, lng: u.lng, precision: u.precision, edad: Math.max(0, Date.now() - u.tomada) };
+    } else if (buscando) {
       decir('Revisando tu ubicación…');
       let u = await buscando;
       // Si te tardaste con la foto, se pide una ubicación fresca
@@ -763,11 +809,12 @@ async function checar(tipo) {
   } catch (e) {
     trabajando = false;
     mensaje = { tipo: 'mal', texto: e.message, ayuda: ayudaPara(e.motivo, e.message) };
+    if (e.motivo === 'presencia' && errGps && errGps.message) { mensaje.texto = e.message + ' Sobre la ubicación: ' + errGps.message; if (!mensaje.ayuda) mensaje.ayuda = ayudaPara(errGps.motivo, errGps.message); }
     // Sin permiso de ubicación o cámara no se llegó al servidor: se le avisa para que Dirección sepa quién no pudo
     if (!e.status && ['permiso_ubicacion', 'sin_ubicacion', 'permiso_camara', 'sin_camara'].includes(e.motivo)) api({ accion: 'falla', tipo, motivo: e.motivo, equipo: nombreAparato() }).catch(() => {});
     // Una tarjeta que ya no vale (la cambiaron) se olvida para que pida leerla de nuevo
     if (e.motivo === 'nfc' && /no es válida/.test(e.message)) olvidarNfc();
-    if (['config', 'orden', 'excluido', 'sin_foto', 'aviso', 'nfc', 'sin_nfc'].includes(e.motivo)) await cargarEstado(true);
+    if (['config', 'orden', 'excluido', 'sin_foto', 'aviso', 'nfc', 'sin_nfc', 'presencia'].includes(e.motivo)) await cargarEstado(true);
   } finally {
     parar(flujo); // la cámara nunca se queda prendida
     trabajando = false;
@@ -778,7 +825,7 @@ async function checar(tipo) {
 // ── Probar mi conexión: revisa cada candado sin tomar foto y sin checar ──
 const CANDADOS = { ubicacion: 'Ubicación', wifi: 'Wifi del trabajo', telefono: 'Teléfono', camara: 'Cámara', nfc: 'Tarjeta NFC' };
 const htmlCandado = x => `<li class="${x.ok === true ? 'bien' : x.ok === false ? 'mal' : ''}" data-candado="${esc(x.id)}"><i aria-hidden="true">${x.ok === true ? '✓' : x.ok === false ? '✗' : '–'}</i>
-  <span><b>${esc(CANDADOS[x.id] || x.id)}: ${x.ok === true ? 'bien' : x.ok === false ? 'falla' : 'no se pide'}</b><span>${esc(x.texto)}</span>${x.hacer ? `<em>Qué hacer: ${esc(x.hacer)}</em>` : ''}</span></li>`;
+  <span><b>${esc(CANDADOS[x.id] || x.id)}: ${x.ok === true ? 'bien' : x.ok === false ? 'falla' : x.opcional ? 'no cumple, pero no hace falta' : 'no se pide'}</b><span>${esc(x.texto)}</span>${x.hacer ? `<em>Qué hacer: ${esc(x.hacer)}</em>` : ''}</span></li>`;
 function probarConexion() {
   if (!est || $('#chk-m-probar')) return;
   const v = ventana('chk-m-probar', 'Probar mi conexión', '<div class="chk-prueba" aria-live="polite"></div>',
@@ -807,13 +854,20 @@ function probarConexion() {
       const r = await api(d);
       if (!abierta) return;
       if (falloUbic) r.candados.filter(x => x.id === 'ubicacion' && x.ok === false).forEach(x => { x.hacer = falloUbic; });
+      // "Basta con uno": un candado de presencia en rojo no estorba si otro ya cumple
+      const res = r.resumen && r.resumen.modo === 'alguno' ? r.resumen : null;
+      const esPresencia = x => x.id === 'ubicacion' || x.id === 'wifi' || x.id === 'nfc';
+      if (res && res.puedes) r.candados.forEach(x => { if (esPresencia(x) && x.ok === false) Object.assign(x, { ok: null, opcional: true, hacer: '' }); });
       const todos = r.candados.concat(camara || { id: 'camara', ok: null, texto: 'No se pide foto.', hacer: '' });
-      const mal = todos.filter(x => x.ok === false);
+      const mal = todos.filter(x => x.ok === false && !(res && !res.puedes && esPresencia(x)));
+      const sinPresencia = !!res && !res.puedes;
       const wifi = r.candados.find(x => x.id === 'wifi');
-      caja.innerHTML = `<p class="chk-mensaje ${mal.length ? 'mal' : 'bien'}">${mal.length ? 'Todavía no puedes checar: revisa lo que está en rojo.' : 'Todo en verde: ya puedes checar.'}</p>
+      const titulo = res ? (sinPresencia || mal.length ? (sinPresencia ? 'Todavía no puedes checar: no cumples ninguno de los candados de presencia.' : res.resultado + ' Pero revisa lo que está en rojo.') : res.resultado + ' Teléfono y cámara también están bien.') : (mal.length ? 'Todavía no puedes checar: revisa lo que está en rojo.' : 'Todo en verde: ya puedes checar.');
+      caja.innerHTML = `<p class="chk-mensaje ${mal.length || sinPresencia ? 'mal' : 'bien'}">${esc(titulo)}</p>
+        ${res ? `<p class="chk-suave">${esc(res.texto)}</p>` : ''}
         ${r.excluido ? '<p class="chk-suave">Dirección marcó que tú no necesitas checar.</p>' : ''}
         <ul class="chk-candados">${todos.map(htmlCandado).join('')}</ul>
-        ${htmlPasos(r.oculto ? (ES_IPHONE ? 'iphone' : 'vpn') : wifi && wifi.ok === false && ES_IPHONE ? 'iphone' : '')}`;
+        ${htmlPasos(r.oculto && !(res && res.puedes) ? (ES_IPHONE ? 'iphone' : 'vpn') : wifi && wifi.ok === false && ES_IPHONE ? 'iphone' : '')}`;
     } catch (e) {
       if (abierta) caja.innerHTML = `<p class="chk-alerta" role="alert">${esc(e.message)}</p>`;
     } finally { corriendo = false; otra.disabled = false; }
@@ -909,6 +963,7 @@ function htmlDetalle(f, varias) {
     ? `<li class="mal">${esc(NOMBRE[r.tipo] || 'Registro')} ${esc(r.hora)}: alterado o falso, no cuenta.</li>`
     : `<li><b>${esc(r.hora)}</b> ${esc(NOMBRE[r.tipo])}${r.sinWifi ? ' <em class="chk-etq ojo">sin wifi</em>' : ''}${r.manual ? ` <em class="chk-etq">manual</em> por ${esc(r.porNombre)}: ${esc(r.motivo)}${r.propio ? ' <em class="chk-etq mal">se lo hizo a sí mismo</em>' : ''}` : (r.dist != null ? ` · a ${r.dist} m` : '') + (varias && r.oficina ? (r.dist != null ? ' de ' : ' · en ') + esc(r.oficina) : '') + (r.precision != null ? ` (GPS ±${Math.round(r.precision)} m)` : '') + (r.equipo ? ' · ' + esc(r.equipo) : '')}
       ${r.gesto ? `<span class="chk-foto-linea">Gesto pedido: <b>${esc(r.gesto)}</b> ${r.foto === 'vencida' ? '<em class="chk-etq">foto ya borrada por antigüedad</em>' : `<button type="button" class="btn btn-sm btn-secondary" data-foto="${esc(r.id)}" data-fecha="${esc(r.fecha)}">${icono('camera', 14)} Ver foto</button>`}</span>` : ''}
+      ${(r.presencia || []).length ? `<small>Comprobó que estaba en la oficina con: ${esc(r.presencia.map(c => NOMBRE_PRESENCIA[c] || c).join(' y '))}</small>` : ''}
       ${r.sosp.map(s => `<small class="chk-sosp">${esc(s)}</small>`).join('')}</li>`);
   return lineas.length ? `<ul class="chk-detalle">${lineas.join('')}</ul>` : '';
 }
@@ -928,10 +983,10 @@ function htmlFila(f, fecha, varias) {
 }
 function htmlRechazos(r) {
   if (!r.rechazos.length) return '';
-  return `<details class="chk-rechazos"><summary>Intentos que no se dejaron pasar (${r.rechazos.length})</summary><ul>${r.rechazos.map(x => `<li><b>${esc(x.nombre)}</b> ${esc(fechaCorta(x.fecha))} ${esc(x.hora)}: ${esc(MOTIVOS[x.motivo] || x.motivo)}${x.motivo === 'lejos' && x.dist != null ? ' (a ' + (x.dist >= 1000 ? (x.dist / 1000).toFixed(1) + ' km' : x.dist + ' m') + (x.ofi ? ' de ' + esc(x.ofi) : '') + ')' : x.ofi ? ' (' + esc(x.ofi) + ')' : ''}${x.con ? ' (ligado a ' + esc(x.con) + ')' : ''}</li>`).join('')}</ul></details>`;
+  return `<details class="chk-rechazos"><summary>Intentos que no se dejaron pasar (${r.rechazos.length})</summary><ul>${r.rechazos.map(x => `<li><b>${esc(x.nombre)}</b> ${esc(fechaCorta(x.fecha))} ${esc(x.hora)}: ${esc(MOTIVOS[x.motivo] || x.motivo)}${x.motivo === 'lejos' && x.dist != null ? ' (a ' + (x.dist >= 1000 ? (x.dist / 1000).toFixed(1) + ' km' : x.dist + ' m') + (x.ofi ? ' de ' + esc(x.ofi) : '') + ')' : x.ofi ? ' (' + esc(x.ofi) + ')' : ''}${x.con ? ' (ligado a ' + esc(x.con) + ')' : ''}${x.motivo === 'presencia' && x.det ? ' [' + esc(detallePresencia(x.det)) + ']' : ''}</li>`).join('')}</ul></details>`;
 }
 // Quién intentó y no pudo, con palabras claras y qué decirle
-const QUE_HACER = { relay: 'Que apague "Limitar rastreo de dirección IP" en la red del trabajo, el Relay privado o su VPN.', red: 'Que se conecte al wifi del trabajo (sin datos).', lejos: 'Solo se puede checar dentro de su oficina.', precision: 'Que active la "ubicación precisa" y se acerque a una ventana.', permiso_ubicacion: 'Que dé permiso de ubicación a su navegador.', sin_ubicacion: 'Que prenda la ubicación (GPS).', permiso_camara: 'Que dé permiso de cámara a su navegador.', sin_camara: 'Si su cámara no sirve, registra su hora con "Corregir".', otro_telefono: 'Si cambió de teléfono, libéralo en Ajustes.', sin_red: 'Registra el wifi de su oficina en Ajustes.', sin_oficina: 'Registra la ubicación de su oficina en Ajustes.', sin_telefono: 'Que no use modo incógnito.', nfc: 'Que acerque su celular a la tarjeta NFC de la oficina.', sin_nfc: 'Crea la tarjeta NFC de su oficina en Ajustes.' };
+const QUE_HACER = { relay: 'Que apague "Limitar rastreo de dirección IP" en la red del trabajo, el Relay privado o su VPN.', red: 'Que se conecte al wifi del trabajo (sin datos).', lejos: 'Solo se puede checar dentro de su oficina.', precision: 'Que active la "ubicación precisa" y se acerque a una ventana.', permiso_ubicacion: 'Que dé permiso de ubicación a su navegador.', sin_ubicacion: 'Que prenda la ubicación (GPS).', permiso_camara: 'Que dé permiso de cámara a su navegador.', sin_camara: 'Si su cámara no sirve, registra su hora con "Corregir".', otro_telefono: 'Si cambió de teléfono, libéralo en Ajustes.', sin_red: 'Registra el wifi de su oficina en Ajustes.', sin_oficina: 'Registra la ubicación de su oficina en Ajustes.', sin_telefono: 'Que no use modo incógnito.', nfc: 'Que acerque su celular a la tarjeta NFC de la oficina.', sin_nfc: 'Crea la tarjeta NFC de su oficina en Ajustes.', presencia: 'Prueba cualquiera: estar en la oficina, en su wifi o acercar el celular a la tarjeta NFC.' };
 function htmlIntentos(r) {
   if (!r.rechazos.length) return '';
   const dia = r.dias[r.dias.length - 1], por = new Map();
@@ -945,6 +1000,7 @@ function htmlIntentos(r) {
     const que = iphone ? 'Si estaba en el wifi: que apague "Limitar rastreo de dirección IP" en esa red de su iPhone.' : QUE_HACER[x.motivo];
     return { despues, html: `<li class="chk-persona"><div><b>${esc(x.nombre)}</b> <em class="chk-etq ${despues ? 'bien' : 'mal'}">${!despues ? 'no ha podido' : suyo.manual ? 'ya quedó capturado' : 'después sí checó'}</em>
       <small>${esc(x.hora)} quiso checar ${esc((NOMBRE[x.tipo] || 'registro').toLowerCase())}: <b>${esc(MOTIVOS[x.motivo] || x.motivo)}</b>${x.motivo === 'lejos' && x.dist != null ? ' (a ' + (x.dist >= 1000 ? (x.dist / 1000).toFixed(1) + ' km' : x.dist + ' m') + ')' : ''}${x.ofi ? ' · ' + esc(x.ofi) : ''}${l.length > 1 ? ' · ' + l.length + ' intentos' : ''}</small>
+      ${x.motivo === 'presencia' && x.det ? `<small>Qué falló: ${esc(detallePresencia(x.det))}</small>` : ''}
       ${!despues && que ? `<small>Qué hacer: ${esc(que)}</small>` : ''}</div></li>` };
   }).sort((a, b) => a.despues - b.despues);
   return `<div class="chk-intentos"><h3>Quién intentó y no pudo</h3><ul class="chk-lista">${filas.map(f => f.html).join('')}</ul></div>`;
@@ -1132,6 +1188,7 @@ function ventanaCorregir(persona, fecha) {
 }
 
 // ── Ajustes ──
+const opcion = (nombre, valor, marcado, titulo, ayuda) => `<label class="chk-casilla"><input type="radio" name="${nombre}" value="${esc(valor)}"${marcado ? ' checked' : ''}><span><b>${esc(titulo)}</b>${ayuda ? `<small>${esc(ayuda)}</small>` : ''}</span></label>`;
 const casilla = (nombre, marcado, titulo, ayuda, valor) => `<label class="chk-casilla"><input type="checkbox" name="${nombre}"${valor != null ? ` value="${esc(valor)}"` : ''}${marcado ? ' checked' : ''}><span><b>${esc(titulo)}</b>${ayuda ? `<small>${esc(ayuda)}</small>` : ''}</span></label>`;
 // En cuáles oficinas puede checar (igual que lo decide el servidor)
 function oficinasDeQuien(c, uid) {
@@ -1200,10 +1257,12 @@ function htmlNfcOficina(o) {
 }
 function htmlOficina(c, o, i) {
   const aqui = checanEn(c, ajustes.equipo, o.id).map(u => u.nombre);
+  const sirven = ['ubicacion', 'red', 'nfc'].filter(k => c.requiere[k] && (k === 'ubicacion' ? o.oficina : k === 'red' ? conWifi(o) : o.nfc && o.nfc.activo));
+  const alguno = c.modoPresencia === 'alguno' && ['ubicacion', 'red', 'nfc'].filter(k => c.requiere[k]).length >= 2 && sirven.length > 0;
   const falta = [c.requiere.ubicacion && !o.oficina ? 'su ubicación' : '', c.requiere.red && !conWifi(o) ? 'su wifi' : '', c.requiere.nfc && !(o.nfc && o.nfc.activo) ? 'su tarjeta NFC' : ''].filter(Boolean).join(' y ');
   return `<section class="table-card chk-caja chk-oficina" data-oficina="${esc(o.id)}">
       <label class="chk-corto">Nombre de la oficina<input type="text" name="of-nombre" maxlength="40" value="${esc(o.nombre)}"></label>
-      ${falta ? `<p class="chk-alerta" role="alert">Falta registrar ${falta}: aquí nadie puede checar${aqui.length ? ' (' + esc(aqui.join(', ')) + ')' : ''}.</p>` : ''}
+      ${falta ? (alguno ? `<p class="chk-aviso">Falta registrar ${falta}: ese candado no sirve aquí, pero se puede checar con los otros que estén prendidos.</p>` : `<p class="chk-alerta" role="alert">Falta registrar ${falta}: aquí nadie puede checar${aqui.length ? ' (' + esc(aqui.join(', ')) + ')' : ''}.</p>`) : ''}
       <p>Ubicación: ${o.oficina ? `registrada, <a href="https://www.google.com/maps?q=${Number(o.oficina.lat)},${Number(o.oficina.lng)}" target="_blank" rel="noopener">ver en el mapa</a>` : '<b>todavía no está registrada.</b>'}</p>
       <button type="button" class="btn btn-primary chk-ancho" data-ubicar="${esc(o.id)}">${icono('map-pin', 16)} Usar mi ubicación actual</button>
       <details class="chk-coord" data-clave="coord|${esc(o.id)}"><summary>${icono('map-pin', 16)} Elegir la ubicación en el mapa (para computadora)</summary>
@@ -1258,6 +1317,7 @@ function htmlAsignar(c, gente, mia) {
 function htmlAjustes() {
   if (!ajustes) return `<section class="table-card chk-caja">${pidiendo.has('ajustes') ? (window.mayaCarga ? window.mayaCarga.html('lista', 4) : '<p class="chk-suave">Cargando…</p>') : ''}${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p><button type="button" class="btn btn-secondary" data-chk="ajustes">Reintentar</button>` : ''}</section>`;
   const c = ajustes.config, gente = ajustes.equipo;
+  const modo = c.modoPresencia === 'alguno' ? 'alguno' : 'todos';
   const roto = ajustes.estadoConfig === 'alterada' || ajustes.estadoConfig === 'borrada';
   const yo = ajustes.yo || {}, bloqueo = yo.bloqueo || '';
   const mia = (uid, html) => (bloqueo && uid === yo.uid ? html.replace(/<input /g, '<input disabled data-fijo ') : html);
@@ -1267,12 +1327,17 @@ function htmlAjustes() {
     ${htmlOficinas(c)}
     <section class="table-card chk-caja"><h3>Qué se exige para checar</h3>
       <p class="chk-suave">Con la ubicación, un teléfono por persona y la foto, cada quien checa entrada y salida solo con su teléfono. Lo demás es opcional.</p>
+      <fieldset class="chk-modo"><legend>Cómo se comprueba que está en la oficina</legend>
+        ${opcion('modoPresencia', 'alguno', modo === 'alguno', 'Basta con uno: ubicación, wifi o tarjeta NFC (lo que tenga prendido)', 'Puede checar si cumple cualquiera. Por ejemplo, con solo acercar el celular a la tarjeta, aunque el GPS no sea preciso.')}
+        ${opcion('modoPresencia', 'todos', modo !== 'alguno', 'Todos los que estén prendidos a la vez', 'Tiene que cumplir a la vez la ubicación, el wifi y la tarjeta que tengas prendidos.')}
+        <p class="chk-suave">Su cuenta, el teléfono ligado, la foto (si está activada) y el código de pantalla (si está activado) se piden siempre, sea cual sea la opción. Si solo hay un candado de presencia prendido, las dos opciones son iguales.</p>
+      </fieldset>
       ${casilla('r-ubicacion', c.requiere.ubicacion, 'Ubicación (GPS)', 'Solo deja checar dentro del radio de su oficina.')}
       ${casilla('r-telefono', c.requiere.telefono, 'Un teléfono por persona', 'El primero queda ligado y no sirve para checar a nadie más; solo Dirección lo libera.')}
-      ${casilla('r-red', c.requiere.red, 'Solo con el wifi de su oficina', 'Opcional. Además de la ubicación, pide estar en el wifi de su oficina, a la entrada y a la salida. Si no lo marcas, con que coincida la ubicación basta. Para activarlo, primero registra el wifi de cada oficina con gente.')}
+      ${casilla('r-red', c.requiere.red, 'Solo con el wifi de su oficina', 'Opcional. Pide estar en el wifi de su oficina, a la entrada y a la salida (junto con la ubicación, o como una forma más de checar si eliges "Basta con uno"). Si no lo marcas, con que coincida la ubicación basta. Para activarlo, primero registra el wifi de cada oficina con gente.')}
       ${casilla('r-qr', c.requiere.qr, 'Código de la pantalla de la oficina (opcional, solo al llegar)', 'Candado extra: al llegar se escribe el código que muestra una computadora o tableta de la oficina. A la salida nunca se pide.')}
       ${casilla('r-nfc', c.requiere.nfc, 'Tarjeta NFC de la oficina (opcional)', 'Candado extra: para checar hay que acercar el celular a una tarjeta NFC pegada en la oficina. Para activarlo, primero crea la tarjeta de una oficina con gente (en el bloque "Tarjeta NFC" de cada oficina).')}
-      ${c.requiere.nfc && (ajustes.faltaNfc || []).length ? `<p class="chk-alerta" role="alert">Falta crear la tarjeta NFC de: <b>${esc(ajustes.faltaNfc.join(', '))}</b>. Ahí nadie puede checar con ese candado.</p>` : ''}
+      ${c.requiere.nfc && (ajustes.faltaNfc || []).length ? (modo === 'alguno' ? `<p class="chk-aviso">Falta crear la tarjeta NFC de: <b>${esc(ajustes.faltaNfc.join(', '))}</b>. Ahí se podrá checar con los otros candados que estén prendidos.</p>` : `<p class="chk-alerta" role="alert">Falta crear la tarjeta NFC de: <b>${esc(ajustes.faltaNfc.join(', '))}</b>. Ahí nadie puede checar con ese candado.</p>`) : ''}
     </section>
     <section class="table-card chk-caja"><h3>Foto al checar</h3>
       ${casilla('foto', c.foto, 'Pedir foto en vivo al checar entrada y salida', 'Se toma en ese momento con un gesto al azar. Sirve para descubrir a quien cheque por otro: revisa las fotos en "Hoy".')}
@@ -1316,6 +1381,7 @@ function leerFormulario() {
     asignadas: Object.fromEntries($$('.chk-asignar', f).map(b => [b.dataset.uid, $('[name="ofi-todas"]', b).checked ? '*' : $$('[name="ofi"]', b).filter(x => x.checked).map(x => x.value)])),
     horaEntrada: v('horaEntrada').value, tolerancia: Number(v('tolerancia').value),
     dias: marcados('dia').map(Number), comida: v('comida').checked, foto: v('foto').checked, fotoDias: Number(v('fotoDias').value),
+    modoPresencia: (($$('[name="modoPresencia"]', f).find(x => x.checked) || {}).value) === 'alguno' ? 'alguno' : 'todos',
     requiere: { ubicacion: v('r-ubicacion').checked, qr: v('r-qr').checked, telefono: v('r-telefono').checked, red: v('r-red').checked, nfc: v('r-nfc').checked },
     excluidos: $$('[name="checa"]', f).filter(x => !x.checked).map(x => x.value), sinWifi: marcados('sinwifi'), admins: marcados('admin')
   };
@@ -1697,7 +1763,7 @@ mod.addEventListener('click', async e => {
     case 'probar': probarConexion(); break;
     case 'agregar': agregarOficina(); break;
     // Solo lo que se cambió aquí: una pantalla abierta desde antes no deshace lo que se hizo en otro aparato
-    case 'guardar': cambiarAjustes({ accion: 'admin_guardar', cambios: ajustes.estadoConfig === 'ok' ? pendientes() : leerFormulario() }, r => 'Ajustes guardados' + ((r.faltaNfc || []).length ? '. Ojo: falta crear la tarjeta NFC de ' + r.faltaNfc.join(', ') + '; ahí nadie podrá checar.' : '')); break;
+    case 'guardar': cambiarAjustes({ accion: 'admin_guardar', cambios: ajustes.estadoConfig === 'ok' ? pendientes() : leerFormulario() }, r => 'Ajustes guardados' + ((r.faltaNfc || []).length ? '. Ojo: falta crear la tarjeta NFC de ' + r.faltaNfc.join(', ') + (r.config && r.config.modoPresencia === 'alguno' ? '; ahí solo se podrá checar con los otros candados que sirvan.' : '; ahí nadie podrá checar.') : '')); break;
     case 'leernfc': leerTarjeta(); break;
     case 'enlace': { const n = await pedirTexto('Nombre de la pantalla (ej. Tableta del mostrador)', 'Pantalla de la oficina'); if (n !== null) cambiarAjustes({ accion: 'admin_kiosco', nombre: n }, 'Enlace creado'); break; }
     default: break;
