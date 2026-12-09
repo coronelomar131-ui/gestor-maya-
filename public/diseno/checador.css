@@ -157,3 +157,10 @@ details.chk-sobre-pc ul.chk-puntos { list-style: disc; padding-left: 18px; }
 .chk-k-error { color: #ffaaac; max-width: 560px; }
 .chk-k-ojo { color: #ffd27a; max-width: 560px; font-size: 13px; }
 .chk-k-ojo:empty, .chk-k-error:empty { display: none; }
+
+/* Mapa para elegir la ubicación de la oficina (se aísla para que sus capas no tapen menús ni ventanas) */
+.chk-mapa { height: 300px; border-radius: 10px; overflow: hidden; isolation: isolate; border: 1px solid var(--border, rgba(255,255,255,.15)); margin: 8px 0; background: #1a2430; }
+.chk-busca { grid-template-columns: 1fr auto; }
+.chk-busca .btn { width: auto; }
+.chk-coord > summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
+@media (max-width: 520px) { .chk-mapa { height: 260px; } }

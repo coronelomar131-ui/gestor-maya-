@@ -1034,8 +1034,14 @@ function htmlOficina(c, o, i) {
       ${falta ? `<p class="chk-alerta" role="alert">Falta registrar ${falta}: aquí nadie puede checar${aqui.length ? ' (' + esc(aqui.join(', ')) + ')' : ''}.</p>` : ''}
       <p>Ubicación: ${o.oficina ? `registrada, <a href="https://www.google.com/maps?q=${Number(o.oficina.lat)},${Number(o.oficina.lng)}" target="_blank" rel="noopener">ver en el mapa</a>` : '<b>todavía no está registrada.</b>'}</p>
       <button type="button" class="btn btn-primary chk-ancho" data-ubicar="${esc(o.id)}">${icono('map-pin', 16)} Usar mi ubicación actual</button>
-      <details class="chk-coord" data-clave="coord|${esc(o.id)}"><summary>¿Estás en una computadora? Pega la ubicación desde Google Maps</summary>
-        <p class="chk-suave">En Google Maps, da clic derecho sobre la oficina: arriba del menú salen dos números (por ejemplo <code>19.4326, -99.1332</code>). Dale clic para copiarlos, pégalos aquí y toca el botón.</p>
+      <details class="chk-coord" data-clave="coord|${esc(o.id)}"><summary>${icono('map-pin', 16)} Elegir la ubicación en el mapa (para computadora)</summary>
+        <p class="chk-suave">Busca la dirección, acércate y <b>toca el lugar exacto</b> de la oficina. El círculo es hasta dónde se puede checar (el radio de abajo).</p>
+        <div class="chk-dos chk-busca"><label>Dirección o colonia<input type="search" autocomplete="off" data-mapa-buscar placeholder="Ej. Av. Juárez 100, Puebla"></label>
+        <button type="button" class="btn btn-secondary" data-mapa-ir="${esc(o.id)}">Buscar</button></div>
+        <div class="chk-mapa" data-mapa role="application" aria-label="Mapa para elegir la ubicación de la oficina"></div>
+        <p class="chk-suave" data-mapa-info>Cargando el mapa…</p>
+        <button type="button" class="btn btn-primary chk-ancho" data-mapa-guardar="${esc(o.id)}" disabled>Guardar el punto elegido</button>
+        <p class="chk-suave">¿Prefieres pegar números? En Google Maps da clic derecho sobre la oficina y toca los dos números de arriba (por ejemplo <code>19.4326, -99.1332</code>).</p>
         <div class="chk-dos"><label>Coordenadas<input type="text" inputmode="decimal" autocomplete="off" data-coord-campo placeholder="19.4326, -99.1332"></label></div>
         <button type="button" class="btn btn-secondary chk-ancho" data-coord="${esc(o.id)}">Guardar estas coordenadas</button>
       </details>
@@ -1208,21 +1214,107 @@ async function usarAqui(id) {
   finally { buscandoOficina = false; }
 }
 async function ponerCoordenadas(id) {
+  const caja = $$('.chk-oficina', mod).find(b => b.dataset.oficina === id);
+  const campo = caja && $('[data-coord-campo]', caja);
+  const n = String((campo && campo.value) || '').replace(/[°º]/g, ' ').match(/-?\d+(?:[.,]\d+)?/g) || [];
+  const lat = Number((n[0] || '').replace(',', '.')), lng = Number((n[1] || '').replace(',', '.'));
+  if (n.length !== 2 || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return mensajeAjustes(id, 'No se entendieron las coordenadas. Deben ser dos números, por ejemplo 19.4326, -99.1332 (en México, el segundo lleva signo menos).', 'mal');
+  return guardarPunto(id, lat, lng);
+}
+async function guardarPunto(id, lat, lng) {
   const o = oficinaGuardada(id);
   if (!o || ocupada(id)) return;
   try {
-    const caja = $$('.chk-oficina', mod).find(b => b.dataset.oficina === id);
-    const campo = caja && $('[data-coord-campo]', caja);
-    const n = String((campo && campo.value) || '').replace(/[°º]/g, ' ').match(/-?\d+(?:[.,]\d+)?/g) || [];
-    const lat = Number((n[0] || '').replace(',', '.')), lng = Number((n[1] || '').replace(',', '.'));
-    if (n.length !== 2 || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw new Error('No se entendieron las coordenadas. Deben ser dos números, por ejemplo 19.4326, -99.1332 (en México, el segundo lleva signo menos).');
     if (lat < 14 || lat > 33 || lng < -119 || lng > -86) throw new Error('Esas coordenadas no caen en México. Revisa que copiaste los dos números completos (el segundo lleva signo menos, por ejemplo -99.1332).');
     const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, { lat, lng }) <= x.radio);
     if (cerca) throw new Error('Ese lugar queda dentro de "' + cerca.nombre + '". Revisa que las coordenadas sean de "' + o.nombre + '".');
     await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat, lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada. Abre "ver en el mapa" para confirmar que es el lugar correcto.', id);
+    delete puntoElegido[id];
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
+// ── Mapa para elegir la ubicación (computadora) ──
+// Leaflet y OpenStreetMap: gratis y sin llaves. Se descargan solo cuando se abre el mapa. Lo que se escribe en "Buscar"
+// se manda a Nominatim (el buscador de OpenStreetMap) y nada más.
+const puntoElegido = {}, mapas = new Map();
+let cargandoMapa = null;
+function cargarMapa() {
+  if (window.L && window.L.map) return Promise.resolve(window.L);
+  if (cargandoMapa) return cargandoMapa;
+  cargandoMapa = new Promise((si, no) => {
+    const css = document.createElement('link');
+    css.rel = 'stylesheet'; css.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css';
+    document.head.appendChild(css);
+    const s = document.createElement('script');
+    const reloj = setTimeout(() => { cargandoMapa = null; s.remove(); no(new Error('tardó')); }, 12000);
+    s.src = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';
+    s.onload = () => { clearTimeout(reloj); window.L ? si(window.L) : (cargandoMapa = null, no(new Error('vacío'))); };
+    s.onerror = () => { clearTimeout(reloj); cargandoMapa = null; s.remove(); no(new Error('sin conexión')); };
+    document.head.appendChild(s);
+  });
+  return cargandoMapa;
+}
+async function iniciarMapa(caja) {
+  const id = caja.dataset.oficina, o = oficinaGuardada(id), div = $('[data-mapa]', caja), info = $('[data-mapa-info]', caja);
+  if (!o || !div || div.dataset.listo) return;
+  div.dataset.listo = '1';
+  let L;
+  try { L = await cargarMapa(); } catch (e) {
+    delete div.dataset.listo;
+    if (info) info.textContent = 'No se pudo cargar el mapa (revisa tu internet). Puedes pegar las coordenadas con el campo de abajo.';
+    return;
+  }
+  if (!div.isConnected) return;
+  try { const viejo = mapas.get(id); if (viejo) viejo.remove(); } catch (e) { /* ya no existía */ }
+  const centro = o.oficina ? [o.oficina.lat, o.oficina.lng] : [23.6, -102.5];
+  const mapa = L.map(div, { center: centro, zoom: o.oficina ? 17 : 5, scrollWheelZoom: true });
+  mapas.set(id, mapa);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(mapa);
+  let marca = null, aro = null;
+  const poner = (lat, lng, nuevo) => {
+    if (marca) { marca.setLatLng([lat, lng]); aro.setLatLng([lat, lng]); aro.setRadius(Number($('[name="of-radio"]', caja).value) || o.radio); return; }
+    aro = L.circle([lat, lng], { radius: Number($('[name="of-radio"]', caja).value) || o.radio, color: '#0e7490', weight: 2, fillOpacity: 0.12 }).addTo(mapa);
+    marca = L.circleMarker([lat, lng], { radius: 8, color: '#fff', weight: 2, fillColor: '#0e7490', fillOpacity: 1 }).addTo(mapa);
+  };
+  if (o.oficina) { poner(o.oficina.lat, o.oficina.lng); if (info) info.textContent = 'Este es el lugar registrado. Para cambiarlo, toca otro punto del mapa.'; }
+  else if (info) info.textContent = 'Busca la dirección o acércate con los botones + y −, y toca el lugar exacto de la oficina.';
+  mapa.on('click', ev => {
+    const lat = Math.round(ev.latlng.lat * 1e6) / 1e6, lng = Math.round(ev.latlng.lng * 1e6) / 1e6;
+    poner(lat, lng, true);
+    puntoElegido[id] = { lat, lng };
+    const g = $('[data-mapa-guardar]', caja);
+    if (g) g.disabled = false;
+    if (info) info.textContent = 'Punto elegido. Si es el lugar correcto, toca "Guardar el punto elegido".';
+  });
+  // El mapa se pintó dentro de un bloque que se acababa de abrir: se le avisa para que acomode sus piezas
+  setTimeout(() => { try { mapa.invalidateSize(); } catch (e) { /* ya se cerró */ } }, 150);
+}
+async function buscarEnMapa(id) {
+  const caja = $$('.chk-oficina', mod).find(b => b.dataset.oficina === id);
+  const mapa = mapas.get(id), campo = caja && $('[data-mapa-buscar]', caja), info = caja && $('[data-mapa-info]', caja);
+  const q = String((campo && campo.value) || '').trim();
+  if (!caja || !info) return;
+  if (!mapa) { info.textContent = 'El mapa todavía no carga. Espera un momento.'; return; }
+  if (q.length < 3) { info.textContent = 'Escribe la dirección o la colonia que quieres buscar.'; return; }
+  info.textContent = 'Buscando…';
+  try {
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=mx&accept-language=es&q=' + encodeURIComponent(q));
+    const l = r.ok ? await r.json() : [];
+    if (!l.length) { info.textContent = 'No encontré ese lugar. Prueba con la colonia y la ciudad, o acércate a mano en el mapa.'; return; }
+    mapa.setView([Number(l[0].lat), Number(l[0].lon)], 17);
+    info.textContent = 'Listo. Ahora toca en el mapa el lugar exacto de la oficina.';
+  } catch (e) { info.textContent = 'No pude buscar (revisa tu internet). Acércate a mano en el mapa.'; }
+}
+// Al abrir el bloque se arma el mapa (el evento "toggle" no sube, por eso se escucha desde arriba)
+mod.addEventListener('toggle', e => {
+  const d = e.target;
+  if (d && d.classList && d.classList.contains('chk-coord') && d.open) iniciarMapa(d.closest('.chk-oficina'));
+}, true);
+mod.addEventListener('keydown', e => {
+  if (e.key !== 'Enter' || !e.target.matches || !e.target.matches('[data-mapa-buscar]')) return;
+  e.preventDefault();
+  buscarEnMapa(e.target.closest('.chk-oficina').dataset.oficina);
+});
 function metrosEntre(a, b) {
   const r = x => x * Math.PI / 180;
   const s = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
@@ -1349,6 +1441,8 @@ mod.addEventListener('click', async e => {
   if (d.liberar) { if (window.confirm('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
   if (d.ubicar) return usarAqui(d.ubicar);
   if (d.coord) return ponerCoordenadas(d.coord);
+  if (d.mapaIr) return buscarEnMapa(d.mapaIr);
+  if (d.mapaGuardar) { const p = puntoElegido[d.mapaGuardar]; return p ? guardarPunto(d.mapaGuardar, p.lat, p.lng) : undefined; }
   if (d.red) return registrarWifi(d.red);
   if (d.quitarRed) return quitarWifi(d.of, d.quitarRed);
   if (d.marcarPc) return marcarPc(d.marcarPc);
