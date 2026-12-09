@@ -1034,6 +1034,11 @@ function htmlOficina(c, o, i) {
       ${falta ? `<p class="chk-alerta" role="alert">Falta registrar ${falta}: aquí nadie puede checar${aqui.length ? ' (' + esc(aqui.join(', ')) + ')' : ''}.</p>` : ''}
       <p>Ubicación: ${o.oficina ? `registrada, <a href="https://www.google.com/maps?q=${Number(o.oficina.lat)},${Number(o.oficina.lng)}" target="_blank" rel="noopener">ver en el mapa</a>` : '<b>todavía no está registrada.</b>'}</p>
       <button type="button" class="btn btn-primary chk-ancho" data-ubicar="${esc(o.id)}">${icono('map-pin', 16)} Usar mi ubicación actual</button>
+      <details class="chk-coord" data-clave="coord|${esc(o.id)}"><summary>¿Estás en una computadora? Pega la ubicación desde Google Maps</summary>
+        <p class="chk-suave">En Google Maps, da clic derecho sobre la oficina: arriba del menú salen dos números (por ejemplo <code>19.4326, -99.1332</code>). Dale clic para copiarlos, pégalos aquí y toca el botón.</p>
+        <div class="chk-dos"><label>Coordenadas<input type="text" inputmode="decimal" autocomplete="off" data-coord-campo placeholder="19.4326, -99.1332"></label></div>
+        <button type="button" class="btn btn-secondary chk-ancho" data-coord="${esc(o.id)}">Guardar estas coordenadas</button>
+      </details>
       ${htmlWifi(o)}
       <button type="button" class="btn btn-secondary chk-ancho" data-red="${esc(o.id)}">Registrar el wifi de esta oficina</button>
       ${htmlPc(c, o)}
@@ -1179,21 +1184,42 @@ function mensajeAjustes(oficina, texto, tipo) {
   if (m) { m.textContent = texto; m.className = 'chk-mensaje ' + (caja ? '' : 'chk-final ') + (tipo || ''); }
 }
 const oficinaGuardada = id => ajustes.config.oficinas.find(o => o.id === id);
-let buscandoOficina = false;
+let buscandoOficina = false, buscandoDesde = 0;
+// Una sola cosa a la vez por pantalla. Si ya hay otra en curso, lo dice (antes no hacía nada y parecía descompuesto)
+function ocupada(id) {
+  if (buscandoOficina && Date.now() - buscandoDesde < 45000) { mensajeAjustes(id, 'Espera un momento: todavía estoy terminando lo anterior.', 'mal'); return true; }
+  buscandoOficina = true; buscandoDesde = Date.now();
+  return false;
+}
 async function usarAqui(id) {
   const o = oficinaGuardada(id);
-  if (!o || buscandoOficina) return;
-  buscandoOficina = true;
+  if (!o || ocupada(id)) return;
   const forma = $('.chk-ajustes', mod);
   mensajeAjustes(id, 'Buscando tu ubicación…');
   try {
     const u = await pedirUbicacion(30);
     if (!forma.isConnected) return;
     mensajeAjustes(id, '');
-    if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). Hazlo con un teléfono, cerca de una ventana o de la puerta.');
+    if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). Hazlo con un teléfono, cerca de una ventana o de la puerta, o pega abajo las coordenadas de Google Maps.');
     const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, u) <= x.radio);
-    if (!window.confirm('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) return;
+    if (!window.confirm('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
     await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat: u.lat, lng: u.lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada', id);
+  } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
+  finally { buscandoOficina = false; }
+}
+async function ponerCoordenadas(id) {
+  const o = oficinaGuardada(id);
+  if (!o || ocupada(id)) return;
+  try {
+    const caja = $$('.chk-oficina', mod).find(b => b.dataset.oficina === id);
+    const campo = caja && $('[data-coord-campo]', caja);
+    const n = String((campo && campo.value) || '').replace(/[°º]/g, ' ').match(/-?\d+(?:[.,]\d+)?/g) || [];
+    const lat = Number((n[0] || '').replace(',', '.')), lng = Number((n[1] || '').replace(',', '.'));
+    if (n.length !== 2 || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw new Error('No se entendieron las coordenadas. Deben ser dos números, por ejemplo 19.4326, -99.1332 (en México, el segundo lleva signo menos).');
+    if (lat < 14 || lat > 33 || lng < -119 || lng > -86) throw new Error('Esas coordenadas no caen en México. Revisa que copiaste los dos números completos (el segundo lleva signo menos, por ejemplo -99.1332).');
+    const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, { lat, lng }) <= x.radio);
+    if (cerca) throw new Error('Ese lugar queda dentro de "' + cerca.nombre + '". Revisa que las coordenadas sean de "' + o.nombre + '".');
+    await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat, lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada. Abre "ver en el mapa" para confirmar que es el lugar correcto.', id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
@@ -1204,8 +1230,7 @@ function metrosEntre(a, b) {
 }
 async function registrarWifi(id) {
   const o = oficinaGuardada(id);
-  if (!o || buscandoOficina) return;
-  buscandoOficina = true;
+  if (!o || ocupada(id)) return;
   const forma = $('.chk-ajustes', mod);
   mensajeAjustes(id, 'Revisando desde qué internet estás conectado…');
   try {
@@ -1222,7 +1247,7 @@ async function registrarWifi(id) {
     const otras = ajustes.config.oficinas.length > 1;
     if (!window.confirm('¿Estás AHORA en "' + o.nombre + '", conectado a SU WIFI (no con los datos del celular)?\n\n'
       + (ES_IPHONE ? 'En iPhone, antes apaga "Limitar rastreo de dirección IP" en esa red.\n\n' : '')
-      + (ajustes.config.requiere.red || !otras ? 'Quien checa aquí solo podrá hacerlo conectado a ese wifi.' : 'El wifi se empezará a exigir cuando todas las oficinas con gente tengan el suyo.'))) return;
+      + (ajustes.config.requiere.red || !otras ? 'Quien checa aquí solo podrá hacerlo conectado a ese wifi.' : 'El wifi se empezará a exigir cuando todas las oficinas con gente tengan el suyo.'))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
     await cambiarAjustes({ accion: 'admin_red', oficina: id, cambios: pendientes() }, r => (r.faltaWifi.length ? 'Wifi de "' + o.nombre + '" guardado. Todavía no se exige: falta registrar el de ' + r.faltaWifi.join(', ') + '.' : 'Wifi de "' + o.nombre + '" registrado: ya se exige para checar'), id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
@@ -1241,8 +1266,7 @@ function quitarWifi(id, ip) {
 }
 async function marcarPc(id) {
   const o = oficinaGuardada(id);
-  if (!o || buscandoOficina) return;
-  buscandoOficina = true;
+  if (!o || ocupada(id)) return;
   const forma = $('.chk-ajustes', mod);
   try {
     if (!window.confirm('¿Esta computadora SIEMPRE se queda en "' + o.nombre + '" y está conectada ahorita a su wifi o cable?\n\nMientras tenga el gestor abierto con tu sesión, actualizará sola el wifi de esa oficina. Quien checa ahí tendrá que estar en ese mismo internet (si el wifi todavía no se exige, empieza a exigirse cuando todas las oficinas con gente tengan el suyo). No la uses si es una laptop que se va a casa.')) return;
@@ -1324,6 +1348,7 @@ mod.addEventListener('click', async e => {
   if (d.corregir !== undefined) return ventanaCorregir(d.corregir, d.fecha);
   if (d.liberar) { if (window.confirm('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
   if (d.ubicar) return usarAqui(d.ubicar);
+  if (d.coord) return ponerCoordenadas(d.coord);
   if (d.red) return registrarWifi(d.red);
   if (d.quitarRed) return quitarWifi(d.of, d.quitarRed);
   if (d.marcarPc) return marcarPc(d.marcarPc);
