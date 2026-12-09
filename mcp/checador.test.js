@@ -320,8 +320,8 @@ test('internet de la oficina', async () => {
   await configurar();
   assert.equal((await pedir('dir', { accion: 'admin_guardar', cambios: { requiere: { ubicacion: false, red: true } } })).status, 400, 'sin red registrada');
   await pedir('dir', { accion: 'admin_red' }, { ip: '201.10.20.30' });
-  // Con solo registrar la red ya queda exigida
-  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: '189.1.1.1' })).c.motivo, 'red');
+  // Registrar la red NO la exige: con que coincida la ubicación se puede checar (Dirección la exige a propósito, abajo)
+  assert.equal((await pedir('dir', { accion: 'admin_config' }, { ip: '201.10.20.30' })).c.config.requiere.red, false);
   await configurar({ requiere: { ubicacion: true, qr: false, telefono: true, red: true } });
   const tel = telefono();
   assert.equal((await checar('ana', tel, 'entrada', {}, { ip: '189.1.1.1' })).c.motivo, 'red');
@@ -927,13 +927,17 @@ const NORTE = { lat: 19.5100000, lng: -99.1300000 }; // a unos 8.6 km de la prim
 const IP1 = '189.200.10.5', IP2 = '201.55.66.77', IPX = '38.1.2.3';
 const enNorte = cambios => enOficina(Object.assign({ lat: NORTE.lat + 0.000002, lng: NORTE.lng + 0.000001 }, cambios));
 const dir = async (accion, datos, ip) => { const r = await pedir('dir', Object.assign({ accion }, datos), { ip: ip || IP1 }); assert.equal(r.status, 200, JSON.stringify(r.c)); return r.c; };
-// Principal + "Oficina de Eli" (cho hace de Eli), cada una con su ubicación y su wifi
-async function dosOficinas({ wifi = true } = {}) {
+// Registrar el wifi NO lo exige: Dirección tiene que activar a propósito "Solo con el wifi de su oficina"
+const REQUIERE_RED = { ubicacion: true, qr: false, telefono: true, red: true };
+const exigirWifi = (extra = {}) => dir('admin_guardar', { cambios: Object.assign({ requiere: Object.assign({}, REQUIERE_RED) }, extra) });
+// Principal + "Oficina de Eli" (cho hace de Eli), cada una con su ubicación y su wifi; con exigir (por defecto si hay wifi), el wifi queda exigido
+async function dosOficinas({ wifi = true, exigir = wifi } = {}) {
   await configurar();
   if (wifi) await dir('admin_red', {}, IP1);
   const id = (await dir('admin_oficina', { agregar: 'Oficina de Eli' })).config.oficinas[1].id;
   await dir('admin_oficina', { oficina: id, punto: NORTE, cambios: { asignadas: { cho: [id] } } });
-  const c = wifi ? (await dir('admin_red', { oficina: id }, IP2)).config : (await dir('admin_config')).config;
+  let c = wifi ? (await dir('admin_red', { oficina: id }, IP2)).config : (await dir('admin_config')).config;
+  if (exigir) c = (await exigirWifi()).config;
   return { id, c };
 }
 
@@ -941,6 +945,7 @@ test('configuración y registros como los guardó la versión anterior: siguen v
   const tel = telefono();
   await configurar();
   await dir('admin_red', {}, IP1);
+  await exigirWifi();
   await checar('ana', tel, 'entrada', {}, { ip: IP1 });
   // Se dejan los documentos tal como eran antes de que hubiera varias oficinas, firmados
   const cfg = comoFirestore(db.col('checador_ajustes').get('general'));
@@ -1091,14 +1096,15 @@ test('registrar el wifi de una oficina no deja a las demás sin poder checar', a
   await configurar();
   const id = (await dir('admin_oficina', { agregar: 'Oficina de Eli' })).config.oficinas[1].id;
   await dir('admin_oficina', { oficina: id, punto: NORTE, cambios: { asignadas: { cho: [id] } } });
-  // Primero se registra la de Eli: la principal (donde están los demás) no tiene wifi, así que todavía no se exige
+  // Primero se registra la de Eli: la principal (donde están los demás) no tiene wifi, así que todavía no se podría exigir
   let r = await dir('admin_red', { oficina: id }, IP2);
-  assert.deepEqual([r.config.requiere.red, r.faltaWifi], [false, ['Oficina principal']]);
+  assert.equal(r.config.requiere.red, false);
   assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IPX })).status, 200);
   const m = await pedir('dir', { accion: 'admin_guardar', cambios: { requiere: { ubicacion: true, qr: false, telefono: true, red: true } } });
   assert.equal(m.status, 400); assert.match(m.c.error, /registra el de Oficina principal/);
   r = await dir('admin_red', {}, IP1);
-  assert.deepEqual([r.config.requiere.red, r.faltaWifi], [true, []]);
+  assert.deepEqual([r.config.requiere.red, r.faltaWifi], [false, []], 'registrar el wifi no lo exige');
+  assert.equal((await exigirWifi()).config.requiere.red, true);
   // Ya exigido: una oficina nueva sin wifi (o sin ubicación) lo dice claro y no se anota como intento de la persona
   const t = (await dir('admin_oficina', { agregar: 'Nueva' })).config.oficinas[2].id;
   await dir('admin_guardar', { cambios: { asignadas: { beto: [t] } } });
@@ -1214,6 +1220,7 @@ test('nunca se registra como wifi una salida de Relay o VPN', async () => {
 test('una de Relay guardada antes: se marca, no cuenta, no estorba para guardar y se puede quitar', async () => {
   await configurar();
   await dir('admin_red', {}, IP1);
+  await exigirWifi();
   const cfg = comoFirestore(guardada());
   delete cfg.firma; delete cfg.computadoras; delete cfg.pcHist;
   cfg.redes = [{ ip: OCULTAS[0], nombre: 'Oficina principal', desde: ahora }];
@@ -1483,6 +1490,7 @@ function segundoAdmin() {
 async function conWifiExigido() {
   await configurar();
   await dir('admin_red', {}, IP1);
+  await exigirWifi();
 }
 
 test('sin candado de wifi: solo a esa persona se le quita el wifi; lo demás se le sigue pidiendo y Dirección lo ve', async () => {
@@ -1692,4 +1700,82 @@ test('con «Todas», estrenar una oficina propia queda marcado', async () => {
   const id = (await dir('admin_oficina', { agregar: 'Otra' })).config.oficinas[1].id;
   const c = (await dir('admin_oficina', { oficina: id, punto: NORTE })).config;
   assert.ok(c.marcas.some(m => m.tipo === 'ojo' && /registró la ubicación de Otra/.test(m.que)));
+});
+
+// ── Con que coincida la ubicación se puede checar: el wifi solo se exige si Dirección lo activa a propósito ──
+test('registrar el wifi de la oficina no lo exige: con la ubicación correcta se checa desde cualquier internet', async () => {
+  await configurar();
+  const c = await dir('admin_red', {}, IP1);
+  assert.equal(c.config.requiere.red, false, 'registrar el wifi no activa "Solo con el wifi de su oficina"');
+  assert.deepEqual(c.config.oficinas[0].redes.map(r => r.ip), [IP1]);
+  assert.deepEqual(c.faltaWifi, []);
+  // Datos del celular u otro wifi (otra IP): con la ubicación dentro del radio pasa
+  const r = await checar('ana', telefono(), 'entrada', {}, { ip: IPX });
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.ok(!registros()[0].pruebas.includes('red'), 'el wifi no se exigió, no cuenta como prueba');
+  assert.equal(registros()[0].sinWifi, undefined, 'y no se marca como "sin wifi"');
+  assert.equal(guardada().requiere.red, false);
+  // La ubicación sigue mandando: lejos del radio no pasa aunque venga por el wifi registrado
+  const lejos = await checar('beto', telefono(), 'entrada', { ubicacion: enOficina({ lat: 20 }) }, { ip: IP1 });
+  assert.deepEqual([lejos.status, lejos.c.motivo], [403, 'lejos']);
+  // Dirección sigue viendo en la pantalla de la persona y en "probar" que el wifi no se pide
+  assert.equal((await pedir('beto', { accion: 'estado' }, { ip: IPX })).c.requiere.red, false);
+  assert.equal((await pedir('beto', { accion: 'probar', ubicacion: enOficina() }, { ip: IPX })).c.candados.find(x => x.id === 'wifi').ok, null);
+});
+
+test('si Dirección activa a propósito el wifi, desde otro internet sí se bloquea; con el registrado pasa', async () => {
+  await configurar();
+  await dir('admin_red', {}, IP1);
+  assert.equal(guardada().requiere.red, false);
+  const g = await exigirWifi();
+  assert.equal(g.config.requiere.red, true);
+  assert.ok(g.config.bitacora.some(b => /wifi/i.test(b.que)), 'queda anotado en la bitácora');
+  const tel = telefono();
+  const r = await checar('ana', tel, 'entrada', {}, { ip: IPX });
+  assert.deepEqual([r.status, r.c.motivo], [403, 'red']);
+  assert.ok(!db.col('checador_dias').get('2026-12-03'), 'rechazado: no se registró nada');
+  assert.equal((await checar('ana', tel, 'entrada', {}, { ip: IP1 })).status, 200);
+  assert.ok(registros()[0].pruebas.includes('red'));
+  // Y se puede volver a soltar: otra vez basta la ubicación
+  await dir('admin_guardar', { cambios: { requiere: { ubicacion: true, qr: false, telefono: true, red: false } } });
+  aLas('18:00');
+  assert.equal((await checar('ana', tel, 'salida', {}, { ip: IPX })).status, 200);
+});
+
+test('con 6 wifis guardados, registrar uno nuevo responde 400 muchas_redes y no borra ninguno', async () => {
+  await configurar();
+  const ips = [1, 2, 3, 4, 5, 6].map(n => '189.50.1.' + n);
+  for (const ip of ips) await dir('admin_red', {}, ip);
+  const lista = async () => (await dir('admin_config')).config.oficinas[0].redes.map(r => r.ip);
+  assert.deepEqual(await lista(), ips);
+  const antes = JSON.stringify(guardada());
+  const r = await pedir('dir', { accion: 'admin_red' }, { ip: '189.50.1.77' });
+  assert.deepEqual([r.status, r.c.motivo], [400, 'muchas_redes']);
+  assert.match(r.c.error, /ya tiene 6 wifis guardados/);
+  assert.deepEqual(await lista(), ips, 'no se borró ni se cambió ninguno');
+  assert.equal(JSON.stringify(guardada()), antes, 'no se escribió nada');
+  // Volver a registrar uno que ya está guardado no cuenta como nuevo
+  assert.equal((await pedir('dir', { accion: 'admin_red' }, { ip: ips[0] })).status, 200);
+  assert.deepEqual(await lista(), ips);
+  // Quitando uno ya cabe el nuevo
+  await dir('admin_red', { quitar: ips[2] }, IP1);
+  assert.equal((await pedir('dir', { accion: 'admin_red' }, { ip: '189.50.1.77' })).status, 200);
+  assert.equal((await lista()).length, 6);
+  // Sin exigirlo en ningún momento
+  assert.equal(guardada().requiere.red, false);
+});
+
+test('marcar la computadora fija tampoco exige el wifi', async () => {
+  await configurar();
+  const pc = telefono();
+  const r = await marcar(pc, 'principal', '189.200.77.1');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.deepEqual(await redesDe(), [['189.200.77.1*']]);
+  assert.equal(r.c.config.requiere.red, false, 'la computadora guarda el wifi, pero no lo vuelve obligatorio');
+  assert.equal(guardada().requiere.red, false);
+  assert.equal((await checar('ana', telefono(), 'entrada', {}, { ip: IPX })).status, 200, 'con la ubicación basta, desde otro internet');
+  // Si Dirección lo exige a propósito, entonces sí
+  await exigirWifi();
+  assert.equal((await checar('beto', telefono(), 'entrada', {}, { ip: IPX })).c.motivo, 'red');
+  assert.equal((await checar('beto', telefono(), 'entrada', {}, { ip: '189.200.77.1' })).status, 200);
 });

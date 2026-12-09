@@ -43,7 +43,7 @@ const conCambios = new WeakSet();
 const VENTANAS = '.modal-overlay, .m-op-dialogo';
 // Ventanas de solo ver: sus casillas y listas no son captura, cerrarlas nunca pregunta
 // (Recibir pieza guarda lo capturado en el teléfono: cerrarla no descarta nada)
-const SOLO_VER = '#modal-ne-preview, #modal-detalles-venta, #modal-vt-foto, #inv-m-ficha, #inv-m-zoom, #rec-m-captura';
+const SOLO_VER = '#modal-ne-preview, #modal-detalles-venta, #modal-vt-foto, #inv-m-ficha, #inv-m-zoom, #rec-m-captura, #chk-m-texto, #chk-m-confirmar, #chk-m-corregir';
 ['input', 'change'].forEach(tipo => document.addEventListener(tipo, e => {
   if (!e.isTrusted || !e.target.closest) return;
   const v = e.target.closest(VENTANAS);

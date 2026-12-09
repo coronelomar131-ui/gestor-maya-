@@ -1096,13 +1096,16 @@ async function adminRed(quien, d, req) {
       if (esRetransmision(ip)) throw falla(400, 'No se guardó: este aparato está escondiendo su internet (Relay privado de iCloud, "Limitar rastreo de dirección IP" o una VPN). Apágalo, conéctate al wifi de ' + o.nombre + ' y vuelve a intentar.', 'relay');
       const otra = oficinasDe(x).find(y => y.id !== id && tieneRed(y, ip));
       if (otra) throw falla(400, 'Ese internet ya está registrado en ' + otra.nombre + ' y una red solo sirve para una oficina. Revisa que estés conectado al wifi de ' + o.nombre + ' (no a otro ni a los datos del celular).', 'red_repetida');
-      if (!tieneRed(o, ip)) ponerEnOficina(x, id, { redes: o.redes.concat({ ip, nombre: o.nombre, desde: reloj() }).slice(-MAX_REDES) });
+      if (!tieneRed(o, ip)) {
+        // Antes se borraba el más viejo sin avisar; ahora Dirección decide cuál quitar
+        if (o.redes.length >= MAX_REDES) throw falla(400, '"' + o.nombre + '" ya tiene ' + MAX_REDES + ' wifis guardados. Quita alguno (el que ya no uses) y vuelve a intentar.', 'muchas_redes');
+        ponerEnOficina(x, id, { redes: o.redes.concat({ ip, nombre: o.nombre, desde: reloj() }) });
+      }
       // Registrado a mano: la computadora fija ya no lo reemplaza
       else if (o.redes.some(r => r.pc && mismaRed(r.ip, ip))) ponerEnOficina(x, id, { redes: o.redes.map(r => (r.pc && mismaRed(r.ip, ip) ? { ip: r.ip, nombre: r.nombre, desde: r.desde } : r)) });
-      // Pedido del dueño: al registrar el wifi del trabajo queda exigido. Con varias oficinas, hasta que todas las que
-      // tienen gente tengan el suyo: así registrar una no deja a las demás sin poder checar
-      faltan = sinWifiEnUso(x, gente);
-      x.requiere.red = seExigia || !faltan.length;
+      // Pedido del dueño: con que coincida la ubicación se puede checar. Registrar el wifi NO lo vuelve obligatorio;
+      // solo se exige si Dirección lo activa a propósito en "Qué se exige para checar"
+      x.requiere.red = seExigia;
     }
   });
   return Object.assign(await respuestaConfig('ok', c, req, quien), { faltaWifi: !d.quitar && !c.requiere.red ? faltan.map(o => o.nombre) : [] });
@@ -1246,7 +1249,7 @@ async function adminPc(quien, d, req) {
     const pc = { id: nuevoId, oficina: id, h: v.aparato.h, uid: quien.uid, por: quien.nombre, equipo: texto(d.equipo, 40) || 'Computadora', desde: v.ahora };
     x.computadoras = x.computadoras.concat(pc);
     ponerRedPc(x, o, nuevoId, v.ip, v.ahora);
-    x.requiere.red = seExigia || !sinWifiEnUso(x, gente).length;
+    x.requiere.red = seExigia;
     anotarPc(x, pc, 'marcada', v.ahora, { texto: quien.nombre + ' la marcó como computadora fija' + ojoPunto(o, v.ubic), ahora: v.ip });
     anotar(x, quien, 'Marcó una computadora fija para ' + o.nombre + ' (' + pc.equipo + ')', v.ahora);
   });

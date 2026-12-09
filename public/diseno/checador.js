@@ -120,21 +120,32 @@ function pedirUbicacion(buena) {
     const fin = () => {
       if (listo) return;
       listo = true;
-      clearTimeout(tope); clearTimeout(corto);
+      clearTimeout(tope); clearTimeout(corto); clearTimeout(duro);
       if (id !== null) navigator.geolocation.clearWatch(id);
       if (mejor) return si({ lat: mejor.coords.latitude, lng: mejor.coords.longitude, precision: mejor.coords.accuracy, edad: Math.max(0, Date.now() - mejor.timestamp), tomada: mejor.timestamp });
       const c = ultimoError && ultimoError.code;
       no(Object.assign(new Error(c === 1 ? 'No diste permiso de ubicación y sin ella no se puede checar. ' + AYUDA_PERMISO
-        : 'Tu teléfono no pudo obtener la ubicación. Prende la ubicación (GPS), acércate a una ventana o a la puerta y vuelve a intentar.'), { motivo: c === 1 ? 'permiso_ubicacion' : 'sin_ubicacion' }));
+        : 'Tu teléfono no pudo obtener la ubicación. Prende la ubicación (GPS), acércate a una ventana o a la puerta y vuelve a intentar. Si te salió un aviso pidiendo permiso, toca Permitir.'), { motivo: c === 1 ? 'permiso_ubicacion' : 'sin_ubicacion' }));
     };
-    const tope = setTimeout(fin, 20000);
-    let corto = null;
+    // El reloj de 20 s corre solo cuando el aviso de permiso ya se contestó (en iPhone puede tardar), con tope duro de 2 min
+    let tope = null, corto = null;
+    const armar = () => { if (!tope && !listo) tope = setTimeout(fin, 20000); };
+    const duro = setTimeout(fin, 120000);
     id = navigator.geolocation.watchPosition(p => {
+      armar();
       if (!mejor || p.coords.accuracy <= mejor.coords.accuracy) mejor = p;
       if (mejor.coords.accuracy <= Math.min(35, buena)) fin();
       else if (mejor.coords.accuracy <= buena && !corto) corto = setTimeout(fin, Math.max(500, 5000 - (Date.now() - t0)));
-    }, e => { ultimoError = e; if (e.code === 1) fin(); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+    }, e => { armar(); ultimoError = e; if (e.code === 1) fin(); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     if (listo) navigator.geolocation.clearWatch(id);
+    try {
+      if (navigator.permissions && navigator.permissions.query) {
+        navigator.permissions.query({ name: 'geolocation' }).then(r => {
+          if (r.state !== 'prompt') armar();
+          else r.onchange = () => { if (r.state !== 'prompt') armar(); };
+        }, armar);
+      } else armar();
+    } catch (x) { armar(); }
   });
 }
 
@@ -1102,7 +1113,7 @@ function htmlOficinas(c) {
       ${oculta ? '<p class="chk-alerta" role="alert">Este aparato está escondiendo su internet (Relay privado o VPN): desde aquí no se puede registrar ningún wifi.</p>' + htmlPasos(ES_IPHONE ? 'iphone' : 'vpn') : ''}
       <button type="button" class="btn btn-secondary chk-ancho" data-chk="probar">${icono('circle-check', 16)} Probar mi conexión</button>
       <p class="chk-suave">La ubicación y el wifi de cada oficina se registran estando físicamente ahí.</p>
-      ${pendiente ? `<p class="chk-aviso">El wifi todavía no se exige. ${sinWifi.length ? 'Falta registrar el de ' + esc(sinWifi.map(o => o.nombre).join(', ')) + '.' : 'Actívalo abajo en "Qué se exige para checar".'}</p>` : ''}
+      
     </section>
     ${c.oficinas.map((o, i) => htmlOficina(c, o, i)).join('')}
     <button type="button" class="btn btn-secondary chk-ancho" data-chk="agregar">${icono('map-pin', 16)} Agregar oficina</button>
@@ -1133,7 +1144,7 @@ function htmlAjustes() {
       <p class="chk-suave">Con la ubicación, un teléfono por persona y la foto, cada quien checa entrada y salida solo con su teléfono. Lo demás es opcional.</p>
       ${casilla('r-ubicacion', c.requiere.ubicacion, 'Ubicación (GPS)', 'Solo deja checar dentro del radio de su oficina.')}
       ${casilla('r-telefono', c.requiere.telefono, 'Un teléfono por persona', 'El primero queda ligado y no sirve para checar a nadie más; solo Dirección lo libera.')}
-      ${casilla('r-red', c.requiere.red, 'Solo con el wifi de su oficina', 'Pide estar en el wifi de su oficina, a la entrada y a la salida. Se activa solo cuando las oficinas con gente ya tienen su wifi registrado.')}
+      ${casilla('r-red', c.requiere.red, 'Solo con el wifi de su oficina', 'Opcional. Además de la ubicación, pide estar en el wifi de su oficina, a la entrada y a la salida. Si no lo marcas, con que coincida la ubicación basta. Para activarlo, primero registra el wifi de cada oficina con gente.')}
       ${casilla('r-qr', c.requiere.qr, 'Código de la pantalla de la oficina (opcional, solo al llegar)', 'Candado extra: al llegar se escribe el código que muestra una computadora o tableta de la oficina. A la salida nunca se pide.')}
     </section>
     <section class="table-card chk-caja"><h3>Foto al checar</h3>
@@ -1201,9 +1212,9 @@ function pendientes() {
 }
 // Guarda y vuelve a pintar con lo que quedó en el servidor. Si falla, lo capturado se queda en pantalla
 async function cambiarAjustes(datos, listo, oficina) {
-  if (pidiendo.has('guardar')) return;
+  if (pidiendo.has('guardar')) return false;
   pidiendo.add('guardar');
-  const botones = $$('.chk-ajustes button', mod);
+  const botones = $$('.chk-ajustes button', mod).filter(b => !b.disabled);
   botones.forEach(b => { b.disabled = true; });
   try {
     ajustes = await api(datos);
@@ -1212,19 +1223,24 @@ async function cambiarAjustes(datos, listo, oficina) {
     aviso(typeof listo === 'function' ? listo(ajustes) : listo, 'success');
     await cargarEstado(true);
     pintar(true);
+    return true;
   } catch (e) {
     pidiendo.delete('guardar');
     errorDir = e.message;
     botones.forEach(b => { b.disabled = false; });
     mensajeAjustes(oficina, e.message, 'mal');
     aviso(e.message, 'error');
+    return false;
   }
 }
 // El mensaje sale junto a la oficina que se estaba tocando; si no, arriba de "Guardar ajustes"
 function mensajeAjustes(oficina, texto, tipo) {
   const caja = oficina && $$('.chk-oficina', mod).find(b => b.dataset.oficina === oficina);
   const m = caja ? $('.chk-mensaje', caja) : $('.chk-ajustes .chk-final', mod);
-  if (m) { m.textContent = texto; m.className = 'chk-mensaje ' + (caja ? '' : 'chk-final ') + (tipo || ''); }
+  if (m) {
+    m.textContent = texto; m.className = 'chk-mensaje ' + (caja ? '' : 'chk-final ') + (tipo || '');
+    if (texto) { try { m.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (x) { /* navegador viejo */ } }
+  }
 }
 const oficinaGuardada = id => ajustes.config.oficinas.find(o => o.id === id);
 let buscandoOficina = false, buscandoDesde = 0;
@@ -1243,9 +1259,9 @@ async function usarAqui(id) {
     const u = await pedirUbicacion(30);
     if (!forma.isConnected) return;
     mensajeAjustes(id, '');
-    if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). Hazlo con un teléfono, cerca de una ventana o de la puerta, o pega abajo las coordenadas de Google Maps.');
+    if (u.precision > 100) throw new Error('El GPS está muy impreciso aquí (±' + Math.round(u.precision) + ' m). ' + (ES_MOVIL ? 'Activa "Ubicación precisa" para tu navegador (Ajustes > Privacidad y seguridad > Localización), sal a un lugar abierto o ' : 'Hazlo con un teléfono, cerca de una ventana o de la puerta, o ') + 'elige el punto en el mapa de abajo.');
     const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, u) <= x.radio);
-    if (!await confirmar('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
+    if (!await confirmar('¿Estás AHORA dentro de "' + o.nombre + '"?\n\nSe registrará el lugar donde estás como su ubicación' + (o.oficina ? ' (reemplaza la anterior)' : '') + '.\nPrecisión del GPS: ±' + Math.round(u.precision) + ' m.' + (cerca ? '\n\nOJO: este lugar queda dentro de "' + cerca.nombre + '". Si no estás en "' + o.nombre + '", cancela.' : ''))) { mensajeAjustes(id, 'Cancelado: no se guardó nada.'); return; }
     await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat: u.lat, lng: u.lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada', id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
@@ -1265,8 +1281,8 @@ async function guardarPunto(id, lat, lng) {
     if (lat < 14 || lat > 33 || lng < -119 || lng > -86) throw new Error('Esas coordenadas no caen en México. Revisa que copiaste los dos números completos (el segundo lleva signo menos, por ejemplo -99.1332).');
     const cerca = ajustes.config.oficinas.find(x => x.id !== id && x.oficina && metrosEntre(x.oficina, { lat, lng }) <= x.radio);
     if (cerca) throw new Error('Ese lugar queda dentro de "' + cerca.nombre + '". Revisa que las coordenadas sean de "' + o.nombre + '".');
-    await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat, lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada. Abre "ver en el mapa" para confirmar que es el lugar correcto.', id);
-    delete puntoElegido[id];
+    const guardado = await cambiarAjustes({ accion: 'admin_oficina', oficina: id, punto: { lat, lng }, cambios: pendientes() }, 'Ubicación de "' + o.nombre + '" registrada. Abre "ver en el mapa" para confirmar que es el lugar correcto.', id);
+    if (guardado) delete puntoElegido[id];
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
@@ -1293,7 +1309,8 @@ function cargarMapa() {
 }
 async function iniciarMapa(caja) {
   const id = caja.dataset.oficina, o = oficinaGuardada(id), div = $('[data-mapa]', caja), info = $('[data-mapa-info]', caja);
-  if (!o || !div || div.dataset.listo) return;
+  if (!o || !div) return;
+  if (div.dataset.listo) { const m = mapas.get(id); if (m) setTimeout(() => { try { m.invalidateSize(); } catch (e) { /* ya no existe */ } }, 100); return; }
   div.dataset.listo = '1';
   let L;
   try { L = await cargarMapa(); } catch (e) {
@@ -1348,9 +1365,12 @@ mod.addEventListener('toggle', e => {
   if (d && d.classList && d.classList.contains('chk-coord') && d.open) iniciarMapa(d.closest('.chk-oficina'));
 }, true);
 mod.addEventListener('keydown', e => {
-  if (e.key !== 'Enter' || !e.target.matches || !e.target.matches('[data-mapa-buscar]')) return;
+  if (e.key !== 'Enter' || !e.target.matches) return;
+  const campo = e.target.matches('[data-mapa-buscar]') ? 'mapa' : e.target.matches('[data-coord-campo]') ? 'coord' : '';
+  if (!campo) return;
   e.preventDefault();
-  buscarEnMapa(e.target.closest('.chk-oficina').dataset.oficina);
+  const id = e.target.closest('.chk-oficina').dataset.oficina;
+  if (campo === 'mapa') buscarEnMapa(id); else ponerCoordenadas(id);
 });
 function metrosEntre(a, b) {
   const r = x => x * Math.PI / 180;
@@ -1376,8 +1396,8 @@ async function registrarWifi(id) {
     const otras = ajustes.config.oficinas.length > 1;
     if (!await confirmar('¿Estás AHORA en "' + o.nombre + '", conectado a SU WIFI (no con los datos del celular)?\n\n'
       + (ES_IPHONE ? 'En iPhone, antes apaga "Limitar rastreo de dirección IP" en esa red.\n\n' : '')
-      + (ajustes.config.requiere.red || !otras ? 'Quien checa aquí solo podrá hacerlo conectado a ese wifi.' : 'El wifi se empezará a exigir cuando todas las oficinas con gente tengan el suyo.'))) { mensajeAjustes(id, 'No se guardó nada: se canceló la confirmación. Si no te salió ninguna ventana, el navegador las está bloqueando: permítelas para este sitio y vuelve a intentar.', 'mal'); return; }
-    await cambiarAjustes({ accion: 'admin_red', oficina: id, cambios: pendientes() }, r => (r.faltaWifi.length ? 'Wifi de "' + o.nombre + '" guardado. Todavía no se exige: falta registrar el de ' + r.faltaWifi.join(', ') + '.' : 'Wifi de "' + o.nombre + '" registrado: ya se exige para checar'), id);
+      + (ajustes.config.requiere.red ? 'Quien checa aquí solo podrá hacerlo conectado a ese wifi.' : 'El wifi no se va a exigir: con que coincida la ubicación se puede checar.'))) { mensajeAjustes(id, 'Cancelado: no se guardó nada.'); return; }
+    await cambiarAjustes({ accion: 'admin_red', oficina: id, cambios: pendientes() }, r => 'Wifi de "' + o.nombre + '" registrado. ' + (r.config.requiere.red ? 'Ya se exige para checar.' : 'No se exige: con que coincida la ubicación se puede checar. Si quieres exigirlo, actívalo abajo en "Qué se exige para checar".'), id);
   } catch (e) { mensajeAjustes(id, e.message, 'mal'); }
   finally { buscandoOficina = false; }
 }
@@ -1479,7 +1499,7 @@ mod.addEventListener('click', async e => {
   if (d.ubicar) return usarAqui(d.ubicar);
   if (d.coord) return ponerCoordenadas(d.coord);
   if (d.mapaIr) return buscarEnMapa(d.mapaIr);
-  if (d.mapaGuardar) { const p = puntoElegido[d.mapaGuardar]; return p ? guardarPunto(d.mapaGuardar, p.lat, p.lng) : undefined; }
+  if (d.mapaGuardar) { const p = puntoElegido[d.mapaGuardar]; return p ? guardarPunto(d.mapaGuardar, p.lat, p.lng) : mensajeAjustes(d.mapaGuardar, 'Toca primero el lugar exacto en el mapa.', 'mal'); }
   if (d.red) return registrarWifi(d.red);
   if (d.quitarRed) return quitarWifi(d.of, d.quitarRed);
   if (d.marcarPc) return marcarPc(d.marcarPc);
