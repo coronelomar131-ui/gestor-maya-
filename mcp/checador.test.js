@@ -6,6 +6,7 @@ process.env.FIREBASE_SERVICE_ACCOUNT = JSON.stringify({ project_id: 'prueba', pr
 const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const fs = require('fs');
 const { usar } = require('./firebase');
 const checador = require('./checador');
 const F = require('./checador-firma');
@@ -77,7 +78,7 @@ const aLas = (hora, fecha = '2026-12-03') => { ahora = Date.parse(fecha + 'T' + 
 beforeEach(() => { db = crearBase(); usar(db); aLas('08:55'); checador.usarReloj(() => ahora); });
 
 async function pedir(uid, datos, opciones = {}) {
-  const req = { method: opciones.metodo || 'POST', headers: Object.assign({ 'x-real-ip': opciones.ip || '189.200.10.5' }, uid ? { authorization: 'Bearer t:' + uid } : {}), body: datos };
+  const req = { method: opciones.metodo || 'POST', headers: Object.assign({ 'x-real-ip': opciones.ip || '189.200.10.5' }, uid ? { authorization: 'Bearer t:' + uid } : {}, opciones.headers || {}), body: datos };
   const res = { cabeceras: {}, setHeader(k, v) { this.cabeceras[k] = v; }, status(s) { this.codigo = s; return this; }, json(j) { this.cuerpo = j; return this; } };
   await manejar(req, res);
   return { status: res.codigo, c: res.cuerpo, cabeceras: res.cabeceras };
@@ -137,7 +138,7 @@ test('sin configurar no se puede checar; los valores iniciales son ubicación y 
   assert.equal(r.c.motivo, 'sin_configurar');
   const g = await pedir('dir', { accion: 'admin_guardar', cambios: { radio: 120 } });
   assert.equal(g.status, 200);
-  assert.deepEqual(g.c.config.requiere, { ubicacion: true, qr: false, telefono: true, red: false });
+  assert.deepEqual(g.c.config.requiere, { ubicacion: true, qr: false, telefono: true, red: false, nfc: false });
   assert.deepEqual(g.c.config.admins, ['dir']);
   assert.equal((await checar('ana', telefono(), 'entrada')).c.motivo, 'sin_oficina');
 });
@@ -297,7 +298,7 @@ test('un código usado no sirve dos veces a la misma persona', async () => {
 
 test('la salida solo depende del teléfono de cada quien: con el código activado nunca se le pide', async () => {
   const inicial = (await configurar()).config.requiere;
-  assert.deepEqual(inicial, { ubicacion: true, qr: false, telefono: true, red: false }, 'sin otro aparato de inicio');
+  assert.deepEqual(inicial, { ubicacion: true, qr: false, telefono: true, red: false, nfc: false }, 'sin otro aparato de inicio');
   await configurar({ comida: true, requiere: { ubicacion: true, qr: true, telefono: true, red: false } });
   const tel = telefono();
   assert.equal((await checar('ana', tel, 'entrada')).c.motivo, 'sin_codigo');
@@ -1191,8 +1192,9 @@ async function latido(llave, id, ip, ubic = enPc(), uid = 'dir') {
 }
 const guardada = () => db.col('checador_ajustes').get('general');
 const redesDe = async () => (await dir('admin_config')).config.oficinas.map(o => o.redes.map(r => r.ip + (r.pc ? '*' : '')));
-async function probar(uid, tel, { ubic = enOficina(), ip = IP1 } = {}) {
+async function probar(uid, tel, { ubic = enOficina(), ip = IP1, nfc } = {}) {
   const d = { accion: 'probar', ubicacion: ubic };
+  if (nfc !== undefined) d.nfc = nfc;
   if (tel) d.aparato = { jwk: tel.jwk, firma: tel.firmar(checador.mensajeFirmado({ reto: 'probar', tipo: 'probar' }, ubic, '')) };
   return pedir(uid, d, { ip });
 }
@@ -1778,4 +1780,321 @@ test('marcar la computadora fija tampoco exige el wifi', async () => {
   await exigirWifi();
   assert.equal((await checar('beto', telefono(), 'entrada', {}, { ip: IPX })).c.motivo, 'red');
   assert.equal((await checar('beto', telefono(), 'entrada', {}, { ip: '189.200.77.1' })).status, 200);
+});
+
+// ── Tarjeta NFC (candado opcional) ──
+const HOST = { 'x-forwarded-host': 'maya.example.mx' };
+const nfcDe = (hacer, extra, uid = 'dir') => pedir(uid, Object.assign({ accion: 'admin_nfc', hacer }, extra), { ip: IP1, headers: HOST });
+const tokenDe = r => r.c.enlaceNfc.split('?nfc=')[1];
+const claveDe = (id = 'principal') => guardada().nfc[id].clave;
+const conToken = tok => ({ cambiar: d => { d.nfc = tok; } });
+const NFC_PIDE = 'Acerca tu celular a la tarjeta NFC de la oficina para checar.';
+const NFC_MALA = 'La tarjeta no es válida o ya fue cambiada. Avisa a Dirección.';
+const activarNfc = (extra = {}) => cambiar('dir', Object.assign({ requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: true } }, extra));
+async function conNfc() {
+  await configurar();
+  const r = await nfcDe('crear');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  const a = await activarNfc();
+  assert.equal(a.status, 200, JSON.stringify(a.c));
+  return tokenDe(r);
+}
+
+test('tarjeta NFC: crear, ver, cambiar y quitar; la clave solo sale ahí y queda en la bitácora sin clave', async () => {
+  assert.equal((await nfcDe('crear')).c.motivo, 'sin_configurar');
+  await configurar();
+  assert.equal((await nfcDe('volar')).status, 400);
+  assert.equal((await nfcDe('crear', { oficina: 'nada' })).status, 400);
+  assert.equal((await nfcDe('ver')).c.motivo, 'nfc_sin_tarjeta');
+  assert.equal((await nfcDe('cambiar')).c.motivo, 'nfc_sin_tarjeta');
+  let r = await nfcDe('crear');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.match(r.c.enlaceNfc, /^https:\/\/maya\.example\.mx\/\?nfc=principal\.[A-Za-z0-9_-]{32}$/);
+  assert.equal(r.c.config.oficinas[0].nfc.activo, true);
+  assert.equal(typeof r.c.config.oficinas[0].nfc.desde, 'number');
+  assert.deepEqual(Object.keys(r.c.config.oficinas[0].nfc).sort(), ['activo', 'desde']);
+  const claves = [claveDe()];
+  assert.equal(tokenDe(r), 'principal.' + claves[0]);
+  assert.equal((await nfcDe('crear')).c.motivo, 'nfc_existe');
+  // Ver: el mismo enlace; siempre https
+  const v = await nfcDe('ver');
+  assert.equal(tokenDe(v), tokenDe(r));
+  const sinHost = await pedir('dir', { accion: 'admin_nfc', hacer: 'ver' }, { ip: IP1 });
+  assert.match(sinHost.c.enlaceNfc, /^https:\/\/[a-z0-9.-]+\/\?nfc=principal\./);
+  const raro = await pedir('dir', { accion: 'admin_nfc', hacer: 'ver' }, { ip: IP1, headers: { 'x-forwarded-host': 'a.mx/evil?x=<' } });
+  assert.match(raro.c.enlaceNfc, /^https:\/\/[a-z0-9.-]+\/\?nfc=principal\./);
+  // Cambiar: clave distinta
+  const n = await nfcDe('cambiar');
+  assert.equal(n.status, 200);
+  claves.push(claveDe());
+  assert.notEqual(claves[0], claves[1]);
+  assert.equal(tokenDe(n), 'principal.' + claves[1]);
+  // Quitar: se borra y ya no hay enlace
+  const q = await nfcDe('quitar');
+  assert.equal(q.status, 200);
+  assert.equal(q.c.enlaceNfc, undefined);
+  assert.equal(q.c.config.oficinas[0].nfc.activo, false);
+  assert.equal(q.c.config.oficinas[0].nfc.desde, null);
+  assert.equal(guardada().nfc.principal, undefined);
+  assert.equal((await nfcDe('quitar')).status, 200, 'quitar otra vez no truena ni cambia nada');
+  assert.equal((await nfcDe('ver')).c.motivo, 'nfc_sin_tarjeta');
+  // Ninguna clave aparece en la configuración que ve Dirección, ni en el historial, ni en el estado de nadie
+  const todo = JSON.stringify([(await dir('admin_config')), (await pedir('ana', { accion: 'estado' })).c, (await pedir('dir', { accion: 'estado' })).c, (await reporte()), guardada().bitacora]);
+  claves.forEach(k => assert.ok(!todo.includes(k), 'la clave no debe aparecer'));
+  const bit = guardada().bitacora.map(b => b.que).join('\n');
+  assert.match(bit, /Creó la tarjeta NFC de Oficina principal/);
+  assert.match(bit, /Vio el enlace de la tarjeta NFC/);
+  assert.match(bit, /Cambió la clave de la tarjeta NFC de Oficina principal \(las tarjetas anteriores ya no sirven\)/);
+  assert.match(bit, /Quitó la tarjeta NFC de Oficina principal/);
+});
+
+test('tarjeta NFC: la clave vista en las respuestas de crear, cambiar y ver no se copia a ninguna otra respuesta ni al historial', async () => {
+  await configurar();
+  const vistas = [];
+  vistas.push(tokenDe(await nfcDe('crear')).split('.')[1]);
+  vistas.push(tokenDe(await nfcDe('cambiar')).split('.')[1]);
+  const resp = [await nfcDe('ver'), await pide('dir', 'admin_config'), await pide('dir', 'admin_kiosco', { nombre: 'x' }), await pide('dir', 'estado'), await activarNfc()];
+  resp.forEach((x, i) => { if (i !== 0) vistas.forEach(k => assert.ok(!JSON.stringify(x.c).includes(k), 'respuesta ' + i)); });
+  vistas.forEach(k => assert.ok(!JSON.stringify(guardada().bitacora).includes(k) && !JSON.stringify(guardada().marcas).includes(k)));
+});
+
+test('tarjeta NFC: solo administradores; nadie más puede crear, cambiar, quitar ni ver', async () => {
+  await configurar();
+  await nfcDe('crear');
+  const antes = JSON.stringify(guardada());
+  for (const hacer of ['crear', 'cambiar', 'quitar', 'ver']) for (const uid of ['ana', 'beto', 'cho']) {
+    const r = await nfcDe(hacer, {}, uid);
+    assert.equal(r.status, 403, hacer + ' ' + uid);
+    assert.equal(r.c.enlaceNfc, undefined);
+  }
+  assert.equal((await pedir(null, { accion: 'admin_nfc', hacer: 'ver' })).status, 401);
+  // Una cuenta con rol admin que no está en la lista de quién administra tampoco
+  segundoAdmin();
+  assert.equal((await nfcDe('ver', {}, 'eli')).status, 403);
+  assert.equal(JSON.stringify(guardada()), antes, 'nada se tocó');
+});
+
+test('tarjeta NFC: no se puede activar sin tarjeta creada; por defecto está apagada; quien no manda el campo no lo cambia', async () => {
+  let c = await configurar();
+  assert.equal(c.config.requiere.nfc, false);
+  assert.equal((await pide('ana', 'estado')).c.requiere.nfc, false);
+  let r = await activarNfc();
+  assert.equal(r.status, 400);
+  assert.match(r.c.error, /Primero crea la tarjeta NFC/);
+  assert.equal(guardada().requiere.nfc, false);
+  await nfcDe('crear');
+  r = await activarNfc();
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(r.c.config.requiere.nfc, true);
+  assert.deepEqual(r.c.faltaNfc, []);
+  assert.equal((await pide('ana', 'estado')).c.requiere.nfc, true);
+  // Una pantalla que guarda "qué se exige" sin mandar nfc no lo apaga por accidente
+  assert.equal((await cambiar('dir', { requiere: { ubicacion: true, qr: false, telefono: true, red: false } })).c.config.requiere.nfc, true);
+  // Apagarlo a propósito sí se puede (y queda en el historial)
+  r = await cambiar('dir', { requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: false } });
+  assert.equal(r.c.config.requiere.nfc, false);
+  assert.equal(r.c.faltaNfc, undefined);
+  assert.match(guardada().bitacora.map(b => b.que).join('\n'), /Cambió: qué se exige para checar/);
+  // Ni en la primera configuración
+  db.col('checador_ajustes').delete('general');
+  db.col('checador_meses').clear();
+  const nuevo = await activarNfc({ oficina: OFICINA });
+  assert.equal(nuevo.status, 400);
+});
+
+test('tarjeta NFC: quitar la única tarjeta apaga el candado (como el wifi) y queda dicho', async () => {
+  await conNfc();
+  assert.equal(guardada().requiere.nfc, true);
+  const r = await nfcDe('quitar');
+  assert.equal(r.status, 200);
+  assert.equal(r.c.config.requiere.nfc, false);
+  assert.equal(guardada().requiere.nfc, false);
+  assert.match(guardada().bitacora.map(b => b.que).join('\n'), /Se apagó el candado de tarjeta NFC/);
+  assert.equal((await checar('ana', telefono(), 'entrada')).status, 200, 'ya nadie necesita la tarjeta');
+});
+
+test('tarjeta NFC: sin tarjeta no se checa; tarjeta mala, de otra oficina o ya cambiada tampoco; la buena sí (entrada y salida)', async () => {
+  const tok = await conNfc();
+  const ana = telefono(), beto = telefono();
+  // Sin token, vacío o raro
+  for (const t of [undefined, '', null]) {
+    const r = await checar('ana', ana, 'entrada', conToken(t));
+    assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_PIDE], String(t));
+  }
+  // Incorrecto: clave cambiada, oficina inventada, formato raro, objeto
+  const clave = tok.split('.')[1];
+  const casi = clave.slice(0, -1) + (clave.slice(-1) === 'A' ? 'B' : 'A');
+  for (const t of ['principal.' + casi, 'zzz.' + clave, clave, 'principal.', 'principal.corta', { a: 1 }, ['principal.' + clave], 'principal.' + clave + 'x', '__proto__.' + clave, 'constructor.' + clave]) {
+    const r = await checar('ana', ana, 'entrada', conToken(t));
+    assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_MALA], JSON.stringify(t));
+    assert.ok(!JSON.stringify(r.c).includes(clave), 'el error no repite la clave');
+  }
+  assert.equal(db.col('checador_dias').get('2026-12-03'), undefined, 'nada se registró');
+  // La buena pasa; la foto y el teléfono se siguen pidiendo igual
+  let r = await checar('ana', ana, 'entrada', conToken(tok));
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.ok(registros()[0].pruebas.includes('nfc'));
+  assert.ok(!JSON.stringify(registros()).includes(clave), 'la clave no se guarda en el registro');
+  // Con espacios alrededor (lo que a veces pega el teléfono) también
+  assert.equal((await checar('beto', beto, 'entrada', conToken('  ' + tok + '\n'))).status, 200);
+  // La salida también la exige
+  aLas('18:00');
+  r = await checar('ana', ana, 'salida', conToken(undefined));
+  assert.deepEqual([r.status, r.c.motivo], [403, 'nfc']);
+  assert.equal((await checar('ana', ana, 'salida', conToken(tok))).status, 200);
+  // Los rechazos se ven en "Hoy" con su motivo y sin la clave
+  const rep = await reporte();
+  const nfc = rep.rechazos.filter(x => x.motivo === 'nfc');
+  assert.ok(nfc.length >= 3);
+  assert.ok(nfc.every(x => x.uid === 'ana' && x.nombre));
+  assert.ok(!JSON.stringify(rep).includes(clave));
+  assert.ok(!JSON.stringify(db.col('checador_personas').get('ana')).includes(clave));
+});
+
+test('tarjeta NFC: cambiar o quitar la clave anula de inmediato la tarjeta que estaba pegada', async () => {
+  const viejo = await conNfc();
+  assert.equal((await checar('ana', telefono(), 'entrada', conToken(viejo))).status, 200);
+  const nuevo = tokenDe(await nfcDe('cambiar'));
+  assert.notEqual(nuevo, viejo);
+  let r = await checar('beto', telefono(), 'entrada', conToken(viejo));
+  assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_MALA]);
+  assert.equal((await checar('beto', telefono(), 'entrada', conToken(nuevo))).status, 200);
+  // Quitar la tarjeta (era la única en una oficina con gente) apaga el candado; si se vuelve a crear, la de antes no sirve
+  await nfcDe('quitar');
+  assert.equal(guardada().nfc.principal, undefined);
+  assert.equal(guardada().requiere.nfc, false);
+  await nfcDe('crear');
+  await activarNfc();
+  for (const t of [viejo, nuevo]) {
+    r = await checar('cho', telefono(), 'entrada', conToken(t));
+    assert.deepEqual([r.status, r.c.motivo], [403, 'nfc']);
+  }
+});
+
+test('tarjeta NFC: la tarjeta de una oficina que no es de la persona no sirve; con varias oficinas cada quien usa la suya', async () => {
+  const { id } = await dosOficinas({ wifi: false });
+  const principal = tokenDe(await nfcDe('crear'));
+  const eli = tokenDe(await nfcDe('crear', { oficina: id }));
+  assert.equal((await activarNfc()).status, 200);
+  assert.equal(eli.split('.')[0], id);
+  const ana = telefono(), cho = telefono();
+  // Ana es de la principal, Eli (cho) de la otra
+  let r = await checar('ana', ana, 'entrada', conToken(eli));
+  assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_MALA]);
+  r = await checar('cho', cho, 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(principal)));
+  assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_MALA]);
+  assert.equal((await checar('cho', cho, 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(eli)))).status, 200);
+  assert.equal((await checar('ana', ana, 'entrada', conToken(principal))).status, 200);
+  // Quien visita ambas puede con cualquiera de las dos
+  await dir('admin_guardar', { cambios: { asignadas: { beto: '*' } } });
+  assert.equal((await checar('beto', telefono(), 'entrada', conToken(principal))).status, 200);
+  // Si la clave de la otra oficina cambia, la de Eli sigue sirviendo a Eli
+  await nfcDe('cambiar');
+  const hoy = await reporte();
+  assert.ok(hoy.rechazos.some(x => x.motivo === 'nfc' && x.uid === 'ana'));
+});
+
+test('tarjeta NFC: una oficina con gente y sin tarjeta avisa claro (sin_nfc); quitar la oficina quita su tarjeta', async () => {
+  const { id } = await dosOficinas({ wifi: false });
+  await nfcDe('crear');
+  const a = await activarNfc();
+  assert.equal(a.status, 200, JSON.stringify(a.c));
+  assert.deepEqual(a.c.faltaNfc, ['Oficina de Eli']);
+  const e = (await pide('cho', 'estado')).c;
+  assert.deepEqual([e.requiere.nfc, e.faltaNfc], [true, true]);
+  assert.equal((await pide('ana', 'estado')).c.faltaNfc, false);
+  let r = await checar('cho', telefono(), 'entrada', Object.assign({ ubicacion: enNorte() }, conToken('principal.' + claveDe())));
+  assert.deepEqual([r.status, r.c.motivo], [409, 'sin_nfc']);
+  assert.match(r.c.error, /Dirección todavía no crea la tarjeta NFC de Oficina de Eli/);
+  // Al crearla, ya puede
+  const eli = tokenDe(await nfcDe('crear', { oficina: id }));
+  assert.equal((await checar('cho', telefono(), 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(eli)))).status, 200);
+  // Quitar la oficina de Eli se lleva su tarjeta; con la de la principal el candado sigue
+  const q = await dir('admin_oficina', { quitar: id });
+  assert.equal(guardada().nfc[id], undefined);
+  assert.equal(q.config.requiere.nfc, true);
+  // Y si era la única tarjeta, el candado se apaga
+  await nfcDe('quitar', { oficina: 'principal' });
+  assert.equal(guardada().requiere.nfc, false);
+});
+
+test('tarjeta NFC: "probar mi conexión" tiene su candado, sin números ni claves y sin escribir; apagado, la lista no cambia', async () => {
+  await configurar();
+  const tel = telefono();
+  assert.deepEqual(Object.keys(estados(await probar('ana', tel, { nfc: 'basura' }))), ['ubicacion', 'wifi', 'telefono']);
+  const tok = tokenDe(await nfcDe('crear'));
+  await activarNfc();
+  const clave = tok.split('.')[1];
+  const antes = JSON.stringify([guardada(), [...db.col('checador_dias')], [...db.col('checador_fotos')]]);
+  let r = await probar('ana', tel);
+  assert.deepEqual(estados(r), { ubicacion: true, wifi: null, telefono: true, nfc: false });
+  let n = r.c.candados.find(x => x.id === 'nfc');
+  assert.match(n.texto, /Todavía no se lee la tarjeta NFC/);
+  assert.match(n.hacer, /Acerca tu celular a la tarjeta NFC/);
+  r = await probar('ana', tel, { nfc: 'principal.' + clave.slice(0, -1) + (clave.slice(-1) === 'A' ? 'B' : 'A') });
+  n = r.c.candados.find(x => x.id === 'nfc');
+  assert.deepEqual([n.ok, n.texto], [false, NFC_MALA]);
+  assert.ok(n.hacer);
+  r = await probar('ana', tel, { nfc: tok });
+  n = r.c.candados.find(x => x.id === 'nfc');
+  assert.deepEqual([n.ok, n.texto, n.hacer], [true, 'Se leyó la tarjeta NFC de Oficina principal.', '']);
+  assert.ok(!JSON.stringify(r.c).includes(clave));
+  assert.equal(JSON.stringify([guardada(), [...db.col('checador_dias')], [...db.col('checador_fotos')]]).replace(/"prob":\{[^}]*\}/g, ''), antes.replace(/"prob":\{[^}]*\}/g, ''));
+  assert.deepEqual((await reporte()).rechazos, [], 'probar no anota rechazos');
+});
+
+test('tarjeta NFC apagada: se checa igual que siempre aunque llegue un valor; nada de nfc en los registros', async () => {
+  await configurar();
+  await nfcDe('crear'); // creada pero sin exigir
+  const r = await checar('ana', telefono(), 'entrada', conToken('cualquier cosa'));
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.ok(!registros()[0].pruebas.includes('nfc'));
+  assert.equal((await checar('beto', telefono(), 'entrada')).status, 200);
+  const e = (await pide('beto', 'estado')).c;
+  assert.deepEqual([e.requiere.nfc, e.faltaNfc], [false, false]);
+});
+
+test('tarjeta NFC: una configuración guardada antes de que existiera sigue valiendo', async () => {
+  await configurar();
+  await checar('ana', telefono(), 'entrada');
+  const cfg = comoFirestore(guardada());
+  delete cfg.nfc;
+  delete cfg.requiere.nfc;
+  delete cfg.firma;
+  db.col('checador_ajustes').set('general', F.sellar('checador_ajustes/general', cfg));
+  const e = (await pide('beto', 'estado')).c;
+  assert.equal(e.configurado, true);
+  assert.deepEqual([e.requiere.nfc, e.faltaNfc], [false, false]);
+  assert.equal((await checar('beto', telefono(), 'entrada')).status, 200, 'se checa sin tarjeta');
+  // Guardar algo sin relación no deja huellas raras en el historial
+  const bitAntes = guardada().bitacora.length;
+  assert.equal((await cambiar('dir', { requiere: { ubicacion: true, qr: false, telefono: true, red: false } })).status, 200);
+  assert.equal(guardada().bitacora.length, bitAntes, 'no cambió nada: no se anota nada');
+  assert.equal((await cambiar('dir', { tolerancia: 15 })).status, 200);
+  assert.ok(!/qué se exige/.test(guardada().bitacora.slice(bitAntes).map(b => b.que).join()));
+  assert.equal(guardada().requiere.nfc, false);
+  // Y se puede estrenar la tarjeta
+  assert.equal((await nfcDe('crear')).status, 200);
+  assert.equal((await activarNfc()).status, 200);
+  assert.deepEqual((await reporte()).alertas, []);
+});
+
+test('tarjeta NFC: la comparación es en tiempo constante y la clave se genera con crypto', () => {
+  const fuente = fs.readFileSync(require.resolve('./checador'), 'utf8');
+  assert.match(fuente, /crypto\.timingSafeEqual/);
+  assert.match(fuente, /crypto\.randomBytes\(24\)\.toString\('base64url'\)/);
+});
+
+test('tarjeta NFC: quien visita varias oficinas necesita la tarjeta de la oficina donde está, no la de cualquiera', async () => {
+  const { id } = await dosOficinas({ wifi: false });
+  const principal = tokenDe(await nfcDe('crear'));
+  const norte = tokenDe(await nfcDe('crear', { oficina: id }));
+  assert.equal((await activarNfc()).status, 200);
+  await dir('admin_guardar', { cambios: { asignadas: { beto: '*' } } });
+  const tel = telefono();
+  // Beto está en la oficina Norte pero enseña la tarjeta de la principal: no pasa
+  let r = await checar('beto', tel, 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(principal)));
+  assert.deepEqual([r.status, r.c.motivo, r.c.error], [403, 'nfc', NFC_MALA]);
+  // Con la de su oficina sí
+  assert.equal((await checar('beto', tel, 'entrada', Object.assign({ ubicacion: enNorte() }, conToken(norte)))).status, 200);
 });

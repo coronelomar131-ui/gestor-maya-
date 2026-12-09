@@ -164,3 +164,13 @@ details.chk-sobre-pc ul.chk-puntos { list-style: disc; padding-left: 18px; }
 .chk-busca .btn { width: auto; }
 .chk-coord > summary { cursor: pointer; font-weight: 600; margin: 6px 0; }
 @media (max-width: 520px) { .chk-mapa { height: 260px; } }
+/* Tarjeta NFC: aviso en la pantalla de checar y bloque por oficina en Ajustes */
+.chk-nfc { display: grid; gap: 6px; justify-items: center; text-align: center; width: min(100%, 420px); padding: 12px 14px; border-radius: 12px; font-size: 14px; background: rgba(245, 185, 66, 0.12); border: 1px solid rgba(245, 185, 66, 0.45); }
+.chk-nfc b { font-size: 16px; }
+.chk-nfc.bien { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; background: rgba(61, 214, 140, 0.14); border-color: rgba(61, 214, 140, 0.45); }
+.chk-nfc.bien svg { color: #7ee8b3; }
+.chk-nfc-of { display: grid; gap: 10px; }
+.chk-nfc-botones { display: flex; flex-wrap: wrap; gap: 8px; }
+.chk-nfc-enlace { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--m-relleno, rgba(255, 255, 255, 0.05)); border: 1px solid rgba(245, 185, 66, 0.45); }
+.chk-nfc-enlace label { display: grid; gap: 4px; margin: 0; font-size: 13.5px; }
+.chk-nfc-enlace input { width: 100%; font-size: 13px; }

@@ -3,6 +3,7 @@
 //   Cualquier persona con sesión:  reto (da el gesto de la foto) · estado · checar · probar (revisa sin checar) · falla (algo falló en su aparato)
 //   Solo Dirección:                admin_config · admin_guardar · admin_oficina · admin_red · admin_liberar · admin_kiosco · admin_corregir · admin_reporte · admin_foto
 //                                  admin_pc (marcar o quitar la computadora fija) · admin_pc_reto · admin_pc_latido
+//                                  admin_nfc (crear, cambiar, quitar o ver la tarjeta NFC de una oficina)
 //   Pantalla de la oficina:        codigos (con sesión de Dirección, o con el enlace de pantalla, que no sirve para nada más)
 const acceso = require('../mcp/acceso');
 const checador = require('../mcp/checador');
@@ -10,7 +11,8 @@ const checador = require('../mcp/checador');
 const ADMIN = {
   admin_config: checador.adminConfig, admin_guardar: checador.adminGuardar, admin_oficina: checador.adminOficina, admin_red: checador.adminRed, admin_liberar: checador.adminLiberar,
   admin_kiosco: checador.adminKiosco, admin_corregir: checador.adminCorregir, admin_reporte: checador.adminReporte, admin_foto: checador.adminFoto,
-  admin_pc: checador.adminPc, admin_pc_reto: checador.adminPcReto, admin_pc_latido: checador.adminPcLatido
+  admin_pc: checador.adminPc, admin_pc_reto: checador.adminPcReto, admin_pc_latido: checador.adminPcLatido,
+  admin_nfc: checador.adminNfc
 };
 
 function cuerpo(req) {

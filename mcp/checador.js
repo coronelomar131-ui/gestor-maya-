@@ -6,6 +6,7 @@
 //   checador_personas/{uid}      su historial corto, sus últimas ubicaciones, el gesto pendiente e intentos rechazados
 //   checador_fotos/{huella}      la foto de cada entrada y salida (su huella va firmada en el registro); caducan solas
 // Cuida la cuota gratis de Firebase: solo lee documentos sueltos por fecha, nunca colecciones del checador completas.
+const crypto = require('crypto');
 const { fb } = require('./firebase');
 const F = require('./checador-firma');
 const FOTO = require('./checador-foto');
@@ -86,20 +87,29 @@ function redDe(ip) {
 // ── Configuración ──
 const POR_DEFECTO = () => ({
   oficinaNombre: 'Oficina principal', sucursales: [], asignadas: {},
-  oficina: null, radio: 100, precisionMax: 100, requiere: { ubicacion: true, qr: false, telefono: true, red: false }, redes: [],
+  oficina: null, radio: 100, precisionMax: 100, requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: false }, redes: [],
   horaEntrada: '08:00', tolerancia: 10, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: [],
   computadoras: [], pcHist: [],
   // Quién no necesita el wifi (por persona), quién se lo puso, quién dejó de administrar y lo que debe saltar a la vista
   sinWifi: [], sinWifiDe: {}, exAdmins: [], marcas: [],
   // Si a la primera oficina alguna vez se le quitó la ubicación o el wifi: volver a ponerlos ya no es estrenarlos
-  quitado: { punto: false, red: false }
+  quitado: { punto: false, red: false },
+  // Tarjeta NFC por oficina: { [idOficina]: { clave, desde, por } }. La clave NUNCA sale en la vista de configuración
+  nfc: {}
 });
+// Lo guardado por una versión anterior no trae los campos nuevos: se completan al leer (la firma se revisó antes, sobre lo guardado)
+function desdeDoc(doc) {
+  const c = Object.assign(POR_DEFECTO(), copia(doc));
+  c.requiere = Object.assign({}, c.requiere, { nfc: !!c.requiere && c.requiere.nfc === true });
+  if (!c.nfc || typeof c.nfc !== 'object' || Array.isArray(c.nfc)) c.nfc = {};
+  return c;
+}
 const dondeAjustes = AJUSTES + '/general';
 
 // estado: ok | nueva (nunca se ha configurado) | alterada (la cambiaron por fuera) | borrada
 async function leerConfig() {
   const doc = await fb().obtener(AJUSTES, 'general');
-  if (doc && F.valido(dondeAjustes, doc)) return { estado: 'ok', c: Object.assign(POR_DEFECTO(), copia(doc)) };
+  if (doc && F.valido(dondeAjustes, doc)) return { estado: 'ok', c: desdeDoc(doc) };
   // Desde cuándo se cuentan faltas: manda la copia firmada del control del mes (así borrar o cambiar la configuración
   // no borra las faltas anteriores)
   const rastro = await fb().ultimo(MESES, 'mes');
@@ -171,7 +181,7 @@ function loSuyo(antes, c, uid) {
 function aflojado(antes, c, uid) {
   const l = [];
   if (antes.foto && !c.foto) l.push('apagó la foto al checar');
-  const NOMBRES = { ubicacion: 'la ubicación', telefono: 'un teléfono por persona', red: 'el wifi', qr: 'el código de pantalla' };
+  const NOMBRES = { ubicacion: 'la ubicación', telefono: 'un teléfono por persona', red: 'el wifi', qr: 'el código de pantalla', nfc: 'la tarjeta NFC' };
   Object.keys(NOMBRES).forEach(k => { if (antes.requiere[k] && !c.requiere[k]) l.push('dejó de exigir ' + NOMBRES[k]); });
   if (minutosDe(c.horaEntrada) > minutosDe(antes.horaEntrada)) l.push('hora de entrada más tarde (' + antes.horaEntrada + ' a ' + c.horaEntrada + ')');
   if (c.tolerancia > antes.tolerancia) l.push('más tolerancia (' + antes.tolerancia + ' a ' + c.tolerancia + ' min)');
@@ -200,7 +210,7 @@ async function cambiarConfig(fn) {
   await fb().modificar(AJUSTES, 'general', doc => {
     resultado = null; motivo = '';
     if (!F.valido(dondeAjustes, doc)) { motivo = 'alterada'; return null; }
-    const c = Object.assign(POR_DEFECTO(), copia(doc));
+    const c = desdeDoc(doc);
     if (fn(c) === false) { resultado = c; return null; }
     c.v = nuevaVersion(c);
     resultado = sellarConfig(c);
@@ -248,6 +258,44 @@ const hayGuardadas = c => oficinasDe(c).some(o => o.redes.length);
 const sinWifiEnUso = (c, gente) => oficinasDe(c).filter(o => !conWifi(o) && gente.some(u => !c.excluidos.includes(u.uid) && !sinCandadoWifi(c, u.uid) && oficinasPermitidas(c, u.uid).some(x => x.id === o.id)));
 const enLista = (nombres, nexo) => (nombres.length > 1 ? nombres.slice(0, -1).join(', ') + ' ' + (nexo || 'y') + ' ' + nombres[nombres.length - 1] : nombres[0] || '');
 const nombresDe = (l, nexo) => enLista(l.map(o => o.nombre), nexo);
+
+// ── Tarjeta NFC (candado opcional) ──
+// Una etiqueta NFC pegada en la oficina guarda un enlace con una clave secreta: quien la acerca prueba que está ahí.
+// La clave solo vive en la configuración firmada y solo la ve Dirección (admin_nfc); nunca va en bitácoras ni errores
+const NFC_PIDE = 'Acerca tu celular a la tarjeta NFC de la oficina para checar.';
+const NFC_MALA = 'La tarjeta no es válida o ya fue cambiada. Avisa a Dirección.';
+const tarjetaDe = (c, id) => {
+  const t = c.nfc && Object.prototype.hasOwnProperty.call(c.nfc, id) ? c.nfc[id] : null;
+  return t && typeof t.clave === 'string' && t.clave ? t : null;
+};
+const conTarjeta = (c, o) => !!tarjetaDe(c, o.id);
+const claveNueva = () => crypto.randomBytes(24).toString('base64url');
+// Se comparan las huellas (mismo largo siempre) en tiempo constante
+const mismaClave = (a, b) => crypto.timingSafeEqual(crypto.createHash('sha256').update(String(a)).digest(), crypto.createHash('sha256').update(String(b)).digest());
+function leerNfc(v) {
+  const m = /^([A-Za-z0-9]{1,16})\.([A-Za-z0-9_-]{24,64})$/.exec(typeof v === 'string' ? v.trim() : '');
+  return m ? { id: m[1], clave: m[2] } : null;
+}
+// Oficinas donde alguien checa y que todavía no tienen tarjeta
+const sinNfcEnUso = (c, gente) => oficinasDe(c).filter(o => !conTarjeta(c, o) && gente.some(u => !c.excluidos.includes(u.uid) && oficinasPermitidas(c, u.uid).some(x => x.id === o.id)));
+const hayNfcEnUso = (c, gente) => oficinasDe(c).some(o => conTarjeta(c, o) && gente.some(u => !c.excluidos.includes(u.uid) && oficinasPermitidas(c, u.uid).some(x => x.id === o.id)));
+// Regresa { ok: true } o { ok: false, status, motivo, texto, hacer, falta }. Si no se exige, siempre ok. Nunca incluye la clave
+function revisarNfc(c, mias, valor) {
+  if (!c.requiere.nfc) return { ok: true, exigido: false };
+  if (!mias.some(o => conTarjeta(c, o))) return { ok: false, status: 409, motivo: 'sin_nfc', texto: 'Dirección todavía no crea la tarjeta NFC de ' + nombresDe(mias) + '. Avísale.', hacer: 'Avísale a Dirección.' };
+  if (valor === undefined || valor === null || valor === '') return { ok: false, status: 403, motivo: 'nfc', texto: NFC_PIDE, hacer: 'Acerca tu celular a la tarjeta NFC de la oficina y vuelve a probar.', falta: true };
+  const t = leerNfc(valor);
+  const o = t && mias.find(x => x.id === t.id), real = o && tarjetaDe(c, o.id);
+  const igual = mismaClave(t ? t.clave : '', real ? real.clave : 'sin-tarjeta');
+  if (real && igual) return { ok: true, exigido: true, oficina: o };
+  return { ok: false, status: 403, motivo: 'nfc', texto: NFC_MALA, hacer: 'Avísale a Dirección: la tarjeta pudo haberse cambiado.' };
+}
+function enlaceNfc(req, id, clave) {
+  const h = (req && req.headers) || {};
+  let host = String(h['x-forwarded-host'] || h.host || '').split(',')[0].trim().toLowerCase();
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)) host = 'gestor-maya.vercel.app';
+  return 'https://' + host + '/?nfc=' + id + '.' + clave;
+}
 
 // ── Quién administra el checador ──
 // No basta con decir "admin" en la lista de usuarios (con reglas abiertas alguien podría ponérselo): la lista de quién
@@ -582,6 +630,11 @@ function candadoTelefono(c, uid, aparato) {
   if (duenoDe(c, uid, aparato.h)) return candado('telefono', false, 'Este aparato ya está ligado a otra persona.', 'Usa tu propio teléfono o pide a Dirección que lo libere.');
   return candado('telefono', true, 'Todavía no tienes teléfono ligado: quedará ligado el primero con el que cheques.');
 }
+function candadoNfc(c, mias, valor) {
+  const r = revisarNfc(c, mias, valor);
+  if (r.ok) return candado('nfc', true, 'Se leyó la tarjeta NFC de ' + r.oficina.nombre + '.');
+  return candado('nfc', false, r.falta ? 'Todavía no se lee la tarjeta NFC de la oficina.' : r.texto, r.hacer);
+}
 async function probar(quien, d, req) {
   const ahora = reloj(), l = local(ahora);
   const conf = await leerConfig(), c = conf.c;
@@ -600,6 +653,7 @@ async function probar(quien, d, req) {
   const aparato = F.aparatoDe(d.aparato, mensajeFirmado({ reto: 'probar', tipo: 'probar' }, ubic, ''));
   const libre = sinCandadoWifi(c, quien.uid), suyo = reglasDe(c, quien.uid);
   const candados = [candadoUbicacion(c, mias, ubic), candadoWifi(c, mias, ip, libre), candadoTelefono(c, quien.uid, aparato)];
+  if (c.requiere.nfc) candados.push(candadoNfc(c, mias, d.nfc)); // apagado: la lista queda igual que siempre
   // Cada uno puede estar bien por separado y aun así no ser de la misma oficina
   if (candados[0].ok !== false && candados[1].ok !== false) {
     try { revisarLugar(suyo, mias, ubic, ip); } catch (e) {
@@ -677,6 +731,8 @@ async function checar(quien, d, req) {
     }
     lugar = revisarLugar(reglasDe(c, quien.uid), mias, ubic, ip);
     dist = lugar.dist;
+    const nfc = revisarNfc(c, lugar && lugar.oficina ? [lugar.oficina] : mias, d.nfc);
+    if (!nfc.ok) throw falla(nfc.status, nfc.texto, nfc.motivo);
     if (pideFoto) {
       const g = persona.reto;
       if (!g || g.n !== rt.n || String(g.g) !== rt.g) throw falla(400, 'Ese gesto ya se usó o ya no vale. Vuelve a tocar el botón para tomar otra foto.', 'reto');
@@ -834,7 +890,7 @@ async function estado(quien) {
     checa: !c.excluidos.includes(quien.uid), requiere: exige, comida: c.comida,
     precisionMax: Math.min(...(conPunto.length ? conPunto : mias).map(o => o.precisionMax)),
     oficinas: c.sucursales.length ? mias.map(o => o.nombre) : [],
-    faltaOficina: c.requiere.ubicacion && !conPunto.length, faltaWifi: exige.red && !mias.some(conWifi), laboral: c.dias.includes(l.dia),
+    faltaOficina: c.requiere.ubicacion && !conPunto.length, faltaWifi: exige.red && !mias.some(conWifi), faltaNfc: !!exige.nfc && !mias.some(o => conTarjeta(c, o)), laboral: c.dias.includes(l.dia),
     foto: c.foto, fotoDias: c.fotoDias, avisoFoto: !!persona.avisoFoto,
     telefono: tel ? { equipo: tel.equipo, desde: tel.desde } : null,
     registros: Object.values(efectivos(mios.filter(r => r.tipo !== 'justificante'))).map(resumenPropio).sort((a, b) => a.t - b.t),
@@ -848,7 +904,7 @@ function vistaConfig(c, ip) {
   const nombreOfi = id => (oficinasDe(c).find(o => o.id === id) || { nombre: 'una oficina que ya se quitó' }).nombre;
   return {
     oficina: c.oficina, radio: c.radio, precisionMax: c.precisionMax, requiere: c.requiere, redes: c.redes, horaEntrada: c.horaEntrada,
-    oficinas: oficinasDe(c).map(o => ({ id: o.id, nombre: o.nombre, oficina: o.punto, radio: o.radio, precisionMax: o.precisionMax, redes: o.redes.map(vistaRed) })), asignadas: c.asignadas,
+    oficinas: oficinasDe(c).map(o => ({ id: o.id, nombre: o.nombre, oficina: o.punto, radio: o.radio, precisionMax: o.precisionMax, redes: o.redes.map(vistaRed), nfc: { activo: conTarjeta(c, o), desde: conTarjeta(c, o) && Number.isFinite(tarjetaDe(c, o.id).desde) ? tarjetaDe(c, o.id).desde : null } })), asignadas: c.asignadas,
     computadoras: c.computadoras.map(p => ({ id: p.id, oficina: p.oficina, equipo: p.equipo, uid: p.uid, por: p.por, desde: p.desde })),
     pcHist: c.pcHist.slice(-30).reverse().map(h => Object.assign({}, h, { nombreOficina: nombreOfi(h.oficina) })),
     tolerancia: c.tolerancia, dias: c.dias, comida: c.comida, foto: c.foto, fotoDias: c.fotoDias, excluidos: c.excluidos, admins: c.admins, inicio: c.inicio || '',
@@ -866,7 +922,8 @@ function conexionDe(c, ip) {
 // "yo": si quien mira puede cambiar lo suyo (y si no, por qué). El servidor lo vuelve a revisar al guardar
 async function respuestaConfig(conf, c, req, quien) {
   const gente = await equipo();
-  return { ok: true, estadoConfig: conf, config: vistaConfig(c, ipDe(req)), equipo: gente, ip: ipDe(req), conexion: conexionDe(c, ipDe(req)), yo: { uid: quien.uid, bloqueo: porQueNoLoMio(c, quien.uid, reloj(), gente) } };
+  return Object.assign({ ok: true, estadoConfig: conf, config: vistaConfig(c, ipDe(req)), equipo: gente, ip: ipDe(req), conexion: conexionDe(c, ipDe(req)), yo: { uid: quien.uid, bloqueo: porQueNoLoMio(c, quien.uid, reloj(), gente) } },
+    c.requiere.nfc ? { faltaNfc: sinNfcEnUso(c, gente).map(o => o.nombre) } : {}); // oficinas con gente que aún no tienen tarjeta
 }
 
 async function adminConfig(quien, d, req) {
@@ -925,7 +982,9 @@ function asignar(c, pedido, gente) {
   c.asignadas = nuevas;
 }
 function aplicarCambios(c, d, gente) {
+  const nfcAntes = c.requiere.nfc === true;
   Object.assign(c, validarCambios(d, gente));
+  if (d.requiere !== undefined && c.requiere.nfc === undefined) c.requiere.nfc = nfcAntes; // quien no manda el campo no lo cambia
   if (d.oficinas !== undefined) editarOficinas(c, d.oficinas);
   if (d.asignadas !== undefined) asignar(c, Object(d.asignadas), gente);
 }
@@ -948,6 +1007,7 @@ function validarCambios(d, gente) {
   if (d.requiere !== undefined) {
     const r = d.requiere || {};
     x.requiere = { ubicacion: r.ubicacion === true, qr: r.qr === true, telefono: r.telefono === true, red: r.red === true };
+    if (r.nfc !== undefined) x.requiere.nfc = r.nfc === true;
   }
   const uids = new Set(gente.map(u => u.uid));
   if (d.excluidos !== undefined) x.excluidos = [...new Set((Array.isArray(d.excluidos) ? d.excluidos : []).filter(u => uids.has(u)))];
@@ -995,6 +1055,8 @@ async function guardarConfig(quien, aplicar) {
     if (!c.requiere.ubicacion && !c.requiere.red) throw falla(400, 'Deja activada la ubicación (o el internet de la oficina). El código de pantalla es solo un extra al llegar: a la salida no se pide.');
     // (si ya se exigía y lo guardado resulta ser de Relay o VPN, eso no impide guardar lo demás)
     if (c.requiere.red && !hayRedes(c) && !(antes.requiere.red && hayGuardadas(c))) throw falla(400, 'Primero registra el wifi de una oficina (botón "Registrar el wifi de esta oficina").');
+    // Sin ninguna tarjeta NFC creada (en una oficina con gente) nadie podría checar
+    if (c.requiere.nfc && !antes.requiere.nfc && !hayNfcEnUso(c, gente)) throw falla(400, 'Primero crea la tarjeta NFC de una oficina (botón "Crear la tarjeta"). Sin una tarjeta, nadie podría checar.', 'sin_nfc');
     // Al empezar a exigirlo, ninguna oficina con gente puede quedar sin wifi registrado
     const faltan = c.requiere.red && !antes.requiere.red ? sinWifiEnUso(c, gente) : [];
     if (faltan.length) throw falla(400, 'Antes de exigir el wifi, registra el de ' + nombresDe(faltan) + '. Si no, quien checa ahí no podría checar.');
@@ -1049,6 +1111,55 @@ async function adminGuardar(quien, d, req) {
   const c = await guardarConfig(quien, (x, gente) => aplicarCambios(x, d.cambios || {}, gente));
   return respuestaConfig('ok', c, req, quien);
 }
+// Tarjeta NFC de una oficina: crear, cambiar la clave (las tarjetas viejas dejan de servir), quitar o ver el enlace.
+// La clave solo sale aquí (crear, cambiar y ver), en "enlaceNfc", y solo para Dirección. Todo queda en la bitácora sin la clave
+async function adminNfc(quien, d, req) {
+  const hacer = String(d.hacer || ''), id = String(d.oficina || PRINCIPAL);
+  if (!['crear', 'cambiar', 'quitar', 'ver'].includes(hacer)) throw falla(400, 'No se entendió qué hacer con la tarjeta NFC.', 'nfc_accion');
+  const conf = await exigirAdmin(quien);
+  if (conf.estado !== 'ok') throw falla(409, 'Primero guarda la configuración en Ajustes.', 'sin_configurar');
+  const sinTarjeta = o => falla(409, 'La oficina ' + o.nombre + ' todavía no tiene tarjeta NFC. Primero créala.', 'nfc_sin_tarjeta');
+  let c;
+  if (hacer === 'ver') {
+    let error = null;
+    c = await cambiarConfig(x => {
+      error = null;
+      try {
+        const o = oficinaPorId(x, id);
+        if (!tarjetaDe(x, o.id)) throw sinTarjeta(o);
+        const vio = 'Vio el enlace de la tarjeta NFC de ' + o.nombre, ult = (x.bitacora || [])[(x.bitacora || []).length - 1];
+        if (!(ult && ult.uid === quien.uid && ult.que === vio && reloj() - ult.t < 10 * 60000)) anotar(x, quien, vio, reloj());
+      } catch (e) { error = e; return false; }
+    });
+    if (error) throw error;
+  } else {
+    c = await guardarConfig(quien, (x, gente) => {
+      const o = oficinaPorId(x, id), ya = tarjetaDe(x, o.id), ahora = reloj();
+      if (hacer === 'crear') {
+        if (ya) throw falla(409, 'La oficina ' + o.nombre + ' ya tiene su tarjeta NFC. Si quieres una clave nueva, usa "Cambiar la clave".', 'nfc_existe');
+        x.nfc = Object.assign({}, x.nfc, { [o.id]: { clave: claveNueva(), desde: ahora, por: quien.nombre } });
+        anotar(x, quien, 'Creó la tarjeta NFC de ' + o.nombre, ahora);
+      } else if (hacer === 'cambiar') {
+        if (!ya) throw sinTarjeta(o);
+        x.nfc = Object.assign({}, x.nfc, { [o.id]: { clave: claveNueva(), desde: ahora, por: quien.nombre } });
+        anotar(x, quien, 'Cambió la clave de la tarjeta NFC de ' + o.nombre + ' (las tarjetas anteriores ya no sirven)', ahora);
+      } else {
+        if (!ya) return false;
+        const resto = Object.assign({}, x.nfc);
+        delete resto[o.id];
+        x.nfc = resto;
+        anotar(x, quien, 'Quitó la tarjeta NFC de ' + o.nombre + ' (la tarjeta pegada ya no sirve)', ahora);
+        if (x.requiere.nfc && !hayNfcEnUso(x, gente)) {
+          x.requiere.nfc = false;
+          anotar(x, quien, 'Se apagó el candado de tarjeta NFC: ya no queda ninguna tarjeta en una oficina con gente', ahora);
+        }
+      }
+    });
+  }
+  const salida = await respuestaConfig('ok', c, req, quien);
+  if (hacer !== 'quitar') salida.enlaceNfc = enlaceNfc(req, id, tarjetaDe(c, id).clave);
+  return salida;
+}
 // Agregar o quitar una oficina, o registrar dónde está. d.cambios: lo que Dirección tenía capturado sin guardar
 async function adminOficina(quien, d, req) {
   const c = await guardarConfig(quien, (x, gente) => {
@@ -1071,6 +1182,13 @@ async function adminOficina(quien, d, req) {
       });
       x.asignadas = nuevas;
       if (!hayGuardadas(x)) x.requiere.red = false;
+      // Su tarjeta NFC se va con ella; si ya no queda ninguna donde haya gente, el candado se apaga
+      if (tarjetaDe(x, d.quitar)) {
+        const resto = Object.assign({}, x.nfc);
+        delete resto[d.quitar];
+        x.nfc = resto;
+      }
+      if (x.requiere.nfc && !hayNfcEnUso(x, gente)) x.requiere.nfc = false;
     } else if (d.punto !== undefined) {
       ponerEnOficina(x, oficinaPorId(x, String(d.oficina || '')).id, { punto: puntoValido(d.punto) });
     } else throw falla(400, 'No se entendió qué cambiar de las oficinas');
@@ -1483,5 +1601,5 @@ async function adminReporte(quien, d) {
 
 module.exports = {
   TIPOS, MAX_DIAS, MAX_FOTOS_DIA, texto, local, epochDe, metros, redDe, ipDe, mensajeFirmado, usarReloj,
-  reto, checar, estado, codigos, probar, fallaAparato, cuentaReactivada, adminPc, adminPcReto, adminPcLatido, adminConfig, adminGuardar, adminOficina, adminRed, adminLiberar, adminKiosco, adminCorregir, adminReporte, adminFoto
+  reto, checar, estado, codigos, probar, fallaAparato, cuentaReactivada, adminPc, adminPcReto, adminPcLatido, adminConfig, adminGuardar, adminOficina, adminNfc, adminRed, adminLiberar, adminKiosco, adminCorregir, adminReporte, adminFoto
 };
