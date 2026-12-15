@@ -97,6 +97,7 @@ function instrucciones(usuario) {
       'Resumen compacto: cliente, una línea por pieza (pieza · siniestro · precio) y una línea con el total y el IVA. Si te corrigen, vuelve a proponer con el dato bueno. Para comisiones o "cuánto dejó" usa utilidad_comisiones; si una venta quedó sin costo, se completa con corregir_venta.',
     'Pagos de clientes: si te mandan la foto o el PDF de una transferencia, lee monto, fecha, referencia y quién pagó; busca su factura con cobranza y propón registrar_pago. Si el monto cubre varias facturas, propón una por una y dilo. Nunca inventes ni redondees el monto.',
     'Cuando un cliente acepta una cotización ("ya se vendió la COT-45"), no captures de nuevo: usa convertir_cotizacion pidiendo solo el proveedor y el costo de cada pieza que falten (contado por omisión).',
+    'Asistencia del equipo (Maya Check, el checador): para "quién llegó tarde", "quién falta", "a qué hora llegó X" o los retardos de la semana o del mes usa asistencia (solo Dirección y encargados). Di la hora en 12 horas. Sin registro NO es falta: puede tener permiso o comisión; falta solo si está confirmada. No inventes horas.',
     'Para cotizar o saber "en cuánto nos salió" una pieza usa historial_costos. Para comisiones usa comisiones (la utilidad es la base); el porcentaje lo define Dirección.',
     'Reportes en PDF: por WhatsApp sí se puede; usa mandar_pdf tipo reporte con agrupar_por (cliente, vendedor, dia, mes o articulo) y los filtros que pidan. En el chat del gestor da la tabla y di en una línea que por WhatsApp te lo mando en PDF.',
     'Si piden el estado de cuenta de un cliente usa estado_cuenta; trae un texto listo para mandarle. Por WhatsApp puedes mandarlo en PDF con mandar_pdf tipo estado_cuenta.',
@@ -122,6 +123,39 @@ function crearServidor(usuario) {
 
   // ── Consultas ──
   // Envíos por paquetería: también para el rol de entregas (no ve precios)
+  // Maya Check (checador): consulta para Dirección y encargados (el permiso lo revisa mcp/checador.js)
+  servidor.registerTool('asistencia', {
+    title: 'Asistencia (Maya Check)',
+    description: 'Asistencia del equipo registrada en Maya Check. Sin fechas de periodo: el tablero de un día (por omisión hoy): quién llegó puntual, en tolerancia, con retardo o retardo grave, ' +
+      'quién no tiene registro, en revisión, justificado, y sus salidas. Con desde/hasta: resumen por persona del periodo (asistencias, retardos, minutos de retraso, faltas confirmadas, sin registro, % de puntualidad). Solo Dirección y encargados.',
+    inputSchema: {
+      fecha: FECHA.optional().describe('Día del tablero (por omisión hoy)'),
+      desde: FECHA.optional().describe('Inicio de un periodo para el resumen por persona'),
+      hasta: FECHA.optional().describe('Fin del periodo (por omisión hoy)'),
+      persona: z.string().optional().describe('Filtrar por nombre (parte del nombre)')
+    },
+    annotations: LECTURA
+  }, ejecutar(async a => {
+    const mc = require('./checador');
+    const SIT = { puntual: 'puntual', tolerancia: 'en tolerancia', retardo: 'retardo', grave: 'retardo grave', no_laboral: 'día no laboral', revision: 'en revisión (falta que Dirección la apruebe)', justificado: 'justificado (permiso, vacaciones…)', falta: 'falta confirmada', por_llegar: 'todavía no es su hora', sin_registro: 'sin registro (no es falta hasta conciliar)', descanso: 'descanso' };
+    const coincide = n => !a.persona || datos.norm(n).includes(datos.norm(a.persona));
+    try {
+      if (a.desde) {
+        const r = await mc.reporte(usuario, { desde: a.desde, hasta: a.hasta });
+        return { periodo: { desde: r.desde, hasta: r.hasta }, personas: r.personas.filter(p => coincide(p.nombre)).map(p => ({ nombre: p.nombre, area: p.area, dias_programados: p.programados, asistencias: p.asistencias,
+          puntual: p.puntual, tolerancia: p.tolerancia, retardos: p.retardo, retardos_graves: p.grave, minutos_de_retraso: p.minutosRetraso, justificados: p.justificados, faltas_confirmadas: p.faltas, sin_registro: p.sinRegistro,
+          en_revision: p.revision, puntualidad_porcentaje: p.puntualidad, acumula_3_o_mas_retardos: p.acumula })) };
+      }
+      const t = await mc.tablero(usuario, { fecha: a.fecha });
+      return { fecha: t.fecha, conteo: t.conteo, incidencias_pendientes: t.pendientes, personas: t.filas.filter(x => coincide(x.nombre)).map(x => ({ nombre: x.nombre, area: x.area, horario: mc.h12(x.horario),
+        situacion: SIT[x.situacion] || x.situacion, entrada: x.entrada ? mc.h12(x.entrada.hora) : null, minutos_tarde: x.entrada ? x.entrada.tarde : null, salida: x.salida ? mc.h12(x.salida.hora) : null,
+        como_valido: x.entrada ? x.entrada.metodo : null, folio: x.entrada ? x.entrada.folio : null, incidencias: x.incidencias.map(i => i.tipo + ' (' + i.estado + ')') })) };
+    } catch (e) {
+      if (e.status) throw new escritura.ErrorUsuario(e.message);
+      throw e;
+    }
+  }));
+
   if (puede('envios')) {
     servidor.registerTool('envios_seguimiento', {
       title: 'Envíos por paquetería',

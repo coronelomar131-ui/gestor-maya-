@@ -3558,3 +3558,19 @@ test('IA adversarial: la pista no deja pasar frases largas; repetir "aprender" n
   for (let i = 0; i < 45; i++) ultimo = await ia().atender(u, { accion: 'ia_anios', marca: 'Nissan', modelo: 'Versa' });
   assert.equal(ultimo.status, 429);
 });
+
+test('Pepito consulta la asistencia de Maya Check (Dirección sí, vendedor no)', async () => {
+  const hoy = datos.fechaISO(new Date());
+  await db.guardar('mc_empleados', 'EMP-001', { id: 'EMP-001', nombre: 'Omar Coronel', telefono10: '5500000001', area: 'Oficina', entrada: '00:00', dias: [0, 1, 2, 3, 4, 5, 6], activo: true });
+  await db.guardar('mc_registros', hoy + '_EMP-001_entrada', { folio: 'MC-X', emp: 'EMP-001', nombre: 'Omar Coronel', fecha: hoy, tipo: 'entrada', hora: '17:05', horaSeg: '17:05:10', resultado: 'grave', tarde: 1025, estado: 'valido', metodo: 'gps' });
+  const c = await conectar(ADMIN);
+  const r = await c.llamar('asistencia', {});
+  const omar = r.personas.find(p => p.nombre === 'Omar Coronel');
+  assert.equal(omar.situacion, 'retardo grave');
+  assert.equal(omar.entrada, '5:05 pm');
+  await c.cerrar();
+  const v = await conectar(VENDEDOR);
+  const nv = await v.llamar('asistencia', {});
+  assert.match(nv.error || JSON.stringify(nv), /Dirección o encargados/);
+  await v.cerrar();
+});

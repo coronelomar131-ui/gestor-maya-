@@ -168,17 +168,26 @@ async function atenderWhatsApp(de, cuerpo, msgT, base) {
   const { token, minutos } = await crearEnlace(e, cmd, msgT);
   return { cmd, texto: 'Hola ' + String(e.nombre).split(' ')[0] + '. Para validar tu *' + cmd.toUpperCase() + '* abre este enlace y toca el botón (vence en ' + minutos + ' min):\n' + base + '/checar.html#t=' + token };
 }
-async function miAsistencia(e) {
+// Sus últimos 7 días, del más nuevo al más viejo (lo usan MI ASISTENCIA y la lista de la app)
+async function semanaDe(e) {
   const c = await leerConfig();
   const hoy = local(reloj()).fecha;
-  const lineas = [];
-  for (let i = 6; i >= 0; i--) {
+  const dias = [];
+  for (let i = 0; i <= 6; i++) {
     const f = sumarDias(hoy, -i);
     const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(f, e.id, t))));
     const ent = en && en.estado !== 'anulado' ? en : null, sal = sa && sa.estado !== 'anulado' ? sa : null;
-    if (!ent && !sal) { if (laborable(c, e, f) && vigente(e, f) && f < hoy) lineas.push('• ' + fechaCorta(f) + ': sin registro'); continue; }
-    lineas.push('• ' + fechaCorta(f) + ': ' + (ent ? 'entrada ' + h12(ent.hora) + ' ' + RESULTADOS[ent.resultado] + (ent.estado === 'revision' ? ' (en revisión)' : '') : 'sin entrada') + (sal ? ' · salida ' + h12(sal.hora) : ''));
+    const sinRegistro = !ent && !sal && laborable(c, e, f) && vigente(e, f) && f < hoy;
+    if (!ent && !sal && !sinRegistro) continue;
+    dias.push({ fecha: f, etiqueta: fechaCorta(f), hoy: f === hoy, sinRegistro,
+      entrada: ent ? { hora: ent.hora, hora12: h12(ent.hora), resultado: ent.resultado, resultadoTexto: RESULTADOS[ent.resultado], estado: ent.estado } : null,
+      salida: sal ? { hora: sal.hora, hora12: h12(sal.hora), estado: sal.estado } : null });
   }
+  return dias;
+}
+async function miAsistencia(e) {
+  const lineas = (await semanaDe(e)).slice().reverse().map(d => '• ' + d.etiqueta + ': ' + (d.sinRegistro ? 'sin registro' :
+    (d.entrada ? 'entrada ' + d.entrada.hora12 + ' ' + d.entrada.resultadoTexto + (d.entrada.estado === 'revision' ? ' (en revisión)' : '') : 'sin entrada') + (d.salida ? ' · salida ' + d.salida.hora12 : '')));
   return '*Tu asistencia (últimos 7 días)*\n' + (lineas.join('\n') || 'Sin registros todavía.') + '\nComandos: ENTRADA, SALIDA, MI ASISTENCIA.';
 }
 
@@ -379,7 +388,7 @@ async function appEstado(d) {
   const hoy = local(reloj()).fecha;
   const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(hoy, e.id, t))));
   const vivo = r => (r && r.estado !== 'anulado' ? reciboDe(r) : null);
-  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, entrada12: h12(e.entrada), laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, hoyEntrada: vivo(en), hoySalida: vivo(sa), resumen: await miAsistencia(e) };
+  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, entrada12: h12(e.entrada), laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, ahora: reloj(), hoyEntrada: vivo(en), hoySalida: vivo(sa), semana: await semanaDe(e) };
 }
 async function appReto(d) {
   const e = await empleadoDeDispositivo(d.dispositivo);
