@@ -13,6 +13,8 @@ const hoyMx = () => new Intl.DateTimeFormat('en-CA', { timeZone: ZONA, year: 'nu
 const masDias = (f, n) => new Date(Date.parse(f + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const fechaLarga = f => new Date(f + 'T12:00:00Z').toLocaleDateString('es-MX', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const fechaCorta = f => new Date(f + 'T12:00:00Z').toLocaleDateString('es-MX', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+// Las horas se enseñan en 12 horas ("4:36 pm"; con segundos si los trae: "4:36:12 pm")
+const h12 = h => { const m = /^(\d{1,2}):(\d{2})(:\d{2})?/.exec(String(h || '')); if (!m) return String(h || ''); const H = Number(m[1]); return (H % 12 || 12) + ':' + m[2] + (m[3] || '') + (H < 12 ? ' am' : ' pm'); };
 const pesos = n => '$' + (Number(n) || 0).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const DIAS = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']];
 const SITUACION = {
@@ -81,9 +83,9 @@ function htmlMio() {
   const e = yo.empleado;
   if (!e) return `<section class="table-card mc-caja"><h3>Maya Check</h3><p>Tu asistencia se registra por WhatsApp: escribe <b>ENTRADA</b> o <b>SALIDA</b> al número de Pepito y abre el enlace que te llega.</p><p class="mc-suave">Todavía no estás en el catálogo de Maya Check con tu teléfono. Pide a Dirección que te dé de alta.</p></section>`;
   return `<section class="table-card mc-caja"><h3>Mi asistencia</h3>
-    <p>${esc(e.nombre)} · entrada ${esc(e.entrada)}${e.sede ? ' · ' + esc(e.sede) : ''}</p>
+    <p>${esc(e.nombre)} · entrada ${esc(h12(e.entrada))}${e.sede ? ' · ' + esc(e.sede) : ''}</p>
     <p class="mc-suave">Para registrar escribe <b>ENTRADA</b> o <b>SALIDA</b> por WhatsApp. <b>MI ASISTENCIA</b> te manda este resumen.</p>
-    <ul class="mc-lista">${(yo.registros || []).map(r => `<li><span><b>${esc(fechaCorta(r.fecha))}</b> · ${r.tipo === 'entrada' ? 'Entrada' : 'Salida'} ${esc(r.hora)}</span><span>${r.estado === 'revision' ? etq('revision') : r.estado === 'anulado' ? '<em class="mc-etq">anulado</em>' : r.tipo === 'entrada' ? etq(r.resultado) : ''} <small>${esc(r.folio)}</small></span></li>`).join('') || '<li class="mc-suave">Sin registros en las últimas 2 semanas.</li>'}</ul></section>`;
+    <ul class="mc-lista">${(yo.registros || []).map(r => `<li><span><b>${esc(fechaCorta(r.fecha))}</b> · ${r.tipo === 'entrada' ? 'Entrada' : 'Salida'} ${esc(h12(r.hora))}</span><span>${r.estado === 'revision' ? etq('revision') : r.estado === 'anulado' ? '<em class="mc-etq">anulado</em>' : r.tipo === 'entrada' ? etq(r.resultado) : ''} <small>${esc(r.folio)}</small></span></li>`).join('') || '<li class="mc-suave">Sin registros en las últimas 2 semanas.</li>'}</ul></section>`;
 }
 
 // Hoy: tablero en tiempo real (se actualiza cada minuto mientras está a la vista)
@@ -108,9 +110,9 @@ function htmlHoy() {
     <div class="mc-tabla"><table><thead><tr><th>Colaborador</th><th>Área</th><th>Horario</th><th>Entrada</th><th>Situación</th><th>Salida</th><th>Validación</th><th>Folio</th></tr></thead><tbody>
     ${filas.sort((a, b) => orden[a.situacion] - orden[b.situacion] || a.nombre.localeCompare(b.nombre)).map(x => `<tr>
       <td><b>${esc(x.nombre)}</b>${x.incidencias.length ? `<br><small>${x.incidencias.map(i => esc((datos.tipos || {})[i.tipo] || i.tipo) + ' (' + esc(i.estado) + ')').join(', ')}</small>` : ''}</td>
-      <td>${esc(x.area)}</td><td>${esc(x.horario)}</td><td>${x.entrada ? esc(x.entrada.hora) : '—'}</td>
+      <td>${esc(x.area)}</td><td>${esc(h12(x.horario))}</td><td>${x.entrada ? esc(h12(x.entrada.hora)) : '—'}</td>
       <td>${etq(x.situacion, x.entrada && x.entrada.tarde && ['retardo', 'grave', 'tolerancia'].includes(x.situacion) ? '+' + x.entrada.tarde + ' min' : '')}${x.entrada && x.entrada.motivoRevision ? `<br><small>${esc(x.entrada.motivoRevision)}</small>` : ''}${x.entrada && (x.entrada.senales || []).length ? `<br><em class="mc-etq ojo">revisar</em>${x.entrada.senales.map(t => `<br><small>${esc(t)}</small>`).join('')}` : ''}</td>
-      <td>${x.salida ? esc(x.salida.hora) : x.sinSalida ? '<em class="mc-etq ojo">sin salida</em>' : '—'}</td>
+      <td>${x.salida ? esc(h12(x.salida.hora)) : x.sinSalida ? '<em class="mc-etq ojo">sin salida</em>' : '—'}</td>
       <td>${x.entrada ? esc(METODO[x.entrada.metodo] || x.entrada.metodo) + (x.entrada.dist != null ? ' · ' + x.entrada.dist + ' m' : '') + (x.entrada.precision != null ? ' ±' + x.entrada.precision : '') : ''}</td>
       <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small></td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
     </tbody></table></div></section>`;
@@ -151,7 +153,7 @@ function htmlReportes() {
     <div class="mc-tabla"><table><thead><tr>${cab.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${r.personas.map(p => `<tr>${fila(p).map(v => `<td>${v}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cab.length}">Sin datos.</td></tr>`}</tbody></table></div>
     ${mensual && d ? `<p class="mc-suave">Bono (regla ${r.bono.aprobada ? 'aprobada por ' + esc(r.bono.por) : '<b>sin aprobar</b>'}): ${r.bono.diasSueldo} día(s) de sueldo si cumple puntualidad en todas las jornadas elegibles, sin retardos ni faltas injustificadas. Es una sugerencia: no se multa ni se descuenta automáticamente; revisa legalidad y autoriza antes de cualquier ajuste de nómina.</p>` : ''}
     ${!mensual ? '<p class="mc-suave">Acumulaciones: es solo un aviso, sin sanción automática.</p>' : ''}
-    ${r.personas.map(p => `<details class="mc-dia" data-clave="${esc(p.emp)}"><summary>${esc(p.nombre)} · detalle por día</summary><ul class="mc-lista">${p.dias.map(x => `<li><span>${esc(fechaCorta(x.fecha))}</span><span>${etq(x.situacion, x.tarde ? '+' + x.tarde + ' min' : '')} ${x.entrada ? esc(x.entrada) : ''}${x.salida ? ' – ' + esc(x.salida) : ''} <small>${esc(x.folio)}</small></span></li>`).join('')}</ul></details>`).join('')}
+    ${r.personas.map(p => `<details class="mc-dia" data-clave="${esc(p.emp)}"><summary>${esc(p.nombre)} · detalle por día</summary><ul class="mc-lista">${p.dias.map(x => `<li><span>${esc(fechaCorta(x.fecha))}</span><span>${etq(x.situacion, x.tarde ? '+' + x.tarde + ' min' : '')} ${x.entrada ? esc(h12(x.entrada)) : ''}${x.salida ? ' – ' + esc(h12(x.salida)) : ''} <small>${esc(x.folio)}</small></span></li>`).join('')}</ul></details>`).join('')}
   </section>`;
 }
 function csv() {
@@ -193,7 +195,7 @@ function htmlIncidencias() {
       <p class="mc-suave mc-ancho">${yo.direccion ? 'Como Dirección, queda aprobada con tu nombre.' : 'Queda pendiente hasta que Dirección la autorice.'} Registro manual (contingencia): cuando no hay internet, GPS, permiso o teléfono; con hora real, motivo y evidencia.</p>
     </form></details>`;
   if (!r) return `<section class="table-card mc-caja">${form}<p class="mc-suave">${cargando ? 'Cargando…' : ''}</p></section>`;
-  const fila = i => `<li class="mc-inc ${i.estado}"><div><b>${esc(tipos[i.tipo] || i.tipo)}</b> · ${esc(i.nombre)} · ${esc(fechaCorta(i.fecha))}${i.hasta && i.hasta !== i.fecha ? ' al ' + esc(fechaCorta(i.hasta)) : ''}${i.hora ? ' · ' + esc(i.tipoRegistro || '') + ' ' + esc(i.hora) : ''}
+  const fila = i => `<li class="mc-inc ${i.estado}"><div><b>${esc(tipos[i.tipo] || i.tipo)}</b> · ${esc(i.nombre)} · ${esc(fechaCorta(i.fecha))}${i.hasta && i.hasta !== i.fecha ? ' al ' + esc(fechaCorta(i.hasta)) : ''}${i.hora ? ' · ' + esc(i.tipoRegistro || '') + ' ' + esc(h12(i.hora)) : ''}
       <small>Motivo: ${esc(i.motivo)}${i.evidencia ? ' · Evidencia: ' + esc(i.evidencia) : ''}</small>
       <small>Solicitó ${esc((i.solicitante || {}).nombre || '')}${i.aprobador ? ' · ' + (i.estado === 'aprobada' ? 'Aprobó ' : 'Rechazó ') + esc(i.aprobador.nombre) : ''}</small>
       ${(i.historial || []).length > 1 ? `<details><summary>Historial</summary><ul>${i.historial.map(h => `<li><small>${esc(new Date(h.t).toLocaleString('es-MX', { timeZone: ZONA }))} · ${esc(h.nombre)}: ${esc(h.que)}</small></li>`).join('')}</ul></details>` : ''}</div>
@@ -236,7 +238,7 @@ function htmlEmpleados() {
     <p class="mc-suave">App en el teléfono: no necesitan usuario del gestor. Genera su código de alta; el teléfono que lo use queda ligado (si cambian de teléfono, genera otro código). Siguen pudiendo usar WhatsApp cuando el número de Pepito esté en producción.</p>
     <div class="mc-tabla"><table><thead><tr><th>ID</th><th>Nombre</th><th>Teléfono</th><th>Área / puesto</th><th>Sede</th><th>Horario</th><th>Días</th><th>Sueldo diario</th><th>Vigencia</th><th>App en su teléfono</th><th></th></tr></thead><tbody>
     ${l.map(x => `<tr class="${x.activo === false ? 'mc-inactivo' : ''}"><td>${esc(x.id)}</td><td><b>${esc(x.nombre)}</b>${x.activo === false ? ' <em class="mc-etq">inactivo</em>' : ''}</td><td>${esc(x.telefono10 || '')}</td><td>${esc([x.area, x.puesto].filter(Boolean).join(' / '))}</td>
-      <td>${esc((sedes.find(s => s.id === x.sede) || {}).nombre || '')}</td><td>${esc(x.entrada || '')}${x.salida ? '–' + esc(x.salida) : ''}</td><td>${DIAS.filter(([n]) => (x.dias || []).includes(n)).map(d => d[1]).join(' ')}</td>
+      <td>${esc((sedes.find(s => s.id === x.sede) || {}).nombre || '')}</td><td>${esc(h12(x.entrada || ''))}${x.salida ? ' – ' + esc(h12(x.salida)) : ''}</td><td>${DIAS.filter(([n]) => (x.dias || []).includes(n)).map(d => d[1]).join(' ')}</td>
       <td>${x.sueldoDiario ? pesos(x.sueldoDiario) : ''}</td><td><small>${esc(x.desde || '')}${x.hasta ? ' a ' + esc(x.hasta) : ''}</small></td>
       <td class="mc-app">${x.dispositivo ? `<em class="mc-etq bien">ligada</em><br><small>${esc(x.dispositivo.equipo || 'Teléfono')} · ${esc(new Date(x.dispositivo.desde).toLocaleDateString('es-MX'))}</small>` : x.altaCodigo ? `<em class="mc-etq ojo">código ${esc(x.altaCodigo)}</em><br><small>sin usar</small>` : '<small>sin activar</small>'}
         ${x.activo !== false ? `<br><button class="btn btn-sm btn-secondary" data-alta="${esc(x.id)}">${x.dispositivo ? 'Cambiar teléfono' : 'Código de alta'}</button>${x.dispositivo ? `<button class="btn btn-sm btn-secondary" data-quitar-tel="${esc(x.id)}">Quitar</button>` : ''}` : ''}</td>
@@ -273,7 +275,7 @@ function htmlAjustes() {
       <label>Retardo hasta (min); después, grave<input type="number" name="limiteRetardo" min="1" max="240" value="${c.limiteRetardo}"></label>
       <label>Precisión máxima del GPS (m)<input type="number" name="precisionMax" min="10" max="500" value="${c.precisionMax}"></label>
       <label>El enlace de WhatsApp vence en (min)<input type="number" name="minutosEnlace" min="1" max="10" value="${c.minutosEnlace}"></label></div>
-      <p class="mc-suave">Con entrada 08:00: hasta 08:00 puntual; 08:01–08:${String(c.tolerancia).padStart(2, '0')} tolerancia; hasta 08:${String(c.limiteRetardo).padStart(2, '0')} retardo; después retardo grave. El horario de cada quien está en Empleados.</p>
+      <p class="mc-suave">Con entrada a las 8:00 am: hasta 8:00 am puntual; 8:01–8:${String(c.tolerancia).padStart(2, '0')} am tolerancia; hasta 8:${String(c.limiteRetardo).padStart(2, '0')} am retardo; después retardo grave. El horario de cada quien está en Empleados.</p>
       <label class="mc-ancho">Feriados (uno por línea, AAAA-MM-DD)<textarea name="feriados">${esc(c.feriados.join('\n'))}</textarea></label></section>
     <section class="table-card mc-caja"><h3>Alertas a Dirección y encargados (WhatsApp)</h3>
       ${[['a1', 'Al minuto 1 (08:01): aún sin registro'], ['a16', 'Al acabar la tolerancia (08:16)'], ['a41', 'En retardo grave (08:41)'], ['semanal', 'Resumen semanal cada sábado']].map(([k, t]) => `<label class="mc-chk"><input type="checkbox" name="al-${k}"${c.alertas[k] ? ' checked' : ''}> ${t}</label>`).join('')}</section>
