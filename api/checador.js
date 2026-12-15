@@ -20,6 +20,19 @@ function responder(res, status, datos) {
 }
 const enviar = (tel, texto) => (wa.configurado() ? wa.enviarTexto(tel, texto) : Promise.resolve(null));
 
+// Cada registro nuevo (entrada, salida o revisión) también les llega a todos los de Dirección: el mismo recibo, con el
+// nombre. Va por avisos.avisar: campanita del gestor + WhatsApp (respeta "avisos al momento" de cada quien; fuera de
+// las 24 horas usa la plantilla o queda guardado para cuando escriban). A quien registró no se le repite.
+async function avisarDireccion(r, telEmpleado) {
+  if (!r || !r.recibo || r.repetido) return r;
+  try {
+    const para = (await mc.destinatarios()).filter(u => u.rol === 'admin' && (!telEmpleado || u.whatsapp10 !== telEmpleado));
+    const aviso = { tipo: 'momento', titulo: 'Maya Check: ' + (r.recibo.nombre || '') + ' · ' + r.recibo.tipo, texto: mc.textoRecibo(r.recibo) };
+    await Promise.race([Promise.all(para.map(p => avisos.avisar(p, aviso).catch(() => null))), new Promise(ok => setTimeout(ok, 5000))]);
+  } catch (e) { console.error('maya check: aviso a Dirección', e.message); }
+  return r;
+}
+
 async function enviarResumen(quien, d) {
   const t = await mc.textoMensual(quien, d);
   const para = await mc.destinatarios();
@@ -53,12 +66,12 @@ module.exports = async (req, res) => {
     const d = cuerpo(req) || {};
     const accion = String(d.accion || '');
     if (accion === 'token_info') return responder(res, 200, await mc.infoToken(d));
-    if (accion === 'validar') return responder(res, 200, await mc.validar(d, req, enviar));
+    if (accion === 'validar') return responder(res, 200, await mc.validar(d, req, enviar).then(r => avisarDireccion(r, r.recibo && r.recibo._tel)));
     // App en el teléfono (sin sesión: el teléfono se identifica con su llave ligada por el código de alta)
     if (accion === 'app_ligar') return responder(res, 200, await mc.ligarTelefono(d));
     if (accion === 'app_estado') return responder(res, 200, await mc.appEstado(d));
     if (accion === 'app_reto') return responder(res, 200, await mc.appReto(d));
-    if (accion === 'app_checar') return responder(res, 200, await mc.appChecar(d, req, enviar));
+    if (accion === 'app_checar') return responder(res, 200, await mc.appChecar(d, req, enviar).then(r => avisarDireccion(r, r.recibo && r.recibo._tel)));
     if (!Object.prototype.hasOwnProperty.call(CON_SESION, accion)) return responder(res, 400, { error: 'Acción no válida' });
     const quien = await acceso.porToken(req);
     if (!quien) return responder(res, 401, { error: 'Inicia sesión de nuevo' });
