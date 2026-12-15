@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Maya Check · Registro</title>
+<style>
+  :root { --fondo: #0f2036; --tarjeta: #ffffff; --texto: #10233a; --suave: #5b6b7f; --verde: #0f8a6c; --ambar: #b7791f; --rojo: #c0392b; --azul: #1e4f7a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--fondo); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; align-items: flex-start; justify-content: center; padding: 24px 16px; }
+  main { width: 100%; max-width: 420px; background: var(--tarjeta); border-radius: 18px; padding: 24px 20px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  header img { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; background: #000; }
+  header b { display: block; font-size: 18px; letter-spacing: .02em; }
+  header small { color: var(--suave); }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  p { margin: 8px 0; }
+  .suave { color: var(--suave); font-size: 14px; }
+  button { width: 100%; min-height: 56px; border: 0; border-radius: 14px; font: inherit; font-weight: 700; font-size: 18px; cursor: pointer; margin-top: 14px; touch-action: manipulation; }
+  .principal { background: var(--verde); color: #fff; }
+  .secundario { background: #e8eef5; color: var(--azul); font-size: 16px; min-height: 48px; }
+  button:disabled { opacity: .6; cursor: default; }
+  .caja { border-radius: 12px; padding: 12px 14px; margin: 14px 0 0; font-size: 15px; }
+  .mal { background: #fdecea; color: var(--rojo); }
+  .ojo { background: #fff6e5; color: #7a4f00; }
+  .bien { background: #e6f5f0; color: #0b5e4a; }
+  .recibo { text-align: center; padding: 8px 0 0; }
+  .recibo .hora { font-size: 44px; font-weight: 800; margin: 6px 0; }
+  .recibo .res { display: inline-block; padding: 4px 12px; border-radius: 99px; font-weight: 700; }
+  .res.puntual, .res.tolerancia, .res.salida { background: #e6f5f0; color: #0b5e4a; }
+  .res.retardo { background: #fff6e5; color: #7a4f00; }
+  .res.grave { background: #fdecea; color: var(--rojo); }
+  .res.no_laboral, .res.revision { background: #e8eef5; color: var(--azul); }
+  .folio { font-family: ui-monospace, Menlo, monospace; font-size: 15px; margin-top: 10px; }
+  textarea { width: 100%; min-height: 80px; border: 1px solid #c8d3df; border-radius: 10px; padding: 10px; font: inherit; margin-top: 8px; }
+  .reloj { font-variant-numeric: tabular-nums; font-weight: 700; }
+  footer { margin-top: 18px; font-size: 12px; color: var(--suave); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header><img src="/maya-logo.jpg" alt=""><div><b>MAYA CHECK</b><small>Registro de asistencia</small></div></header>
+  <section id="cargando"><p>Revisando tu enlace…</p></section>
+
+  <section id="listo" hidden>
+    <h1 id="saludo"></h1>
+    <p id="que"></p>
+    <p class="suave">El enlace vence en <span class="reloj" id="reloj">--:--</span>.</p>
+    <button class="principal" id="validar" type="button">Validar</button>
+    <div id="error" class="caja mal" role="alert" hidden></div>
+    <button class="secundario" id="reintentar" type="button" hidden>Reintentar</button>
+    <div id="revision" hidden>
+      <div class="caja ojo">¿No se puede validar? Manda tu registro a revisión con el motivo. Dirección lo revisa; no se rechaza solo.</div>
+      <textarea id="motivo" maxlength="300" placeholder="Ej. el GPS no agarra dentro de la bodega"></textarea>
+      <button class="secundario" id="mandarRevision" type="button">Mandar a revisión</button>
+    </div>
+    <p class="suave" id="privacidad">Aviso de privacidad: tu ubicación se toma solo en este momento para validar que estás en tu sede; no hay rastreo continuo. Se guarda con tu registro, la hora del servidor y la red desde la que te conectas.</p>
+  </section>
+
+  <section id="hecho" hidden>
+    <div class="recibo">
+      <p id="reciboTipo"></p>
+      <div class="hora" id="reciboHora"></div>
+      <span class="res" id="reciboRes"></span>
+      <p class="folio" id="reciboFolio"></p>
+      <p class="suave" id="reciboNota">También te llega el recibo por WhatsApp.</p>
+    </div>
+  </section>
+
+  <section id="fallo" hidden>
+    <h1>No se pudo abrir</h1>
+    <div class="caja mal" id="falloTexto"></div>
+    <p class="suave">Vuelve a WhatsApp y escribe <b>ENTRADA</b> o <b>SALIDA</b> para recibir un enlace nuevo.</p>
+  </section>
+  <footer>Maya Autopartes · Sistemas + Recursos Humanos</footer>
+</main>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var token = (/[#&]t=([A-Za-z0-9_-]{20,64})/.exec(location.hash) || [])[1] || '';
+  // El token no se queda en la barra ni en el historial
+  try { history.replaceState(null, '', location.pathname); } catch (e) {}
+  var info = null, desfase = 0, timer = null, trabajando = false;
+
+  function api(datos) {
+    return fetch('/api/checador', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos), cache: 'no-store' })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || 'No se pudo conectar. Revisa tu internet y reintenta.'); e.datos = j; e.status = r.status; throw e; } return j; }); });
+  }
+  function mostrar(id) { ['cargando', 'listo', 'hecho', 'fallo'].forEach(function (s) { $(s).hidden = s !== id; }); }
+  function fallo(msg) { $('falloTexto').textContent = msg; mostrar('fallo'); }
+  function tic() {
+    var resta = Math.max(0, info.vence - (Date.now() + desfase));
+    $('reloj').textContent = Math.floor(resta / 60000) + ':' + String(Math.floor(resta % 60000 / 1000)).padStart(2, '0');
+    if (!resta) { clearInterval(timer); if (!info.puedeRevision) { $('validar').disabled = true; mostrarError('El enlace venció. Escribe ' + info.tipo.toUpperCase() + ' de nuevo por WhatsApp.'); } }
+  }
+  function mostrarError(msg) { var e = $('error'); e.textContent = msg; e.hidden = false; }
+  function recibo(r) {
+    var rc = r.recibo;
+    $('reciboTipo').textContent = (r.repetido ? 'Ya estaba registrada tu ' : '') + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + (r.repetido ? '' : (rc.estado === 'revision' ? ' enviada a revisión' : ' registrada'));
+    $('reciboHora').textContent = rc.hora;
+    var res = rc.estado === 'revision' ? 'revision' : rc.resultado;
+    $('reciboRes').className = 'res ' + res;
+    $('reciboRes').textContent = rc.estado === 'revision' ? 'En revisión' : rc.resultadoTexto;
+    $('reciboFolio').textContent = 'Folio ' + rc.folio;
+    if (rc.estado === 'revision') $('reciboNota').textContent = 'Dirección la revisará. También te llega el aviso por WhatsApp.';
+    mostrar('hecho');
+  }
+  function ubicacion() {
+    return new Promise(function (ok) {
+      if (!navigator.geolocation) return ok({ error: 'Este navegador no da la ubicación.' });
+      navigator.geolocation.getCurrentPosition(function (p) { ok({ lat: p.coords.latitude, lng: p.coords.longitude, precision: p.coords.accuracy }); },
+        function (e) { ok({ error: e.code === 1 ? 'No diste permiso de ubicación. Actívalo para este sitio en tu navegador y reintenta.' : 'No se pudo obtener tu ubicación. Revisa que el GPS esté prendido y reintenta.' }); },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+    });
+  }
+  function enviar(revision) {
+    if (trabajando) return;
+    trabajando = true;
+    $('validar').disabled = true; $('reintentar').hidden = true; $('error').hidden = true;
+    $('validar').textContent = 'Obteniendo ubicación…';
+    ubicacion().then(function (u) {
+      $('validar').textContent = 'Validando…';
+      var datos = { accion: 'validar', token: token, revision: !!revision, motivo: revision ? $('motivo').value : '' };
+      if (!u.error) datos.ubicacion = u;
+      return api(datos).then(recibo).catch(function (e) {
+        var d = e.datos || {};
+        mostrarError((u.error && (d.motivo === 'sin_ubicacion') ? u.error : e.message));
+        if (d.motivo === 'vencido' || d.motivo === 'token') { $('validar').hidden = true; $('revision').hidden = true; return; }
+        $('reintentar').hidden = false;
+        if (d.puedeRevision) $('revision').hidden = false;
+      });
+    }).then(function () { trabajando = false; $('validar').disabled = false; $('validar').textContent = 'Validar ' + info.tipo; });
+  }
+  $('validar').addEventListener('click', function () { enviar(false); });
+  $('reintentar').addEventListener('click', function () { enviar(false); });
+  $('mandarRevision').addEventListener('click', function () {
+    if ($('motivo').value.trim().length < 3) return mostrarError('Escribe el motivo para la revisión.');
+    enviar(true);
+  });
+
+  if (!token) return fallo('Este enlace está incompleto.');
+  api({ accion: 'token_info', token: token }).then(function (r) {
+    info = r; desfase = r.ahora - Date.now();
+    $('saludo').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
+    $('que').textContent = 'Vas a registrar tu ' + r.tipo.toUpperCase() + (r.sede ? ' en ' + r.sede : '') + '.';
+    $('validar').textContent = 'Validar ' + r.tipo;
+    mostrar('listo');
+    tic(); timer = setInterval(tic, 1000);
+  }).catch(function (e) { fallo(e.message); });
+})();
+</script>
+</body>
+</html>

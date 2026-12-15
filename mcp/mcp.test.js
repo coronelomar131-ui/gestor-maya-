@@ -3089,7 +3089,7 @@ test('rol "Solo checador": sin módulos del negocio, sin herramientas, sin aviso
     await require('../api/whatsapp')(req, { status() { return this; }, json() { return this; }, send() { return this; } });
     const textos = wa.enviados.map(e => e.text && e.text.body).filter(Boolean);
     assert.equal(textos.length, 1, textos.join(' | '));
-    assert.match(textos[0], /solo para el Checador/);
+    assert.match(textos[0], /solo para Maya Check/);
     assert.ok(db.cols.whatsapp_pendientes.has('5599990000'));
     // El diagnóstico se abre sin cuenta: no enseña lo dictado ni las facturas
     await db.guardar('config', 'whatsapp_estado', { ultimo: { paso: 'nota de voz transcrita', detalle: 'saldo de Zeta' }, historial: [{ paso: 'factura XML recibida', detalle: 'A-12 5800' }, { paso: 'respuesta enviada', detalle: 'a ...0000' }] });
@@ -3099,10 +3099,11 @@ test('rol "Solo checador": sin módulos del negocio, sin herramientas, sin aviso
     assert.deepEqual([diag.ultimo_evento.paso, diag.historial[1].detalle], ['nota de voz transcrita', 'a ...0000']);
   } finally { wa.cerrar(); delete process.env.CRON_SECRET; }
 
-  // El Checador sí lo cuenta como personal
+  // Maya Check sí lo atiende: ve su propia asistencia (si está en el catálogo), pero nada de Dirección
   const checador = require('./checador');
-  const r = await checador.adminReporte(ADMIN, {}, { headers: {} });
-  assert.ok(r.personas.some(p => p.uid === 'c-1' && p.checa));
+  const r = await checador.mio(nacho);
+  assert.deepEqual([r.ok, r.direccion, r.encargado], [true, false, false]);
+  await assert.rejects(checador.tablero(nacho, {}), /Dirección o encargados/);
 });
 
 // ── "Sugerir con IA" en Recibir pieza (Claude simulado: no se llama a Anthropic) ──

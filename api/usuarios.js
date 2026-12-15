@@ -186,14 +186,6 @@ async function sincronizar(quien, aplicar, crearPerfiles) {
   return Object.assign({ ok: true }, informe);
 }
 
-// Reactivar pone contraseña nueva: si la cuenta administra el checador, queda marcado allá. Si falla no detiene el alta
-async function avisarChecador(quien, quienPerfil, uid, nombre) {
-  try {
-    await require('../mcp/checador').cuentaReactivada({ uid: quien.uid, nombre: String(quienPerfil.nombre || quien.email || 'Dirección').slice(0, 80) }, uid, nombre);
-  } catch (e) {
-    console.error('usuarios: no se avisó al checador:', e);
-  }
-}
 
 async function alta(quien, quienPerfil, d) {
   const email = String(d.email || '').trim().toLowerCase();
@@ -230,7 +222,6 @@ async function alta(quien, quienPerfil, d) {
       throw error;
     }
     await copiarRol(anterior.uid, rol, ref.id);
-    await avisarChecador(quien, quienPerfil, anterior.uid, nombre || email);
     return { ok: true, uid: anterior.uid, reactivado: true };
   }
   // Antes de su primer ingreso, para que ya entre marcada. Si falla no se detiene el alta: se reintenta al revisar

@@ -30,6 +30,7 @@ service cloud.firestore {
         'ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens',
         'papelera', 'pepito_conversacion', 'pepito_uso', 'ordenes', 'recordatorios',
         'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones', 'pepito_vision_uso', 'pepito_vision_cache', 'ia_modelos', 'ia_estado',
+        'mc_config', 'mc_empleados', 'mc_tokens', 'mc_registros', 'mc_incidencias', 'mc_bitacora', 'mc_cierres', 'mc_alertas',
         'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'
       ]);
     }
@@ -78,7 +79,7 @@ service cloud.firestore {
       allow create: if sesion();
     }
 
-    // ml_tokens, mcp_*, pepito_fotos, pepito_recepciones, pepito_vision_*, ia_* y checador_* no tienen ningún permiso: cerrados al navegador
-    // (las asistencias y las fotos del checador solo las lee y escribe el servidor)
+    // ml_tokens, mcp_*, pepito_fotos, pepito_recepciones, pepito_vision_*, ia_*, mc_* (Maya Check) y checador_* (el anterior)
+    // no tienen ningún permiso: cerrados al navegador. Las asistencias de Maya Check solo las lee y escribe el servidor
   }
 }
