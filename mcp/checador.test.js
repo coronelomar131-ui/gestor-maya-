@@ -86,8 +86,8 @@ test('Normales: entrada puntual, tolerancia, retardo y grave con folio, hora loc
   const r = await registrar('5511111111', 'ENTRADA', '07:57', '2026-12-16');
   assert.equal(r.info.nombre, 'Ana López');
   assert.equal(r.info.sede, 'Bodega Centro');
-  assert.match(mc.textoRecibo(r.c.recibo), /^✅ \*Ana López\*\nEntrada registrada 07:57 \| Puntual \| Folio MC-20261216-/);
-  assert.ok(enviados.some(x => x.tel === '5511111111' && /Entrada registrada 07:57 \| Puntual/.test(x.t)));
+  assert.match(mc.textoRecibo(r.c.recibo), /^✅ \*Ana López\*\nEntrada registrada 7:57 am \| Puntual \| Folio MC-20261216-/);
+  assert.ok(enviados.some(x => x.tel === '5511111111' && /Entrada registrada 7:57 am \| Puntual/.test(x.t)));
   // Salida y fecha local: a las 23:30 de México ya es otro día en UTC, pero la jornada es la de México
   const s = await registrar('5511111111', 'SALIDA', '23:30', '2026-12-16');
   assert.equal(s.c.recibo.fecha, '2026-12-16');
@@ -103,7 +103,7 @@ test('Normales: día no laboral, MI ASISTENCIA y reporte semanal', async () => {
   await registrar('5511111111', 'ENTRADA', '08:20', '2026-12-14');
   aLas('18:00', '2026-12-15');
   const mi = await mc.atenderWhatsApp('5215511111111', 'mi asistencia', ahora, 'https://gestor');
-  assert.match(mi.texto, /lun 14 de dic: entrada 08:20 Retardo/);
+  assert.match(mi.texto, /lun 14 de dic: entrada 8:20 am Retardo/);
   aLas('15:00', '2026-12-19');
   const rep = await ok('dir', { accion: 'reporte', desde: '2026-12-14', hasta: '2026-12-19' });
   const ana = rep.personas.find(p => p.nombre === 'Ana López');
@@ -151,7 +151,7 @@ test('Excepción: token vencido, de un solo uso, duplicado, teléfono no registr
   assert.equal(v.status, 410, 'el enlace sirve una sola vez');
   aLas('08:30');
   w = await mc.atenderWhatsApp('5215511111111', 'ENTRADA', ahora, 'https://gestor');
-  assert.match(w.texto, /ya está registrada: 07:56 \| Puntual \| Folio MC-/);
+  assert.match(w.texto, /ya está registrada: 7:56 am \| Puntual \| Folio MC-/);
   assert.equal(db.col('mc_registros').size, 1, 'sin duplicados');
   assert.match((await mc.atenderWhatsApp('5219999999999', 'ENTRADA', ahora, 'https://gestor')).texto, /no está registrado en Maya Check/);
   assert.equal(await mc.atenderWhatsApp('5215511111111', 'hola pepito', ahora, 'https://gestor'), null, 'lo demás lo atiende Pepito');
@@ -237,9 +237,9 @@ test('Alertas a Dirección: 08:01, 08:16 y 08:41 una sola vez, por horario, y re
   aLas('08:41');
   a = await mc.alertas(ahora);
   assert.equal(a.length, 1);
-  assert.match(a[0].texto, /Llegaron tarde: Beto Ruiz 08:20 \(retardo\)/);
+  assert.match(a[0].texto, /Llegaron tarde: Beto Ruiz 8:20 am \(retardo\)/);
   aLas('09:01');
-  assert.match((await mc.alertas(ahora))[0].texto, /entrada 09:00\)\nAún sin registro de entrada: Carla Díaz/);
+  assert.match((await mc.alertas(ahora))[0].texto, /entrada 9:00 am\)\nAún sin registro de entrada: Carla Díaz/);
   assert.deepEqual((await mc.destinatarios()).map(u => u.uid).sort(), ['dir', 'enc']);
   aLas('14:10', '2026-12-19');
   a = await mc.alertas(ahora);

@@ -195,7 +195,7 @@
   function recibo(r) {
     var rc = r.recibo;
     $('reciboTipo').textContent = (rc.nombre ? rc.nombre + ' · ' : '') + (r.repetido ? 'Ya estaba registrada tu ' : '') + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + (r.repetido ? '' : (rc.estado === 'revision' ? ' enviada a revisión' : ' registrada'));
-    $('reciboHora').textContent = rc.hora;
+    $('reciboHora').textContent = rc.hora12 || rc.hora;
     var res = rc.estado === 'revision' ? 'revision' : rc.resultado;
     $('reciboRes').className = 'res ' + res;
     $('reciboRes').textContent = rc.estado === 'revision' ? 'En revisión' : rc.resultadoTexto;
@@ -282,11 +282,11 @@
     mostrar('cargando');
     return api({ accion: 'app_estado', dispositivo: llave.dispositivo }).then(function (r) {
       $('appNombre').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
-      $('appSede').textContent = (r.sede ? r.sede + ' · ' : '') + 'entrada ' + r.entrada;
-      $('hoyEntrada').textContent = r.hoyEntrada ? r.hoyEntrada.hora : '—';
+      $('appSede').textContent = (r.sede ? r.sede + ' · ' : '') + 'entrada ' + (r.entrada12 || r.entrada);
+      $('hoyEntrada').textContent = r.hoyEntrada ? (r.hoyEntrada.hora12 || r.hoyEntrada.hora) : '—';
       $('hoyEntradaRes').innerHTML = '';
       if (r.hoyEntrada) { var s = document.createElement('span'); s.className = 'res ' + (r.hoyEntrada.estado === 'revision' ? 'revision' : r.hoyEntrada.resultado); s.textContent = r.hoyEntrada.estado === 'revision' ? 'En revisión' : r.hoyEntrada.resultadoTexto; $('hoyEntradaRes').appendChild(s); }
-      $('hoySalida').textContent = r.hoySalida ? r.hoySalida.hora : '—';
+      $('hoySalida').textContent = r.hoySalida ? (r.hoySalida.hora12 || r.hoySalida.hora) : '—';
       $('btnEntrada').hidden = !!r.hoyEntrada;
       $('btnSalida').hidden = !!r.hoySalida;
       $('btnSalida').className = r.hoyEntrada ? 'principal' : 'secundario';

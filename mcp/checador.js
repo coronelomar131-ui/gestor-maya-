@@ -48,6 +48,13 @@ const sumarDias = (f, n) => new Date(Date.parse(f + 'T12:00:00Z') + n * 86400000
 const diaDe = f => new Date(f + 'T12:00:00Z').getUTCDay();
 const fechaCorta = f => new Date(f + 'T12:00:00Z').toLocaleDateString('es-MX', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
 const hhmm = s => String(Math.floor(s / 3600)).padStart(2, '0') + ':' + String(Math.floor(s % 3600 / 60)).padStart(2, '0');
+// Lo que se le enseña a la gente va en 12 horas ("4:36 pm"); por dentro todo se guarda y se calcula en 24 horas
+function h12(h) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(h || ''));
+  if (!m) return String(h || '');
+  const H = Number(m[1]);
+  return (H % 12 || 12) + ':' + m[2] + (H < 12 ? ' am' : ' pm');
+}
 
 // ── Configuración ──
 const POR_DEFECTO = () => ({
@@ -157,7 +164,7 @@ async function atenderWhatsApp(de, cuerpo, msgT, base) {
   if (!vigente(e, hoy)) return { cmd, texto: 'Tu registro en Maya Check no está vigente. Avísale a Dirección.' };
   if (cmd === 'asistencia') return { cmd, texto: await miAsistencia(e) };
   const ya = await fb().obtener(C.REG, idRegistro(hoy, e.id, cmd));
-  if (ya && ya.estado !== 'anulado') return { cmd, texto: 'Tu ' + cmd + ' de hoy ya está registrada: ' + ya.hora + (ya.resultado && cmd === 'entrada' ? ' | ' + RESULTADOS[ya.resultado] : '') + ' | Folio ' + ya.folio + (ya.estado === 'revision' ? ' (en revisión)' : '') + '.' };
+  if (ya && ya.estado !== 'anulado') return { cmd, texto: 'Tu ' + cmd + ' de hoy ya está registrada: ' + h12(ya.hora) + (ya.resultado && cmd === 'entrada' ? ' | ' + RESULTADOS[ya.resultado] : '') + ' | Folio ' + ya.folio + (ya.estado === 'revision' ? ' (en revisión)' : '') + '.' };
   const { token, minutos } = await crearEnlace(e, cmd, msgT);
   return { cmd, texto: 'Hola ' + String(e.nombre).split(' ')[0] + '. Para validar tu *' + cmd.toUpperCase() + '* abre este enlace y toca el botón (vence en ' + minutos + ' min):\n' + base + '/checar.html#t=' + token };
 }
@@ -170,7 +177,7 @@ async function miAsistencia(e) {
     const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(f, e.id, t))));
     const ent = en && en.estado !== 'anulado' ? en : null, sal = sa && sa.estado !== 'anulado' ? sa : null;
     if (!ent && !sal) { if (laborable(c, e, f) && vigente(e, f) && f < hoy) lineas.push('• ' + fechaCorta(f) + ': sin registro'); continue; }
-    lineas.push('• ' + fechaCorta(f) + ': ' + (ent ? 'entrada ' + ent.hora + ' ' + RESULTADOS[ent.resultado] + (ent.estado === 'revision' ? ' (en revisión)' : '') : 'sin entrada') + (sal ? ' · salida ' + sal.hora : ''));
+    lineas.push('• ' + fechaCorta(f) + ': ' + (ent ? 'entrada ' + h12(ent.hora) + ' ' + RESULTADOS[ent.resultado] + (ent.estado === 'revision' ? ' (en revisión)' : '') : 'sin entrada') + (sal ? ' · salida ' + h12(sal.hora) : ''));
   }
   return '*Tu asistencia (últimos 7 días)*\n' + (lineas.join('\n') || 'Sin registros todavía.') + '\nComandos: ENTRADA, SALIDA, MI ASISTENCIA.';
 }
@@ -299,13 +306,13 @@ async function registrar(o) {
   return { ok: true, recibo };
 }
 function reciboDe(r) {
-  return { folio: r.folio, tipo: r.tipo, fecha: r.fecha, hora: r.hora, resultado: r.resultado, resultadoTexto: RESULTADOS[r.resultado] || '', estado: r.estado, metodo: r.metodo, nombre: r.nombre };
+  return { folio: r.folio, tipo: r.tipo, fecha: r.fecha, hora: r.hora, hora12: h12(r.hora), resultado: r.resultado, resultadoTexto: RESULTADOS[r.resultado] || '', estado: r.estado, metodo: r.metodo, nombre: r.nombre };
 }
 // Recibo de WhatsApp: primero el nombre del colaborador (así se reconoce aunque lo reenvíe o lo vea Dirección)
 function textoRecibo(rc) {
   const quien = rc.nombre ? '*' + rc.nombre + '*\n' : '';
-  if (rc.estado === 'revision') return '📝 ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' ' + rc.hora + ' enviada a revisión | Folio ' + rc.folio + '. Dirección la revisará y te avisa.';
-  return '✅ ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' registrada ' + rc.hora + (rc.tipo === 'entrada' || rc.resultado === 'no_laboral' ? ' | ' + rc.resultadoTexto : '') + ' | Folio ' + rc.folio;
+  if (rc.estado === 'revision') return '📝 ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' ' + h12(rc.hora) + ' enviada a revisión | Folio ' + rc.folio + '. Dirección la revisará y te avisa.';
+  return '✅ ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' registrada ' + h12(rc.hora) + (rc.tipo === 'entrada' || rc.resultado === 'no_laboral' ? ' | ' + rc.resultadoTexto : '') + ' | Folio ' + rc.folio;
 }
 
 // ── App en el teléfono (sin Meta): código de alta de un solo uso y teléfono ligado con llave propia ──
@@ -371,7 +378,7 @@ async function appEstado(d) {
   const hoy = local(reloj()).fecha;
   const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(hoy, e.id, t))));
   const vivo = r => (r && r.estado !== 'anulado' ? reciboDe(r) : null);
-  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, hoyEntrada: vivo(en), hoySalida: vivo(sa), resumen: await miAsistencia(e) };
+  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, entrada12: h12(e.entrada), laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, hoyEntrada: vivo(en), hoySalida: vivo(sa), resumen: await miAsistencia(e) };
 }
 async function appReto(d) {
   const e = await empleadoDeDispositivo(d.dispositivo);
@@ -603,7 +610,7 @@ async function aplicar(inc, quien, ahora) {
       sede: e.sede || '', sedeNombre: '', metodo: 'manual', dist: null, precision: null, resultado: cl.resultado, tarde: cl.tarde, estado: 'valido', motivoRevision: '', ip: '',
       manual: { motivo: inc.motivo, evidencia: inc.evidencia || '', solicitante: inc.solicitante.nombre, aprobador: quien.nombre } };
     const previo = await fb().obtener(C.REG, id);
-    if (previo && previo.estado !== 'anulado') throw falla(409, 'Ya hay un registro de ' + inc.tipoRegistro + ' ese día (' + previo.hora + '). Si está mal, primero anúlalo.', 'duplicado');
+    if (previo && previo.estado !== 'anulado') throw falla(409, 'Ya hay un registro de ' + inc.tipoRegistro + ' ese día (' + h12(previo.hora) + '). Si está mal, primero anúlalo.', 'duplicado');
     if (previo) await fb().guardar(C.REG, id + '_anulado_' + previo.valT, previo);
     await fb().guardar(C.REG, id, reg);
   }
@@ -743,9 +750,9 @@ async function alertas(ahora) {
           if (!(await fb().reservar(C.ALE, l.fecha + '_' + x.clave, 'dia', l.fecha))) continue;
           const grupo = emps.filter(e => e.entrada === x.h).map(e => estadoDia(c, e, l.fecha, regs, incs, t));
           const sin = grupo.filter(g => !g.entrada && g.situacion !== 'justificado' && g.situacion !== 'falta').map(g => g.nombre);
-          const graves = x.k === 'a41' ? grupo.filter(g => g.entrada && ['retardo', 'grave'].includes(g.entrada.resultado)).map(g => g.nombre + ' ' + g.entrada.hora.slice(0, 5) + ' (' + RESULTADOS[g.entrada.resultado].toLowerCase() + ')') : [];
+          const graves = x.k === 'a41' ? grupo.filter(g => g.entrada && ['retardo', 'grave'].includes(g.entrada.resultado)).map(g => g.nombre + ' ' + h12(g.entrada.hora) + ' (' + RESULTADOS[g.entrada.resultado].toLowerCase() + ')') : [];
           if (sin.length || graves.length) {
-            salida.push({ clave: x.k, titulo: 'Maya Check: ' + x.titulo, texto: '*Maya Check · ' + hhmm(x.s) + '* (entrada ' + x.h + ')\n' +
+            salida.push({ clave: x.k, titulo: 'Maya Check: ' + x.titulo, texto: '*Maya Check · ' + h12(hhmm(x.s)) + '* (entrada ' + h12(x.h) + ')\n' +
               (sin.length ? x.titulo + ': ' + sin.join(', ') + '.\nSin registro no es falta: puede tener permiso, comisión o una falla. Concílialo antes de confirmar.' : '') +
               (graves.length ? (sin.length ? '\n' : '') + 'Llegaron tarde: ' + graves.join(', ') + '.' : '') });
           }
@@ -782,7 +789,7 @@ async function textoMensual(quien, d) {
 }
 
 module.exports = {
-  C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
+  h12, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
   listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };
