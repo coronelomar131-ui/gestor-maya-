@@ -288,6 +288,9 @@ function htmlAjustes() {
     <div class="mc-guardar"><button class="btn btn-primary" type="submit">Guardar ajustes</button></div>
   </form>
   <section class="table-card mc-caja"><h3>Bitácora</h3><ul class="mc-lista">${(r.bitacora || []).map(b => `<li><small>${esc(new Date(b.t).toLocaleString('es-MX', { timeZone: ZONA }))} · ${esc(b.nombre)}: ${esc(b.que)}</small></li>`).join('') || '<li class="mc-suave">Sin cambios todavía.</li>'}</ul></section>
+  <section class="table-card mc-caja mc-peligro"><h3>Empezar de cero (borrar registros de prueba)</h3>
+    <p>Borra <b>todos</b> los registros de entrada y salida, incidencias, revisiones, alertas y cierres de Maya Check. <b>No</b> toca a tus colaboradores, sus teléfonos ligados, las sedes ni las reglas. Úsalo antes de arrancar en serio; no se puede deshacer.</p>
+    <label>Escribe BORRAR para confirmar<input id="mc-cero" autocomplete="off"></label><button type="button" class="btn btn-danger" data-mc="cero">${icono('trash-2', 15)} Borrar todos los registros</button></section>
   <section class="table-card mc-caja mc-peligro"><h3>Checador anterior</h3><p>Borra para siempre los registros, fotos y ajustes del checador que había antes de Maya Check.</p>
     <label>Escribe BORRAR para confirmar<input id="mc-purga" autocomplete="off"></label><button type="button" class="btn btn-danger" data-mc="purgar">Borrar datos del checador anterior</button></section>`;
 }
@@ -479,6 +482,12 @@ mod.addEventListener('click', async e => {
     case 'cancelar-emp': editando = null; return pintar();
     case 'agregar-sede': { const c = $('#mc-sedes', mod); const tmp = document.createElement('div'); tmp.innerHTML = htmlSede({ radio: 50 }, $$('.mc-sede', c).length, datos.cfg && datos.cfg.miIp); c.appendChild(tmp.firstElementChild); return; }
     case 'probar': return probarAqui(b);
+    case 'cero': {
+      const v = ($('#mc-cero', mod) || {}).value;
+      if (v !== 'BORRAR') return aviso('Escribe BORRAR (en mayúsculas) para confirmar', 'error');
+      b.disabled = true;
+      return hacer({ accion: 'borrar_registros', confirmar: v }, r => 'Listo: se borraron ' + r.total + ' registros de prueba. Maya Check empieza de cero.', () => { datos.hoy = null; datos.rep = null; datos.inc = null; irA('ajustes'); }).then(() => { b.disabled = false; });
+    }
     case 'purgar': { const v = ($('#mc-purga', mod) || {}).value; b.disabled = true; return hacer({ accion: 'purgar_anterior', confirmar: v }, r => 'Datos del checador anterior borrados: ' + Object.values(r.borrados).reduce((a, n) => a + n, 0) + ' documentos', () => {}).then(() => { b.disabled = false; }); }
     default: return undefined;
   }
