@@ -130,6 +130,15 @@ anterior*). Sigue el documento "MAYA CHECK" de Sistemas + Recursos Humanos.
 Si falla (fuera de sede, GPS impreciso, sin permiso), se le explica la causa y puede reintentar o **mandar a revisión**
 con un motivo: nunca se rechaza en automático; Dirección lo aprueba o rechaza en Incidencias.
 
+**App en el teléfono (sin Meta, mientras el número de Pepito esté en prueba)**: no necesitan usuario del gestor.
+1. *Empleados* → **Código de alta** junto a la persona (8 letras y números, un solo uso, vence en 72 horas).
+2. En su teléfono abre `gestor-maya.vercel.app/checar.html`. iPhone: Safari → Compartir → **Agregar a inicio** y
+   ábrela desde el ícono (en iPhone hay que activarla desde el ícono). Android: Chrome → menú ⋮ → **Instalar app**.
+3. Escribe el código: el teléfono crea una llave que nunca sale de él y queda ligado a esa persona.
+4. Desde entonces: tocar el ícono → **Validar entrada** / **Validar salida**. Misma revisión de GPS o WiFi, recibo en
+   pantalla con folio. La hora que cuenta es la del servidor. Si cambia de teléfono, genera otro código (el anterior
+   deja de servir) o usa **Quitar**.
+
 **Reglas de entrada** (Ajustes): hasta la hora de entrada, puntual; +1 a +15 min tolerancia; +16 a +40 retardo;
 después retardo grave. Horario y días por persona (Empleados). Día no laboral o feriado: se registra como tal.
 Sin registro **no es falta**: queda pendiente hasta conciliar (permiso, comisión, vacaciones, falla o falta confirmada).

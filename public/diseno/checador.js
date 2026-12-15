@@ -230,10 +230,17 @@ function htmlEmpleados() {
       <button class="btn btn-primary" type="submit">Guardar</button>${editando ? '<button class="btn btn-secondary" type="button" data-mc="cancelar-emp">Cancelar</button>' : ''}
     </form></details>`;
   return `<section class="table-card mc-caja">${form}
-    <div class="mc-tabla"><table><thead><tr><th>ID</th><th>Nombre</th><th>Teléfono</th><th>Área / puesto</th><th>Sede</th><th>Horario</th><th>Días</th><th>Sueldo diario</th><th>Vigencia</th><th></th></tr></thead><tbody>
+    ${datos.alta ? `<div class="mc-codigo" role="status"><p>Código de alta de <b>${esc(datos.alta.nombre)}</b> (sirve una vez, vence en 72 horas):</p><p class="mc-codigo-num">${esc(datos.alta.codigo)}</p>
+      <ol class="mc-pasos"><li>En su teléfono abre <b>${esc(location.origin)}/checar.html</b> (Safari en iPhone, Chrome en Android).</li><li><b>iPhone:</b> Compartir → <b>Agregar a inicio</b>, y ábrela desde el ícono. <b>Android:</b> menú ⋮ → <b>Instalar app</b>.</li><li>Escribe el código. Desde ahí solo toca <b>Validar entrada</b> o <b>Validar salida</b>.</li></ol>
+      <div class="mc-acciones"><button class="btn btn-sm btn-secondary" data-mc="copiar-alta">${icono('link', 14)} Copiar mensaje para mandárselo</button><button class="btn btn-sm btn-secondary" data-mc="cerrar-alta">Cerrar</button></div></div>` : ''}
+    <p class="mc-suave">App en el teléfono: no necesitan usuario del gestor. Genera su código de alta; el teléfono que lo use queda ligado (si cambian de teléfono, genera otro código). Siguen pudiendo usar WhatsApp cuando el número de Pepito esté en producción.</p>
+    <div class="mc-tabla"><table><thead><tr><th>ID</th><th>Nombre</th><th>Teléfono</th><th>Área / puesto</th><th>Sede</th><th>Horario</th><th>Días</th><th>Sueldo diario</th><th>Vigencia</th><th>App en su teléfono</th><th></th></tr></thead><tbody>
     ${l.map(x => `<tr class="${x.activo === false ? 'mc-inactivo' : ''}"><td>${esc(x.id)}</td><td><b>${esc(x.nombre)}</b>${x.activo === false ? ' <em class="mc-etq">inactivo</em>' : ''}</td><td>${esc(x.telefono10 || '')}</td><td>${esc([x.area, x.puesto].filter(Boolean).join(' / '))}</td>
       <td>${esc((sedes.find(s => s.id === x.sede) || {}).nombre || '')}</td><td>${esc(x.entrada || '')}${x.salida ? '–' + esc(x.salida) : ''}</td><td>${DIAS.filter(([n]) => (x.dias || []).includes(n)).map(d => d[1]).join(' ')}</td>
-      <td>${x.sueldoDiario ? pesos(x.sueldoDiario) : ''}</td><td><small>${esc(x.desde || '')}${x.hasta ? ' a ' + esc(x.hasta) : ''}</small></td><td><button class="btn btn-sm btn-secondary" data-editar="${esc(x.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="10">Agrega a tus colaboradores con su teléfono autorizado.</td></tr>'}
+      <td>${x.sueldoDiario ? pesos(x.sueldoDiario) : ''}</td><td><small>${esc(x.desde || '')}${x.hasta ? ' a ' + esc(x.hasta) : ''}</small></td>
+      <td>${x.dispositivo ? `<em class="mc-etq bien">ligada</em><br><small>${esc(x.dispositivo.equipo || 'Teléfono')} · ${esc(new Date(x.dispositivo.desde).toLocaleDateString('es-MX'))}</small>` : x.altaCodigo ? `<em class="mc-etq ojo">código ${esc(x.altaCodigo)}</em><br><small>sin usar</small>` : '<small>sin activar</small>'}
+        ${x.activo !== false ? `<br><button class="btn btn-sm btn-secondary" data-alta="${esc(x.id)}">${x.dispositivo ? 'Cambiar teléfono' : 'Código de alta'}</button>${x.dispositivo ? `<button class="btn btn-sm btn-secondary" data-quitar-tel="${esc(x.id)}">Quitar</button>` : ''}` : ''}</td>
+      <td><button class="btn btn-sm btn-secondary" data-editar="${esc(x.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="11">Agrega a tus colaboradores con su teléfono autorizado.</td></tr>'}
     </tbody></table></div></section>`;
 }
 
@@ -433,6 +440,16 @@ mod.addEventListener('click', async e => {
   const d = b.dataset;
   if (d.tab) return irA(d.tab);
   if (d.resolver) { b.disabled = true; return hacer({ accion: 'incidencia_resolver', id: d.resolver, decision: d.decision }, d.decision === 'aprobar' ? 'Aprobada' : 'Rechazada', () => irA('incidencias')); }
+  if (d.alta) {
+    const emp = ((datos.emps && datos.emps.empleados) || []).find(x => x.id === d.alta);
+    if (emp && emp.dispositivo && !window.confirm('Al usar el código nuevo, el teléfono actual de ' + emp.nombre + ' deja de servir. ¿Generar código?')) return;
+    b.disabled = true;
+    return hacer({ accion: 'alta_crear', emp: d.alta }, null, r => { datos.alta = { nombre: emp ? emp.nombre : '', codigo: r.codigo }; irA('empleados'); }).then(() => { b.disabled = false; });
+  }
+  if (d.quitarTel) {
+    if (!window.confirm('¿Quitar el teléfono ligado? Esa persona tendrá que activar la app con un código nuevo.')) return;
+    return hacer({ accion: 'quitar_telefono', emp: d.quitarTel }, 'Teléfono quitado', () => irA('empleados'));
+  }
   if (d.editar) { editando = ((datos.emps && datos.emps.empleados) || []).find(x => x.id === d.editar) || null; return pintar(); }
   if (d.aqui !== undefined) return medirSede(Number(d.aqui), b);
   if (d.mapa !== undefined) return abrirMapa(Number(d.mapa));
@@ -445,6 +462,11 @@ mod.addEventListener('click', async e => {
     case 'csv': return csv();
     case 'resumen': { const q = rangoReporte(); b.disabled = true; return hacer({ accion: 'enviar_resumen', desde: q.desde, hasta: q.hasta }, 'Resumen enviado a Dirección', () => { b.disabled = false; }); }
     case 'cerrar': { const q = rangoReporte(); b.disabled = true; return hacer({ accion: 'cerrar_mes', mes: q.mes }, 'Mes cerrado', () => pedir('rep', { accion: 'reporte', desde: q.desde, hasta: q.hasta })).then(() => { b.disabled = false; }); }
+    case 'cerrar-alta': datos.alta = null; return pintar();
+    case 'copiar-alta': {
+      const t = 'Hola ' + String(datos.alta.nombre).split(' ')[0] + ', para registrar tu asistencia instala Maya Check: abre ' + location.origin + '/checar.html en tu teléfono (Safari en iPhone o Chrome en Android), agrégala a tu pantalla de inicio, ábrela desde el ícono y escribe este código: ' + datos.alta.codigo + ' (sirve una vez, vence en 72 horas).';
+      return (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => aviso('Mensaje copiado', 'success'), () => window.prompt('Copia este mensaje:', t));
+    }
     case 'cancelar-emp': editando = null; return pintar();
     case 'agregar-sede': { const c = $('#mc-sedes', mod); const tmp = document.createElement('div'); tmp.innerHTML = htmlSede({ radio: 50 }, $$('.mc-sede', c).length, datos.cfg && datos.cfg.miIp); c.appendChild(tmp.firstElementChild); return; }
     case 'probar': return probarAqui(b);
