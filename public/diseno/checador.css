@@ -61,3 +61,5 @@ fieldset.mc-ancho, .mc-sede { border: 1px solid rgba(127, 150, 175, .3); border-
 .mc-medida { margin: 0; }
 .mc-codigo { border: 2px dashed #0f8a6c; border-radius: 14px; padding: 12px 16px; margin: 10px 0 14px; }
 .mc-codigo-num { font: 700 34px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .12em; margin: 6px 0; }
+.mc-tabla td.mc-app { white-space: normal; min-width: 170px; }
+.mc-tabla td.mc-app .btn { margin: 4px 4px 0 0; }
