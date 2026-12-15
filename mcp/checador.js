@@ -301,9 +301,11 @@ async function registrar(o) {
 function reciboDe(r) {
   return { folio: r.folio, tipo: r.tipo, fecha: r.fecha, hora: r.hora, resultado: r.resultado, resultadoTexto: RESULTADOS[r.resultado] || '', estado: r.estado, metodo: r.metodo, nombre: r.nombre };
 }
+// Recibo de WhatsApp: primero el nombre del colaborador (así se reconoce aunque lo reenvíe o lo vea Dirección)
 function textoRecibo(rc) {
-  if (rc.estado === 'revision') return '📝 ' + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' ' + rc.hora + ' enviada a revisión | Folio ' + rc.folio + '. Dirección la revisará y te avisa.';
-  return '✅ ' + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' registrada ' + rc.hora + (rc.tipo === 'entrada' || rc.resultado === 'no_laboral' ? ' | ' + rc.resultadoTexto : '') + ' | Folio ' + rc.folio;
+  const quien = rc.nombre ? '*' + rc.nombre + '*\n' : '';
+  if (rc.estado === 'revision') return '📝 ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' ' + rc.hora + ' enviada a revisión | Folio ' + rc.folio + '. Dirección la revisará y te avisa.';
+  return '✅ ' + quien + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' registrada ' + rc.hora + (rc.tipo === 'entrada' || rc.resultado === 'no_laboral' ? ' | ' + rc.resultadoTexto : '') + ' | Folio ' + rc.folio;
 }
 
 // ── App en el teléfono (sin Meta): código de alta de un solo uso y teléfono ligado con llave propia ──

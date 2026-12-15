@@ -86,7 +86,7 @@ test('Normales: entrada puntual, tolerancia, retardo y grave con folio, hora loc
   const r = await registrar('5511111111', 'ENTRADA', '07:57', '2026-12-16');
   assert.equal(r.info.nombre, 'Ana López');
   assert.equal(r.info.sede, 'Bodega Centro');
-  assert.match(mc.textoRecibo(r.c.recibo), /^✅ Entrada registrada 07:57 \| Puntual \| Folio MC-20261216-/);
+  assert.match(mc.textoRecibo(r.c.recibo), /^✅ \*Ana López\*\nEntrada registrada 07:57 \| Puntual \| Folio MC-20261216-/);
   assert.ok(enviados.some(x => x.tel === '5511111111' && /Entrada registrada 07:57 \| Puntual/.test(x.t)));
   // Salida y fecha local: a las 23:30 de México ya es otro día en UTC, pero la jornada es la de México
   const s = await registrar('5511111111', 'SALIDA', '23:30', '2026-12-16');
