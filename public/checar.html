@@ -65,6 +65,7 @@
   <!-- App: activar el teléfono con el código de alta -->
   <section id="activar" hidden>
     <h1>Activa tu teléfono</h1>
+    <button class="principal" id="btnInstalar1" type="button" hidden>📲 Instalar Maya Check</button>
     <div id="instalar" class="caja info" hidden></div>
     <div id="formaCodigo">
       <p>Escribe el código de alta que te dio Dirección:</p>
@@ -82,6 +83,7 @@
     <p id="appNota" class="caja info" hidden></p>
     <button class="principal" id="btnEntrada" type="button">Validar entrada</button>
     <button class="secundario" id="btnSalida" type="button">Validar salida</button>
+    <button class="secundario" id="btnInstalar2" type="button" hidden>📲 Instalar Maya Check en este teléfono</button>
   </section>
 
   <!-- WhatsApp: enlace temporal -->
@@ -258,6 +260,7 @@
       $('instalar').hidden = false; $('formaCodigo').hidden = false;
     } else { $('instalar').hidden = true; $('formaCodigo').hidden = false; }
     if (codigoUrl) $('codigo').value = codigoUrl.toUpperCase();
+    botonesInstalar();
   }
   $('ligar').addEventListener('click', function () {
     var codigo = $('codigo').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -294,11 +297,26 @@
       $('semanaTexto').textContent = String(r.resumen || '').replace(/\*/g, '');
       $('semana').hidden = false;
       mostrar('app');
+      botonesInstalar();
     }).catch(function (e) {
       if ((e.datos || {}).motivo === 'sin_ligar') { borrarLlave(); llave = null; return pantallaActivar(e.message); }
       fallo(e.message, 'Revisa tu internet y vuelve a abrir Maya Check.');
     });
   }
+
+  // ── Instalar como app (Android/Chrome ofrece el aviso; en iPhone se explica con pasos) ──
+  var avisoInstalar = null;
+  function botonesInstalar() { var ver = !!avisoInstalar && !instalada; $('btnInstalar1').hidden = !ver; $('btnInstalar2').hidden = !ver; if (ver && !iOS) $('instalar').hidden = true; }
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); avisoInstalar = e; botonesInstalar(); });
+  window.addEventListener('appinstalled', function () { avisoInstalar = null; instalada = true; botonesInstalar(); });
+  function instalar() {
+    if (!avisoInstalar) return;
+    avisoInstalar.prompt();
+    avisoInstalar.userChoice.then(function (r) { if (r && r.outcome === 'accepted') { avisoInstalar = null; botonesInstalar(); } });
+  }
+  $('btnInstalar1').addEventListener('click', instalar);
+  $('btnInstalar2').addEventListener('click', instalar);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/checar-sw.js', { scope: '/checar.html' }).catch(function () {});
 
   // ── Modo WhatsApp ──
   function tic() {
