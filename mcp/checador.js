@@ -709,6 +709,18 @@ async function probarUbicacion(quien, d, req) {
     return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: !!s.ip && s.ip === ip };
   }) };
 }
+// "Empezar de cero" (antes de arrancar en serio): borra registros de prueba, incidencias, alertas, cierres y enlaces
+// pendientes. NO toca el catálogo, los teléfonos ligados, las sedes ni las reglas. Queda anotado en la bitácora.
+const DE_PRUEBA = ['REG', 'INC', 'ALE', 'CIE', 'TOK', 'RET'];
+async function borrarRegistros(quien, d) {
+  await exigir(quien, 'direccion');
+  if (d.confirmar !== 'BORRAR') throw falla(400, 'Escribe BORRAR para confirmar');
+  const borrados = {};
+  for (const k of DE_PRUEBA) borrados[C[k]] = await fb().vaciar(C[k], 5000);
+  const total = Object.values(borrados).reduce((a, n) => a + n, 0);
+  await anotar(quien, 'Empezó de cero: borró ' + total + ' documentos de prueba (' + Object.entries(borrados).filter(([, n]) => n).map(([k, n]) => k.replace('mc_', '') + ' ' + n).join(', ') + ')', 'empezar_de_cero');
+  return { ok: true, borrados, total };
+}
 async function purgarAnterior(quien, d) {
   await exigir(quien, 'direccion');
   if (d.confirmar !== 'BORRAR') throw falla(400, 'Escribe BORRAR para confirmar');
@@ -798,5 +810,5 @@ async function textoMensual(quien, d) {
 module.exports = {
   h12, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
-  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
+  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, borrarRegistros, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };

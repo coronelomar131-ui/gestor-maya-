@@ -55,6 +55,7 @@ const CON_SESION = {
   cerrar_mes: (q, d) => mc.cerrarMes(q, d),
   enviar_resumen: (q, d) => enviarResumen(q, d),
   purgar_anterior: (q, d) => mc.purgarAnterior(q, d),
+  borrar_registros: (q, d) => mc.borrarRegistros(q, d),
   probar_ubicacion: (q, d, req) => mc.probarUbicacion(q, d, req),
   alta_crear: (q, d) => mc.crearAlta(q, d),
   quitar_telefono: (q, d) => mc.quitarTelefono(q, d)

@@ -385,3 +385,20 @@ test('Cada registro nuevo también les llega a todos los de Dirección (no a enc
   await mc.atenderWhatsApp('5215511111111', 'ENTRADA', ahora, 'https://gestor');
   assert.equal(enviados.length, 0);
 });
+
+test('Empezar de cero: Dirección borra registros e incidencias de prueba sin tocar empleados, teléfonos ni ajustes', async () => {
+  await registrar('5511111111', 'ENTRADA', '07:55');
+  await registrar('5522222222', 'ENTRADA', '07:56', undefined, lejos());
+  assert.ok(db.col('mc_registros').size >= 1);
+  assert.equal((await pedir('enc', { accion: 'borrar_registros', confirmar: 'BORRAR' })).status, 403);
+  assert.equal((await pedir('dir', { accion: 'borrar_registros', confirmar: 'borrar' })).status, 400);
+  const r = await ok('dir', { accion: 'borrar_registros', confirmar: 'BORRAR' });
+  assert.ok(r.total >= 1);
+  assert.equal(db.col('mc_registros').size, 0);
+  assert.equal(db.col('mc_incidencias').size, 0);
+  assert.equal(db.col('mc_empleados').size, 3, 'los colaboradores se quedan');
+  assert.equal((await ok('dir', { accion: 'config' })).config.sedes.length, 1, 'los ajustes se quedan');
+  assert.ok([...db.col('mc_bitacora').values()].some(b => /Empezó de cero/.test(b.que)));
+  // Se puede volver a registrar normal
+  assert.equal((await registrar('5511111111', 'ENTRADA', '07:58')).status, 200);
+});
