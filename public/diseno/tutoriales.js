@@ -86,12 +86,10 @@ export const TUTORIALES = {
   },
 
   checador: {
-    titulo: 'Checador',
+    titulo: 'Maya Check',
     pasos: [
-      { el: '.chk-principal', titulo: 'Checa estando en la oficina', texto: 'Toca el botón grande al llegar y al salir. La hora la pone el sistema y la ubicación solo se revisa en ese momento.' },
-      { el: '.chk-probar', titulo: 'Probar mi conexión', texto: 'Si no te deja checar, tócalo: te dice en verde o rojo qué falta (ubicación, wifi, teléfono, cámara) y cómo arreglarlo. No toma foto ni registra nada.' },
-      { el: '.chk-historial', titulo: 'Tu historial', texto: 'Aquí ves tus últimos días. Si se te olvidó checar o algo salió mal, pide a Dirección una corrección.' },
-      { el: '.chk-pestanas', titulo: 'Dirección', texto: 'En <b>Hoy</b> ves quién llegó y quién falta; en <b>Reporte</b>, un rango de fechas y su Excel; en <b>Ajustes</b>, la oficina, los horarios, los teléfonos y quién checa sin candado de wifi. Lo tuyo lo cambia otra persona que administre.' }
+      { el: '.mc-cab', titulo: 'Asistencia desde WhatsApp', texto: 'Cada colaborador escribe <b>ENTRADA</b> o <b>SALIDA</b> al número de Pepito, abre el enlace que le llega (vence en 2 minutos) y toca Validar. El servidor revisa su GPS o la red de la oficina, guarda la hora y le manda su recibo con folio.' },
+      { el: '.mc-tabs', titulo: 'Dirección y encargados', texto: '<b>Hoy</b>: programados, puntuales, tolerancias, retardos, graves y sin registro. <b>Reportes</b>: semanal y mensual con CSV y bono sugerido. <b>Incidencias</b>: permisos, faltas, registros manuales y revisiones (Dirección autoriza). <b>Empleados</b> y <b>Ajustes</b>: catálogo, sedes, reglas y alertas.' }
     ]
   },
 

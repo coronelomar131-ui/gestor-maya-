@@ -45,9 +45,9 @@ async function resumenDiario(solo) {
 
 async function alertasChecador() {
   const checador = require('../mcp/checador');
-  const alertas = await checador.alertasDireccion();
+  const alertas = await checador.alertas();
   if (!alertas.length) return [];
-  const para = await checador.destinatariosAlertas();
+  const para = await checador.destinatarios();
   const enviados = [];
   for (const a of alertas) for (const p of para) enviados.push(Object.assign({ alerta: a.clave }, await avisos.avisar(p, { tipo: 'momento', titulo: a.titulo, texto: a.texto })));
   return enviados;
@@ -101,7 +101,7 @@ module.exports = async (req, res) => {
     const salida = { ok: true };
     if (q.get('tarea') === 'tick') {
       salida.alarmas = await avisos.alarmasVencidas();
-      // Checador (Maya Check): alertas de entrada a Dirección y resumen del sábado
+      // Maya Check: alertas de entrada (08:01, 08:16, 08:41) a Dirección y encargados, y resumen del sábado
       salida.checador = await alertasChecador().catch(e => ({ error: e.message }));
       // Ventas de Mercado Libre: si ML está conectado, lo pagado que falte entra al gestor
       salida.mercadolibre = await mercadolibre.importar().then(r => ({ importadas: r.importadas.length, revisadas: r.revisadas })).catch(e => ({ error: e.sinConexion ? 'ML no conectado' : e.message }));

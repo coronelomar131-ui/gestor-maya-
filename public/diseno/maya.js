@@ -15,7 +15,7 @@ const escapar = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&':
 // ── Módulos. Los permisos son los mismos que showModule() en index.html: si cambian allá, cámbialos aquí ──
 const MODULOS = [
   { id: 'dashboard', nombre: 'Resumen', corto: 'Resumen', icono: 'layout-dashboard', grupo: 'Principal', desc: 'Cómo va el negocio hoy' },
-  { id: 'checador', nombre: 'Checador', corto: 'Checador', icono: 'clock', grupo: 'Principal', desc: 'Checa tu entrada y salida en la oficina' },
+  { id: 'checador', nombre: 'Maya Check', corto: 'Maya Check', icono: 'clock', grupo: 'Principal', desc: 'Asistencia desde WhatsApp: entradas, retardos, incidencias y reportes' },
   { id: 'pepito', nombre: 'Pepito', corto: 'Pepito', icono: 'bot', grupo: 'Principal', desc: 'Pídele consultas y tareas a Pepito' },
   { id: 'oficina', nombre: 'Oficina virtual', corto: 'Oficina', icono: 'building', grupo: 'Principal', desc: 'Cada área y su trabajo pendiente' },
   { id: 'notas-entrega', nombre: 'Notas de entrega', corto: 'Notas', icono: 'clipboard-check', grupo: 'Ventas', desc: 'Crea, busca y descarga notas de entrega' },

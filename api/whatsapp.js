@@ -147,30 +147,29 @@ module.exports = async (req, res) => {
   // crear() solo gana una vez. Los ids de Meta pueden traer "/", que Firestore tomaría como ruta
   if (!(await fb().crear('whatsapp_vistos', String(msg.id).replace(/\//g, '_'), { de: acceso.diez(msg.from), ts: Date.now() }))) return res.status(200).json({ ok: true, repetido: true });
 
+  // Maya Check: ENTRADA, SALIDA y MI ASISTENCIA son comandos fijos (sin IA) para quien esté en el catálogo de
+  // empleados, tenga o no cuenta del gestor. La hora que cuenta es la del mensaje según WhatsApp.
+  if (msg.type === 'text' && checador.comando(msg.text && msg.text.body)) {
+    try {
+      const r = await checador.atenderWhatsApp(msg.from, msg.text.body, Number(msg.timestamp) * 1000 || Date.now(), GESTOR);
+      await anotar('Maya Check por WhatsApp: ' + r.cmd, '...' + String(msg.from).slice(-4));
+      await enviar(msg.from, r.texto);
+    } catch (e) {
+      console.error('whatsapp: maya check', e);
+      await enviar(msg.from, 'No pude atender tu registro en este momento. Inténtalo de nuevo en un minuto; si sigue, avísale a tu encargado.');
+    }
+    return res.status(200).json({ ok: true, mayaCheck: true });
+  }
   const usuario = await acceso.porWhatsApp(msg.from);
   if (!usuario) {
     await anotar('número no registrado en el gestor', '...' + String(msg.from).slice(-4) + ' (Pepito → WhatsApp del equipo)');
     await enviar(msg.from, 'Hola, soy Pepito Junior de Maya Autopartes. Este número no está dado de alta en el gestor; pídele a un administrador que lo registre.');
     return res.status(200).json({ ok: true });
   }
-  // Checador (Maya Check): ENTRADA, SALIDA y MI ASISTENCIA son comandos fijos, sin IA, para cualquiera del equipo.
-  // La hora y la ubicación las revisa el servidor en la página del checador; al terminar le llega aquí su recibo.
-  const comando = msg.type === 'text' ? checador.comandoWhatsApp(msg.text && msg.text.body) : '';
-  if (comando) {
-    await anotar('checador por WhatsApp: ' + comando, '...' + String(msg.from).slice(-4));
-    try {
-      if (comando === 'asistencia') await enviar(msg.from, await checador.miAsistencia(usuario.uid));
-      else await enviar(msg.from, 'Para registrar tu *' + comando + '* abre el checador con tu cuenta y toca el botón:\n' + GESTOR + '/?checar=wa\n\nAl terminar te llega aquí tu recibo con la hora y el folio.');
-    } catch (e) {
-      console.error('whatsapp: checador', e);
-      await enviar(msg.from, 'No pude revisar el checador en este momento. Inténtalo de nuevo en un minuto.');
-    }
-    return res.status(200).json({ ok: true, checador: comando });
-  }
   // "Solo checador": Pepito no le contesta nada del negocio (tampoco lo que hubiera quedado guardado para entregarle)
   if (soloChecador(usuario.rol)) {
     await anotar('número de una cuenta Solo checador', '...' + String(msg.from).slice(-4));
-    await enviar(msg.from, 'Hola, soy Pepito Junior de Maya Autopartes. Tu cuenta es solo para el Checador. Escribe *ENTRADA*, *SALIDA* o *MI ASISTENCIA*.');
+    await enviar(msg.from, 'Hola, soy Pepito Junior de Maya Autopartes. Tu cuenta es solo para Maya Check: escribe *ENTRADA*, *SALIDA* o *MI ASISTENCIA*.');
     return res.status(200).json({ ok: true });
   }
   // Al escribir se abre su ventana de 24 horas: primero se le entrega lo que tenía guardado

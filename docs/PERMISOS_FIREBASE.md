@@ -343,8 +343,7 @@ service cloud.firestore {
     match /whatsapp_enviados/{id}  { allow read: if direccion(); }
     match /whatsapp_pendientes/{id} { allow read: if direccion(); }
 
-    // Todo lo que no aparece aquí (ml_tokens, mcp_*, checador_ajustes, checador_dias, checador_meses,
-    // checador_personas, checador_fotos y cualquier colección nueva) queda cerrado
+    // Todo lo que no aparece aquí (ml_tokens, mcp_*, mc_* de Maya Check, checador_* y cualquier colección nueva) queda cerrado
   }
 }
 ```
@@ -386,8 +385,9 @@ está en ninguno: de esta tabla solo lee su propio perfil en `usuarios`.
 | papelera | Admin (respaldo) | Admin (al borrar) | Nadie | inventario.js, cancelar.js |
 | ordenes, recordatorios, pepito_uso, whatsapp_* | Admin (respaldo) | Solo servidor | Solo servidor | respaldos.js |
 | ml_tokens, mcp_* | Solo servidor | Solo servidor | Solo servidor | api/, mcp/ |
-| checador_ajustes, checador_dias, checador_meses, checador_personas | Solo servidor | Solo servidor | Nadie | api/checador.js |
-| checador_fotos | Solo servidor (Dirección las pide una por una) | Solo servidor | Solo servidor (caducadas) | api/checador.js |
+| mc_config, mc_empleados, mc_registros, mc_incidencias, mc_bitacora, mc_cierres, mc_alertas (Maya Check) | Solo servidor | Solo servidor | Nadie (los registros se anulan, no se borran) | api/checador.js |
+| mc_tokens (enlaces de WhatsApp) | Solo servidor | Solo servidor | Solo servidor (usados y vencidos) | api/checador.js |
+| checador_* (checador anterior) | Nadie | Nadie | Dirección, una vez (Ajustes → Checador anterior) | api/checador.js |
 | pepito_vision_uso, pepito_vision_cache | Solo servidor | Solo servidor | Solo servidor | mcp/vision-pieza.js |
 | ia_modelos, ia_estado | Solo servidor | Solo servidor | Solo servidor | mcp/aprendizaje.js |
 

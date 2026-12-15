@@ -140,6 +140,17 @@ const real = {
       return 0;
     }
   },
+  // Borra hasta max documentos de una colección sin leerlos (para quitar datos que ya no se usan). Regresa cuántos borró
+  async vaciar(coleccion, max) {
+    const db = app().firestore();
+    const refs = (await db.collection(coleccion).listDocuments()).slice(0, max || 500);
+    for (let i = 0; i < refs.length; i += 400) {
+      const lote = db.batch();
+      refs.slice(i, i + 400).forEach(r => lote.delete(r));
+      await lote.commit();
+    }
+    return refs.length;
+  },
   async usuarioActivo(uid) {
     try {
       return !(await app().auth().getUser(uid)).disabled;
