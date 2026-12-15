@@ -238,7 +238,7 @@ function htmlEmpleados() {
     ${l.map(x => `<tr class="${x.activo === false ? 'mc-inactivo' : ''}"><td>${esc(x.id)}</td><td><b>${esc(x.nombre)}</b>${x.activo === false ? ' <em class="mc-etq">inactivo</em>' : ''}</td><td>${esc(x.telefono10 || '')}</td><td>${esc([x.area, x.puesto].filter(Boolean).join(' / '))}</td>
       <td>${esc((sedes.find(s => s.id === x.sede) || {}).nombre || '')}</td><td>${esc(x.entrada || '')}${x.salida ? '–' + esc(x.salida) : ''}</td><td>${DIAS.filter(([n]) => (x.dias || []).includes(n)).map(d => d[1]).join(' ')}</td>
       <td>${x.sueldoDiario ? pesos(x.sueldoDiario) : ''}</td><td><small>${esc(x.desde || '')}${x.hasta ? ' a ' + esc(x.hasta) : ''}</small></td>
-      <td>${x.dispositivo ? `<em class="mc-etq bien">ligada</em><br><small>${esc(x.dispositivo.equipo || 'Teléfono')} · ${esc(new Date(x.dispositivo.desde).toLocaleDateString('es-MX'))}</small>` : x.altaCodigo ? `<em class="mc-etq ojo">código ${esc(x.altaCodigo)}</em><br><small>sin usar</small>` : '<small>sin activar</small>'}
+      <td class="mc-app">${x.dispositivo ? `<em class="mc-etq bien">ligada</em><br><small>${esc(x.dispositivo.equipo || 'Teléfono')} · ${esc(new Date(x.dispositivo.desde).toLocaleDateString('es-MX'))}</small>` : x.altaCodigo ? `<em class="mc-etq ojo">código ${esc(x.altaCodigo)}</em><br><small>sin usar</small>` : '<small>sin activar</small>'}
         ${x.activo !== false ? `<br><button class="btn btn-sm btn-secondary" data-alta="${esc(x.id)}">${x.dispositivo ? 'Cambiar teléfono' : 'Código de alta'}</button>${x.dispositivo ? `<button class="btn btn-sm btn-secondary" data-quitar-tel="${esc(x.id)}">Quitar</button>` : ''}` : ''}</td>
       <td><button class="btn btn-sm btn-secondary" data-editar="${esc(x.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="11">Agrega a tus colaboradores con su teléfono autorizado.</td></tr>'}
     </tbody></table></div></section>`;
@@ -436,7 +436,7 @@ mod.addEventListener('input', e => { if (e.target.dataset && e.target.dataset.fi
 
 mod.addEventListener('click', async e => {
   const b = e.target.closest('button');
-  if (!b || !mod.contains(b) || b.disabled || b.type === 'submit') return;
+  if (!b || !mod.contains(b) || b.disabled || (b.type === 'submit' && b.form)) return;
   const d = b.dataset;
   if (d.tab) return irA(d.tab);
   if (d.resolver) { b.disabled = true; return hacer({ accion: 'incidencia_resolver', id: d.resolver, decision: d.decision }, d.decision === 'aprobar' ? 'Aprobada' : 'Rechazada', () => irA('incidencias')); }
