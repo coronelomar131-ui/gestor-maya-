@@ -194,7 +194,7 @@
   // ── Recibo ──
   function recibo(r) {
     var rc = r.recibo;
-    $('reciboTipo').textContent = (r.repetido ? 'Ya estaba registrada tu ' : '') + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + (r.repetido ? '' : (rc.estado === 'revision' ? ' enviada a revisión' : ' registrada'));
+    $('reciboTipo').textContent = (rc.nombre ? rc.nombre + ' · ' : '') + (r.repetido ? 'Ya estaba registrada tu ' : '') + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + (r.repetido ? '' : (rc.estado === 'revision' ? ' enviada a revisión' : ' registrada'));
     $('reciboHora').textContent = rc.hora;
     var res = rc.estado === 'revision' ? 'revision' : rc.resultado;
     $('reciboRes').className = 'res ' + res;
