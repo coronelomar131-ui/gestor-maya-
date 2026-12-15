@@ -109,12 +109,31 @@
     if (rc.estado === 'revision') $('reciboNota').textContent = 'Dirección la revisará. También te llega el aviso por WhatsApp.';
     mostrar('hecho');
   }
+  // Varias lecturas durante unos segundos y se queda con la más precisa (la primera lectura del GPS suele venir de la
+  // red celular y ser mala). Termina antes si ya hay una de ±20 m o mejor. Nunca usa una lectura guardada (maximumAge 0).
   function ubicacion() {
     return new Promise(function (ok) {
       if (!navigator.geolocation) return ok({ error: 'Este navegador no da la ubicación.' });
-      navigator.geolocation.getCurrentPosition(function (p) { ok({ lat: p.coords.latitude, lng: p.coords.longitude, precision: p.coords.accuracy }); },
-        function (e) { ok({ error: e.code === 1 ? 'No diste permiso de ubicación. Actívalo para este sitio en tu navegador y reintenta.' : 'No se pudo obtener tu ubicación. Revisa que el GPS esté prendido y reintenta.' }); },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
+      var mejor = null, n = 0, fin = false, id = null;
+      function terminar(err) {
+        if (fin) return; fin = true;
+        if (id !== null) navigator.geolocation.clearWatch(id);
+        clearTimeout(t1); clearTimeout(t2);
+        if (mejor) return ok({ lat: mejor.coords.latitude, lng: mejor.coords.longitude, precision: mejor.coords.accuracy, edad: Math.max(0, Date.now() - mejor.timestamp), muestras: n });
+        ok({ error: err || 'No se pudo obtener tu ubicación. Revisa que el GPS esté prendido y reintenta.' });
+      }
+      var t1 = setTimeout(function () { terminar(); }, 12000);          // máximo 12 segundos
+      var t2 = setTimeout(function () { if (mejor && mejor.coords.accuracy <= 50) terminar(); }, 6000); // a los 6 s, si ya es buena
+      id = navigator.geolocation.watchPosition(function (p) {
+        n++;
+        if (Date.now() - p.timestamp > 30000) return; // lectura vieja: se ignora
+        if (!mejor || p.coords.accuracy < mejor.coords.accuracy) mejor = p;
+        $('validar').textContent = 'Buscando señal… ±' + Math.round(mejor.coords.accuracy) + ' m';
+        if (mejor.coords.accuracy <= 20 && n >= 2) terminar();
+      }, function (e) {
+        if (e.code === 1) terminar('No diste permiso de ubicación. Actívalo para este sitio (en iPhone: Ajustes → Privacidad → Localización → Safari → "Al usar la app" y "Ubicación exacta") y reintenta.');
+        else if (!mejor && e.code !== 3) terminar();
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
     });
   }
   function enviar(revision) {

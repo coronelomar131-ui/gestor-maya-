@@ -55,3 +55,7 @@ fieldset.mc-ancho, .mc-sede { border: 1px solid rgba(127, 150, 175, .3); border-
   .mc-caja { padding: 12px; }
   .mc-tabla th, .mc-tabla td { padding: 6px; font-size: 13px; }
 }
+.mc-mapa { height: 320px; border-radius: 12px; overflow: hidden; border: 1px solid rgba(127, 150, 175, .3); }
+.mc-pasos { margin: 8px 0 12px; padding-left: 20px; font-size: 14px; }
+.mc-pasos li { margin: 4px 0; }
+.mc-medida { margin: 0; }

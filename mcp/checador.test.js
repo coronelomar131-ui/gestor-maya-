@@ -246,3 +246,34 @@ test('Alertas a Dirección: 08:01, 08:16 y 08:41 una sola vez, por horario, y re
   const sem = a.find(x => x.clave === 'semanal');
   assert.match(sem.texto, /Beto Ruiz: 1\/6 asistencias · 1 retardo\(s\), 20 min/);
 });
+
+test('Ubicación: margen por la precisión (máx. 30 m), lectura vieja, señales de ubicación simulada y "Probar desde aquí"', async () => {
+  const conDist = (m, precision, extra) => Object.assign({ lat: SEDE.lat + m / 111195, lng: SEDE.lng, precision }, extra || {});
+  // 70 m con ±25: el círculo toca la geocerca de 50 m → se acepta
+  let r = await registrar('5511111111', 'ENTRADA', '07:50', '2026-12-14', conDist(70, 25));
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  // 90 m con ±80: el margen se topa en 30 m (90 − 30 = 60 > 50) → no, aunque el círculo sí tocaría
+  r = await registrar('5522222222', 'ENTRADA', '07:50', '2026-12-14', conDist(90, 80));
+  assert.equal(r.c.motivo, 'fuera');
+  // Lectura de hace 2 minutos: se pide una nueva
+  r = await registrar('5522222222', 'ENTRADA', '07:51', '2026-12-14', conDist(5, 10, { edad: 120000 }));
+  assert.equal(r.c.motivo, 'vieja');
+  // Coordenadas idénticas a las de la sede y precisión de ±1 m: entra, pero queda marcado para revisar
+  r = await registrar('5522222222', 'ENTRADA', '07:52', '2026-12-14', { lat: SEDE.lat, lng: SEDE.lng, precision: 1 });
+  assert.equal(r.status, 200);
+  const reg = db.col('mc_registros').get('2026-12-14_EMP-002_entrada');
+  assert.equal(reg.senales.length, 2, JSON.stringify(reg.senales));
+  const t = await ok('dir', { accion: 'tablero' });
+  assert.equal(t.filas.find(x => x.nombre === 'Beto Ruiz').entrada.senales.length, 2);
+  // Mismo punto exacto que otra persona hoy
+  const igual = { lat: reg.lat, lng: reg.lng, precision: 12 };
+  await registrar('5533333333', 'ENTRADA', '08:55', '2026-12-14', igual);
+  assert.match(db.col('mc_registros').get('2026-12-14_EMP-003_entrada').senales.join(' '), /mismas coordenadas que Beto Ruiz/);
+  // Probar desde aquí (no registra nada)
+  const antes = db.col('mc_registros').size;
+  const p = await ok('enc', { accion: 'probar_ubicacion', ubicacion: conDist(40, 8) });
+  assert.deepEqual([p.sedes[0].nombre, p.sedes[0].dist, p.sedes[0].pasa], ['Bodega Centro', 40, true]);
+  assert.equal((await ok('enc', { accion: 'probar_ubicacion', ubicacion: conDist(200, 8) })).sedes[0].pasa, false);
+  assert.equal(db.col('mc_registros').size, antes);
+  assert.equal((await pedir('ven', { accion: 'probar_ubicacion', ubicacion: conDist(5, 5) })).status, 403);
+});
