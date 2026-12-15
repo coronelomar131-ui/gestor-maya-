@@ -709,6 +709,51 @@ async function probarUbicacion(quien, d, req) {
     return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: !!s.ip && s.ip === ip };
   }) };
 }
+// ── Borrar cosas sueltas (Dirección). Se borra de verdad, pero queda anotado en la bitácora qué era ──
+async function borrarRegistro(quien, d) {
+  await exigir(quien, 'direccion');
+  const id = texto(d.id, 80);
+  const r = await fb().obtener(C.REG, id);
+  if (!r) throw falla(404, 'Ese registro ya no existe');
+  await fb().borrar(C.REG, id);
+  // Su revisión pendiente (si había) ya no tiene sentido
+  for (const i of await fb().buscarIgual(C.INC, 'registro', id, 20)) if (i.estado === 'pendiente') await fb().borrar(C.INC, i.id);
+  await anotar(quien, 'Borró la ' + r.tipo + ' de ' + r.nombre + ' del ' + r.fecha + ' (' + h12(r.hora) + ', folio ' + r.folio + ')', C.REG + '/' + id);
+  return { ok: true };
+}
+// Borrar una incidencia deshace lo que hizo al aprobarse: la anulación devuelve el registro, el registro manual se quita
+// y la revisión se lleva su registro "en revisión"
+async function borrarIncidencia(quien, d) {
+  await exigir(quien, 'direccion');
+  const id = texto(d.id, 60);
+  const inc = await fb().obtener(C.INC, id);
+  if (!inc) throw falla(404, 'Esa incidencia ya no existe');
+  if (inc.registro) {
+    const r = await fb().obtener(C.REG, inc.registro);
+    if (r && inc.tipo === 'anular' && inc.estado === 'aprobada' && r.estado === 'anulado') await fb().actualizar(C.REG, inc.registro, { estado: 'valido', anulado: null });
+    if (r && inc.tipo === 'revision' && r.estado === 'revision') await fb().borrar(C.REG, inc.registro);
+  }
+  if (inc.tipo === 'registro_manual' && inc.estado === 'aprobada') {
+    const rid = idRegistro(inc.fecha, inc.emp, inc.tipoRegistro);
+    const r = await fb().obtener(C.REG, rid);
+    if (r && r.metodo === 'manual') await fb().borrar(C.REG, rid);
+  }
+  await fb().borrar(C.INC, id);
+  await anotar(quien, 'Borró la incidencia ' + (INCIDENCIAS[inc.tipo] || inc.tipo) + ' de ' + inc.nombre + ' (' + inc.fecha + ', ' + inc.estado + ')', C.INC + '/' + id);
+  return { ok: true };
+}
+// Borrar a un colaborador del catálogo (su teléfono deja de servir). Sus registros pasados se quedan
+async function borrarEmpleado(quien, d) {
+  await exigir(quien, 'direccion');
+  const id = texto(d.id, 20);
+  const e = await fb().obtener(C.EMP, id);
+  if (!e) throw falla(404, 'Ese colaborador ya no existe');
+  if (e.altaCodigo) await fb().borrar(C.ALT, e.altaCodigo);
+  await fb().borrar(C.EMP, id);
+  await anotar(quien, 'Borró del catálogo a ' + e.nombre + ' (' + id + ', tel. ' + (e.telefono10 || '') + ')', C.EMP + '/' + id);
+  return { ok: true };
+}
+
 // "Empezar de cero" (antes de arrancar en serio): borra registros de prueba, incidencias, alertas, cierres y enlaces
 // pendientes. NO toca el catálogo, los teléfonos ligados, las sedes ni las reglas. Queda anotado en la bitácora.
 const DE_PRUEBA = ['REG', 'INC', 'ALE', 'CIE', 'TOK', 'RET'];
@@ -810,5 +855,5 @@ async function textoMensual(quien, d) {
 module.exports = {
   h12, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
-  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, borrarRegistros, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
+  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, borrarRegistros, borrarRegistro, borrarIncidencia, borrarEmpleado, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };

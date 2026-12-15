@@ -114,7 +114,7 @@ function htmlHoy() {
       <td>${etq(x.situacion, x.entrada && x.entrada.tarde && ['retardo', 'grave', 'tolerancia'].includes(x.situacion) ? '+' + x.entrada.tarde + ' min' : '')}${x.entrada && x.entrada.motivoRevision ? `<br><small>${esc(x.entrada.motivoRevision)}</small>` : ''}${x.entrada && (x.entrada.senales || []).length ? `<br><em class="mc-etq ojo">revisar</em>${x.entrada.senales.map(t => `<br><small>${esc(t)}</small>`).join('')}` : ''}</td>
       <td>${x.salida ? esc(h12(x.salida.hora)) : x.sinSalida ? '<em class="mc-etq ojo">sin salida</em>' : '—'}</td>
       <td>${x.entrada ? esc(METODO[x.entrada.metodo] || x.entrada.metodo) + (x.entrada.dist != null ? ' · ' + x.entrada.dist + ' m' : '') + (x.entrada.precision != null ? ' ±' + x.entrada.precision : '') : ''}</td>
-      <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small>${yo.direccion ? [x.entrada, x.salida].filter(Boolean).map((g, k) => `<br><button type="button" class="btn btn-sm btn-secondary" data-anular="${esc(g.id)}" data-emp="${esc(x.emp)}" data-fecha="${esc(x.fecha)}" data-que="${k === 0 && x.entrada ? 'entrada' : 'salida'} ${esc(h12(g.hora))} de ${esc(x.nombre)}">${icono('trash-2', 13)} Anular ${k === 0 && x.entrada ? 'entrada' : 'salida'}</button>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
+      <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small>${yo.direccion ? [x.entrada, x.salida].filter(Boolean).map((g, k) => `<br><button type="button" class="btn btn-sm btn-secondary" data-anular="${esc(g.id)}" data-emp="${esc(x.emp)}" data-fecha="${esc(x.fecha)}" data-que="${k === 0 && x.entrada ? 'entrada' : 'salida'} ${esc(h12(g.hora))} de ${esc(x.nombre)}">Anular ${k === 0 && x.entrada ? 'entrada' : 'salida'}</button> <button type="button" class="btn btn-sm btn-danger" data-borrar-reg="${esc(g.id)}" data-que="${k === 0 && x.entrada ? 'entrada' : 'salida'} ${esc(h12(g.hora))} de ${esc(x.nombre)}">${icono('trash-2', 13)} Borrar</button>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
     </tbody></table></div></section>`;
 }
 
@@ -199,7 +199,7 @@ function htmlIncidencias() {
       <small>Motivo: ${esc(i.motivo)}${i.evidencia ? ' · Evidencia: ' + esc(i.evidencia) : ''}</small>
       <small>Solicitó ${esc((i.solicitante || {}).nombre || '')}${i.aprobador ? ' · ' + (i.estado === 'aprobada' ? 'Aprobó ' : 'Rechazó ') + esc(i.aprobador.nombre) : ''}</small>
       ${(i.historial || []).length > 1 ? `<details><summary>Historial</summary><ul>${i.historial.map(h => `<li><small>${esc(new Date(h.t).toLocaleString('es-MX', { timeZone: ZONA }))} · ${esc(h.nombre)}: ${esc(h.que)}</small></li>`).join('')}</ul></details>` : ''}</div>
-    <div class="mc-acciones">${i.estado === 'pendiente' ? (yo.direccion ? `<button class="btn btn-sm btn-primary" data-resolver="${esc(i.id)}" data-decision="aprobar">Aprobar</button><button class="btn btn-sm btn-secondary" data-resolver="${esc(i.id)}" data-decision="rechazar">Rechazar</button>` : '<em class="mc-etq ojo">pendiente</em>') : `<em class="mc-etq ${i.estado === 'aprobada' ? 'bien' : ''}">${esc(i.estado)}</em>`}</div></li>`;
+    <div class="mc-acciones">${i.estado === 'pendiente' ? (yo.direccion ? `<button class="btn btn-sm btn-primary" data-resolver="${esc(i.id)}" data-decision="aprobar">Aprobar</button><button class="btn btn-sm btn-secondary" data-resolver="${esc(i.id)}" data-decision="rechazar">Rechazar</button>` : '<em class="mc-etq ojo">pendiente</em>') : `<em class="mc-etq ${i.estado === 'aprobada' ? 'bien' : ''}">${esc(i.estado)}</em>`}${yo.direccion ? `<button class="btn btn-sm btn-danger" data-borrar-inc="${esc(i.id)}" data-que="${esc((tipos[i.tipo] || i.tipo) + ' de ' + i.nombre)}">${icono('trash-2', 13)} Borrar</button>` : ''}</div></li>`;
   const pend = r.lista.filter(i => i.estado === 'pendiente'), resto = r.lista.filter(i => i.estado !== 'pendiente');
   return `<section class="table-card mc-caja">${form}
     <h3>Pendientes (${pend.length})</h3><ul class="mc-lista">${pend.map(fila).join('') || '<li class="mc-suave">Nada pendiente.</li>'}</ul>
@@ -242,7 +242,7 @@ function htmlEmpleados() {
       <td>${x.sueldoDiario ? pesos(x.sueldoDiario) : ''}</td><td><small>${esc(x.desde || '')}${x.hasta ? ' a ' + esc(x.hasta) : ''}</small></td>
       <td class="mc-app">${x.dispositivo ? `<em class="mc-etq bien">ligada</em><br><small>${esc(x.dispositivo.equipo || 'Teléfono')} · ${esc(new Date(x.dispositivo.desde).toLocaleDateString('es-MX'))}</small>` : x.altaCodigo ? `<em class="mc-etq ojo">código ${esc(x.altaCodigo)}</em><br><small>sin usar</small>` : '<small>sin activar</small>'}
         ${x.activo !== false ? `<br><button class="btn btn-sm btn-secondary" data-alta="${esc(x.id)}">${x.dispositivo ? 'Cambiar teléfono' : 'Código de alta'}</button>${x.dispositivo ? `<button class="btn btn-sm btn-secondary" data-quitar-tel="${esc(x.id)}">Quitar</button>` : ''}` : ''}</td>
-      <td><button class="btn btn-sm btn-secondary" data-editar="${esc(x.id)}">Editar</button></td></tr>`).join('') || '<tr><td colspan="11">Agrega a tus colaboradores con su teléfono autorizado.</td></tr>'}
+      <td><button class="btn btn-sm btn-secondary" data-editar="${esc(x.id)}">Editar</button> <button class="btn btn-sm btn-danger" data-borrar-emp="${esc(x.id)}" data-que="${esc(x.nombre)}">${icono('trash-2', 13)} Borrar</button></td></tr>`).join('') || '<tr><td colspan="11">Agrega a tus colaboradores con su teléfono autorizado.</td></tr>'}
     </tbody></table></div></section>`;
 }
 
@@ -450,6 +450,21 @@ mod.addEventListener('click', async e => {
     if (emp && emp.dispositivo && !window.confirm('Al usar el código nuevo, el teléfono actual de ' + emp.nombre + ' deja de servir. ¿Generar código?')) return;
     b.disabled = true;
     return hacer({ accion: 'alta_crear', emp: d.alta }, null, r => { datos.alta = { nombre: emp ? emp.nombre : '', codigo: r.codigo }; irA('empleados'); }).then(() => { b.disabled = false; });
+  }
+  if (d.borrarReg) {
+    if (!window.confirm('¿Borrar la ' + d.que + '? Se quita para siempre (queda anotado en la bitácora).')) return;
+    b.disabled = true;
+    return hacer({ accion: 'borrar_registro', id: d.borrarReg }, 'Registro borrado', () => irA('hoy')).then(() => { b.disabled = false; });
+  }
+  if (d.borrarInc) {
+    if (!window.confirm('¿Borrar la incidencia ' + d.que + '? Si ya estaba aprobada, se deshace lo que hizo.')) return;
+    b.disabled = true;
+    return hacer({ accion: 'borrar_incidencia', id: d.borrarInc }, 'Incidencia borrada', () => irA('incidencias')).then(() => { b.disabled = false; });
+  }
+  if (d.borrarEmp) {
+    if (!window.confirm('¿Borrar a ' + d.que + ' de Maya Check? Su teléfono deja de servir y ya no aparece en el tablero. Si solo dejó de trabajar, mejor edítalo y quita "Activo".')) return;
+    b.disabled = true;
+    return hacer({ accion: 'borrar_empleado', id: d.borrarEmp }, 'Colaborador borrado', () => { editando = null; irA('empleados'); }).then(() => { b.disabled = false; });
   }
   if (d.anular) {
     const motivo = window.prompt('¿Por qué se anula la ' + d.que + '? (queda en la bitácora; el registro no se borra, deja de contar)', 'Registro de prueba');
