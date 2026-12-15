@@ -402,3 +402,42 @@ test('Empezar de cero: Dirección borra registros e incidencias de prueba sin to
   // Se puede volver a registrar normal
   assert.equal((await registrar('5511111111', 'ENTRADA', '07:58')).status, 200);
 });
+
+test('Botones Borrar: registro suelto, incidencia (deshace lo aprobado) y colaborador, solo Dirección y con bitácora', async () => {
+  // Registro
+  await registrar('5511111111', 'ENTRADA', '07:55');
+  const rid = '2026-12-14_EMP-001_entrada';
+  assert.equal((await pedir('enc', { accion: 'borrar_registro', id: rid })).status, 403);
+  await ok('dir', { accion: 'borrar_registro', id: rid });
+  assert.equal(db.col('mc_registros').has(rid), false);
+  assert.equal((await pedir('dir', { accion: 'borrar_registro', id: rid })).status, 404);
+  // Revisión pendiente: al borrar el registro se va su incidencia
+  await registrar('5522222222', 'ENTRADA', '07:56', undefined, lejos()).then(r => pedir(null, { accion: 'validar', token: r.token, revision: true, motivo: 'El GPS falla' }));
+  assert.equal([...db.col('mc_incidencias').values()].filter(i => i.tipo === 'revision').length, 1);
+  await ok('dir', { accion: 'borrar_registro', id: '2026-12-14_EMP-002_entrada' });
+  assert.equal([...db.col('mc_incidencias').values()].filter(i => i.tipo === 'revision').length, 0);
+  // Incidencia de anulación aprobada: al borrarla, el registro vuelve a contar
+  await registrar('5533333333', 'ENTRADA', '08:55');
+  const anul = await ok('dir', { accion: 'incidencia_crear', tipo: 'anular', emp: 'EMP-003', fecha: '2026-12-14', registro: '2026-12-14_EMP-003_entrada', motivo: 'Prueba' });
+  const incId = [...db.col('mc_incidencias')].find(([, i]) => i.tipo === 'anular')[0];
+  assert.ok(anul.ok);
+  await ok('dir', { accion: 'borrar_incidencia', id: incId });
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-003_entrada').estado, 'valido');
+  // Registro manual aprobado: al borrar la incidencia se quita el registro manual
+  await ok('dir', { accion: 'incidencia_crear', tipo: 'registro_manual', emp: 'EMP-001', fecha: '2026-12-14', tipoRegistro: 'entrada', hora: '08:00', motivo: 'Sin internet' });
+  const manual = [...db.col('mc_incidencias')].find(([, i]) => i.tipo === 'registro_manual')[0];
+  assert.equal(db.col('mc_registros').get(rid).metodo, 'manual');
+  await ok('dir', { accion: 'borrar_incidencia', id: manual });
+  assert.equal(db.col('mc_registros').has(rid), false);
+  // Colaborador
+  await ok('dir', { accion: 'alta_crear', emp: 'EMP-002' });
+  assert.equal((await pedir('enc', { accion: 'borrar_empleado', id: 'EMP-002' })).status, 403);
+  await ok('dir', { accion: 'borrar_empleado', id: 'EMP-002' });
+  assert.equal(db.col('mc_empleados').has('EMP-002'), false);
+  assert.equal(db.col('mc_altas').size, 0, 'su código pendiente también se va');
+  assert.match((await mc.atenderWhatsApp('5215522222222', 'ENTRADA', ahora, 'https://gestor')).texto, /no está registrado/);
+  const bit = [...db.col('mc_bitacora').values()].map(b => b.que).join(' | ');
+  assert.match(bit, /Borró la entrada de Ana López/);
+  assert.match(bit, /Borró la incidencia Anular registro de Carla Díaz/);
+  assert.match(bit, /Borró del catálogo a Beto Ruiz/);
+});
