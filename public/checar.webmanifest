@@ -1,0 +1,17 @@
+{
+  "name": "Maya Check",
+  "short_name": "Maya Check",
+  "description": "Registro de asistencia de Maya Autopartes",
+  "start_url": "/checar.html",
+  "scope": "/checar.html",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f2036",
+  "theme_color": "#0f2036",
+  "lang": "es-MX",
+  "icons": [
+    { "src": "/mc-icono-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/mc-icono-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/mc-icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

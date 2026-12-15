@@ -277,3 +277,72 @@ test('Ubicación: margen por la precisión (máx. 30 m), lectura vieja, señales
   assert.equal(db.col('mc_registros').size, antes);
   assert.equal((await pedir('ven', { accion: 'probar_ubicacion', ubicacion: conDist(5, 5) })).status, 403);
 });
+
+// ── App en el teléfono (sin Meta): código de alta, llave del teléfono y reto firmado ──
+const nodeCrypto = require('crypto');
+function telefonoApp() {
+  const { publicKey, privateKey } = nodeCrypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const jwk = publicKey.export({ format: 'jwk' });
+  return { jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, firmar: m => nodeCrypto.sign('sha256', Buffer.from(m), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64') };
+}
+async function checarApp(tel, dev, tipo, ubic, extra) {
+  const r = await pedir(null, { accion: 'app_reto', dispositivo: dev });
+  if (r.status !== 200) return r;
+  const d = Object.assign({ accion: 'app_checar', dispositivo: dev, reto: r.c.reto, tipo, ubicacion: ubic === undefined ? Object.assign(enSede(), { edad: 500 }) : ubic }, extra || {});
+  d.firma = tel.firmar(mc.mensajeApp(d));
+  if (extra && extra.cambiar) extra.cambiar(d);
+  return pedir(null, d, extra && extra.ip);
+}
+
+test('App: código de alta de un solo uso, teléfono ligado, registro firmado y sin usuario del gestor', async () => {
+  aLas('07:40');
+  assert.equal((await pedir('enc', { accion: 'alta_crear', emp: 'EMP-001' })).status, 403, 'solo Dirección genera códigos');
+  const alta = await ok('dir', { accion: 'alta_crear', emp: 'EMP-001' });
+  assert.match(alta.codigo, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+  const tel = telefonoApp();
+  let r = await pedir(null, { accion: 'app_ligar', codigo: 'ZZZZ-ZZZZ', jwk: tel.jwk });
+  assert.equal(r.status, 410);
+  r = await pedir(null, { accion: 'app_ligar', codigo: alta.codigo.toLowerCase(), jwk: tel.jwk, equipo: 'iPhone' });
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  const dev = r.c.dispositivo;
+  assert.equal(r.c.nombre, 'Ana López');
+  assert.equal((await pedir(null, { accion: 'app_ligar', codigo: alta.codigo, jwk: telefonoApp().jwk })).status, 410, 'el código sirve una sola vez');
+  const emps = await ok('dir', { accion: 'empleados' });
+  assert.deepEqual(emps.empleados.find(e => e.id === 'EMP-001').dispositivo.equipo, 'iPhone');
+  assert.equal(JSON.stringify(emps).includes(tel.jwk.x), false, 'la llave no sale en la lista');
+  // Estado y registro firmado (hora del servidor)
+  let est = await ok(null, { accion: 'app_estado', dispositivo: dev });
+  assert.deepEqual([est.nombre, est.hoyEntrada, est.laborable], ['Ana López', null, true]);
+  r = await checarApp(tel, dev, 'entrada');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(r.c.recibo.resultado, 'puntual');
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-001_entrada').origen, 'app');
+  est = await ok(null, { accion: 'app_estado', dispositivo: dev });
+  assert.equal(est.hoyEntrada.hora, '07:40');
+  // Otro teléfono (otra llave) no puede firmar por ella; un reto no se reutiliza; una ubicación cambiada invalida la firma
+  aLas('18:00');
+  r = await checarApp(telefonoApp(), dev, 'salida');
+  assert.equal(r.c.motivo, 'firma');
+  r = await checarApp(tel, dev, 'salida', undefined, { cambiar: d => { d.ubicacion = Object.assign({}, d.ubicacion, { lat: d.ubicacion.lat + 0.001 }); } });
+  assert.equal(r.c.motivo, 'firma');
+  const reto = (await ok(null, { accion: 'app_reto', dispositivo: dev })).reto;
+  const d = { accion: 'app_checar', dispositivo: dev, reto, tipo: 'salida', ubicacion: Object.assign(enSede(), { edad: 300 }) };
+  d.firma = tel.firmar(mc.mensajeApp(d));
+  assert.equal((await pedir(null, d)).status, 200);
+  assert.equal((await pedir(null, d)).c.motivo, 'reto', 'el reto sirve una vez');
+  // Fuera de la sede: error con causa y revisión (queda pendiente para Dirección)
+  aLas('08:10', '2026-12-15');
+  r = await checarApp(tel, dev, 'entrada', Object.assign(lejos(), { edad: 400 }));
+  assert.deepEqual([r.status, r.c.motivo, r.c.puedeRevision], [422, 'fuera', true]);
+  r = await checarApp(tel, dev, 'entrada', Object.assign(lejos(), { edad: 400 }), { revision: true, motivo: 'Fui a recoger una pieza al proveedor' });
+  assert.equal(r.c.recibo.estado, 'revision');
+  // Cambiar o quitar el teléfono deja sin servir al anterior
+  await ok('dir', { accion: 'quitar_telefono', emp: 'EMP-001' });
+  assert.equal((await pedir(null, { accion: 'app_estado', dispositivo: dev })).c.motivo, 'sin_ligar');
+  // Editar los datos del colaborador no le quita el teléfono
+  const a2 = await ok('dir', { accion: 'alta_crear', emp: 'EMP-002' });
+  const t2 = telefonoApp();
+  const dev2 = (await ok(null, { accion: 'app_ligar', codigo: a2.codigo, jwk: t2.jwk })).dispositivo;
+  await ok('dir', { accion: 'empleado_guardar', id: 'EMP-002', nombre: 'Beto Ruiz Pérez', telefono: '5522222222', dias: [1, 2, 3, 4, 5, 6] });
+  assert.equal((await ok(null, { accion: 'app_estado', dispositivo: dev2 })).nombre, 'Beto Ruiz Pérez');
+});

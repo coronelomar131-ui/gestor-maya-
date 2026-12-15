@@ -1,6 +1,7 @@
 // Maya Check (la lógica está en mcp/checador.js; la página de registro es /checar.html y el panel, /diseno/checador.js).
 // Todo por POST { accion, ... }:
 //   Sin sesión (enlace de WhatsApp):  token_info · validar        (el token de un solo uso es la llave)
+//   Sin sesión (app del teléfono):    app_ligar (código de alta) · app_estado · app_reto · app_checar (firmado con la llave del teléfono)
 //   Con sesión del gestor:            mio (lo propio del colaborador)
 //   Encargados y Dirección:           tablero · reporte · incidencias · incidencia_crear · empleados · config
 //   Solo Dirección:                   incidencia_resolver · empleado_guardar · config_guardar · cerrar_mes · enviar_resumen · purgar_anterior
@@ -41,7 +42,9 @@ const CON_SESION = {
   cerrar_mes: (q, d) => mc.cerrarMes(q, d),
   enviar_resumen: (q, d) => enviarResumen(q, d),
   purgar_anterior: (q, d) => mc.purgarAnterior(q, d),
-  probar_ubicacion: (q, d, req) => mc.probarUbicacion(q, d, req)
+  probar_ubicacion: (q, d, req) => mc.probarUbicacion(q, d, req),
+  alta_crear: (q, d) => mc.crearAlta(q, d),
+  quitar_telefono: (q, d) => mc.quitarTelefono(q, d)
 };
 
 module.exports = async (req, res) => {
@@ -51,6 +54,11 @@ module.exports = async (req, res) => {
     const accion = String(d.accion || '');
     if (accion === 'token_info') return responder(res, 200, await mc.infoToken(d));
     if (accion === 'validar') return responder(res, 200, await mc.validar(d, req, enviar));
+    // App en el teléfono (sin sesión: el teléfono se identifica con su llave ligada por el código de alta)
+    if (accion === 'app_ligar') return responder(res, 200, await mc.ligarTelefono(d));
+    if (accion === 'app_estado') return responder(res, 200, await mc.appEstado(d));
+    if (accion === 'app_reto') return responder(res, 200, await mc.appReto(d));
+    if (accion === 'app_checar') return responder(res, 200, await mc.appChecar(d, req, enviar));
     if (!Object.prototype.hasOwnProperty.call(CON_SESION, accion)) return responder(res, 400, { error: 'Acción no válida' });
     const quien = await acceso.porToken(req);
     if (!quien) return responder(res, 401, { error: 'Inicia sesión de nuevo' });

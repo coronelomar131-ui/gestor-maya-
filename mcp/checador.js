@@ -15,7 +15,7 @@ const crypto = require('crypto');
 const { fb } = require('./firebase');
 
 const ZONA = 'America/Mexico_City';
-const C = { CONFIG: 'mc_config', EMP: 'mc_empleados', TOK: 'mc_tokens', REG: 'mc_registros', INC: 'mc_incidencias', BIT: 'mc_bitacora', CIE: 'mc_cierres', ALE: 'mc_alertas' };
+const C = { CONFIG: 'mc_config', EMP: 'mc_empleados', TOK: 'mc_tokens', REG: 'mc_registros', INC: 'mc_incidencias', BIT: 'mc_bitacora', CIE: 'mc_cierres', ALE: 'mc_alertas', ALT: 'mc_altas', RET: 'mc_retos' };
 const TIPOS = ['entrada', 'salida'];
 const RESULTADOS = { puntual: 'Puntual', tolerancia: 'Tolerancia', retardo: 'Retardo', grave: 'Retardo grave', no_laboral: 'Día no laboral', salida: 'Salida' };
 // Incidencias: las que justifican el día (no cuentan como falta ni contra el bono), la falta confirmada y las de registro
@@ -253,38 +253,49 @@ async function validar(d, req, enviar) {
     if (texto(d.motivo, 300).length < 3) throw falla(400, 'Escribe el motivo para la revisión (por ejemplo: "no agarra el GPS").', 'motivo');
   } else if (ahora > tk.expira) throw falla(410, 'El enlace venció. Escribe ' + tipo.toUpperCase() + ' de nuevo por WhatsApp.', 'vencido');
 
-  const ubic = leerUbicacion(d.ubicacion), ip = ipDe(req), sede = sedeDe(c, e.sede);
+  return registrar({ c, e, tipo, msgT: tk.msgT, ahora, ubic: leerUbicacion(d.ubicacion), ip: ipDe(req), revision, motivo: d.motivo, origen: 'WhatsApp', enviar,
+    alFallar: async pr => {
+      await fb().modificar(C.TOK, tk.id, x => ({ intentos: num(x.intentos) + 1, ultimo: pr.motivo }));
+      return ahora <= tk.creado + c.minutosRevision * 60000;
+    },
+    alTerminar: () => fb().borrar(C.TOK, tk.id) });
+}
+// El motor común (WhatsApp y app): revisa la presencia, clasifica y guarda un solo registro por empleado, jornada y tipo
+async function registrar(o) {
+  const { c, e, tipo, msgT, ahora, ubic, ip, revision } = o;
+  const m = local(msgT), fecha = m.fecha;
+  const sede = sedeDe(c, e.sede);
   const pr = presencia(c, sede, ubic, ip);
-  const senales = pr.ok && pr.metodo === 'gps' ? senalesDe(sede, ubic, await registrosEntre(fecha, fecha), e.id) : [];
   if (!pr.ok && !revision) {
-    await fb().modificar(C.TOK, tk.id, x => ({ intentos: num(x.intentos) + 1, ultimo: pr.motivo }));
-    throw falla(422, pr.mensaje, pr.motivo, { puedeRevision: ahora <= tk.creado + c.minutosRevision * 60000, distancia: pr.dist });
+    const puede = await o.alFallar(pr);
+    throw falla(422, pr.mensaje, pr.motivo, { puedeRevision: puede, distancia: pr.dist });
   }
+  const senales = pr.ok && pr.metodo === 'gps' ? senalesDe(sede, ubic, await registrosEntre(fecha, fecha), e.id) : [];
   const cl = tipo === 'entrada' ? clasificar(c, e, fecha, m.seg) : { resultado: laborable(c, e, fecha) ? 'salida' : 'no_laboral', tarde: 0 };
   const id = idRegistro(fecha, e.id, tipo);
   const reg = {
-    folio: folioDe(fecha, e.id, tipo, tk.msgT), emp: e.id, nombre: e.nombre, area: e.area || '', fecha, tipo,
-    msgT: tk.msgT, valT: ahora, hora: m.hora, horaSeg: m.horaSeg, horaValidacion: local(ahora).horaSeg,
+    folio: folioDe(fecha, e.id, tipo, msgT), emp: e.id, nombre: e.nombre, area: e.area || '', fecha, tipo,
+    msgT, valT: ahora, hora: m.hora, horaSeg: m.horaSeg, horaValidacion: local(ahora).horaSeg, origen: o.origen,
     sede: e.sede || '', sedeNombre: sede ? sede.nombre : '', metodo: pr.ok ? pr.metodo : 'revision', dist: pr.dist == null ? null : pr.dist, precision: pr.precision == null ? null : pr.precision,
-    resultado: cl.resultado, tarde: cl.tarde, estado: pr.ok ? 'valido' : 'revision', motivoRevision: revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(d.motivo, 300) : '', ip,
+    resultado: cl.resultado, tarde: cl.tarde, estado: pr.ok ? 'valido' : 'revision', motivoRevision: revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(o.motivo, 300) : '', ip,
     lat: ubic ? ubic.lat : null, lng: ubic ? ubic.lng : null, muestras: ubic ? ubic.muestras : 0, senales
   };
   const previo = await fb().obtener(C.REG, id);
   if (previo && previo.estado !== 'anulado') {
-    await fb().borrar(C.TOK, tk.id);
+    await o.alTerminar();
     return { ok: true, repetido: true, recibo: reciboDe(previo) };
   }
-  // Un registro por empleado, jornada y tipo: crear() solo gana una vez aunque lleguen dos envíos a la vez
+  // crear() solo gana una vez aunque lleguen dos envíos a la vez
   if (previo) await fb().guardar(C.REG, id + '_anulado_' + previo.valT, previo);
   const creado = previo ? (await fb().guardar(C.REG, id, reg), true) : await fb().crear(C.REG, id, reg);
-  await fb().borrar(C.TOK, tk.id);
+  await o.alTerminar();
   if (!creado) return { ok: true, repetido: true, recibo: reciboDe(await fb().obtener(C.REG, id)) };
   if (!pr.ok) {
     await fb().agregar(C.INC, { tipo: 'revision', emp: e.id, nombre: e.nombre, fecha, hasta: fecha, registro: id, tipoRegistro: tipo, hora: m.hora, motivo: reg.motivoRevision, evidencia: '',
-      solicitante: { uid: '', nombre: e.nombre + ' (WhatsApp)' }, creado: ahora, estado: 'pendiente', historial: [{ t: ahora, nombre: e.nombre, que: 'Pidió revisión desde la página de registro' }] });
+      solicitante: { uid: '', nombre: e.nombre + ' (' + o.origen + ')' }, creado: ahora, estado: 'pendiente', historial: [{ t: ahora, nombre: e.nombre, que: 'Pidió revisión desde ' + (o.origen === 'app' ? 'la app' : 'la página de registro') }] });
   }
   const recibo = reciboDe(reg);
-  if (enviar && e.telefono10) await Promise.race([enviar(e.telefono10, textoRecibo(recibo)).catch(() => null), new Promise(ok => setTimeout(ok, 4000))]);
+  if (o.enviar && e.telefono10) await Promise.race([o.enviar(e.telefono10, textoRecibo(recibo)).catch(() => null), new Promise(ok => setTimeout(ok, 4000))]);
   return { ok: true, recibo };
 }
 function reciboDe(r) {
@@ -293,6 +304,100 @@ function reciboDe(r) {
 function textoRecibo(rc) {
   if (rc.estado === 'revision') return '📝 ' + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' ' + rc.hora + ' enviada a revisión | Folio ' + rc.folio + '. Dirección la revisará y te avisa.';
   return '✅ ' + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + ' registrada ' + rc.hora + (rc.tipo === 'entrada' || rc.resultado === 'no_laboral' ? ' | ' + rc.resultadoTexto : '') + ' | Folio ' + rc.folio;
+}
+
+// ── App en el teléfono (sin Meta): código de alta de un solo uso y teléfono ligado con llave propia ──
+// Dirección genera un código para cada colaborador (esa es la aprobación). La app (checar.html instalada en la pantalla
+// de inicio) crea una llave que nunca sale del teléfono, la liga con el código y desde entonces firma cada registro con
+// un reto de un solo uso que da el servidor. La presencia se revisa igual que por WhatsApp (GPS o red de la oficina).
+const LETRAS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const normCodigo = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+async function crearAlta(quien, d) {
+  await exigir(quien, 'direccion');
+  const id = texto(d.emp, 20);
+  const e = await fb().obtener(C.EMP, id);
+  if (!e || e.activo === false) throw falla(404, 'No encontré a ese colaborador activo');
+  if (e.altaCodigo) await fb().borrar(C.ALT, e.altaCodigo);
+  let codigo = '';
+  for (let i = 0; i < 8; i++) codigo += LETRAS[crypto.randomInt(LETRAS.length)];
+  const expira = reloj() + 72 * 3600000;
+  await fb().guardar(C.ALT, codigo, { emp: id, creado: reloj(), expira, por: quien.nombre });
+  await fb().actualizar(C.EMP, id, { altaCodigo: codigo });
+  await anotar(quien, 'Generó código de alta de la app para ' + e.nombre + (e.dispositivoId ? ' (reemplaza su teléfono ligado)' : ''), C.EMP + '/' + id);
+  return { ok: true, codigo: codigo.slice(0, 4) + '-' + codigo.slice(4), expira };
+}
+async function quitarTelefono(quien, d) {
+  await exigir(quien, 'direccion');
+  const id = texto(d.emp, 20);
+  const e = await fb().obtener(C.EMP, id);
+  if (!e) throw falla(404, 'No encontré a ese colaborador');
+  await fb().actualizar(C.EMP, id, { dispositivoId: '', dispositivo: null });
+  await anotar(quien, 'Quitó el teléfono ligado de ' + e.nombre, C.EMP + '/' + id);
+  return { ok: true };
+}
+function llavePublica(jwk) {
+  if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.x !== 'string' || typeof jwk.y !== 'string' || jwk.d) return null;
+  try { return crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: jwk.x, y: jwk.y }, format: 'jwk' }); } catch (e) { return null; }
+}
+async function ligarTelefono(d) {
+  const codigo = normCodigo(d.codigo);
+  if (codigo.length !== 8) throw falla(400, 'El código tiene 8 letras y números (por ejemplo ABCD-2345).', 'codigo');
+  const alta = await fb().obtener(C.ALT, codigo);
+  if (!alta || alta.expira < reloj()) throw falla(410, 'Ese código no existe, ya se usó o venció. Pide uno nuevo a Dirección.', 'codigo');
+  if (!llavePublica(d.jwk)) throw falla(400, 'Este navegador no pudo crear la llave del teléfono. Usa Safari (iPhone) o Chrome (Android) actualizados.', 'llave');
+  const e = await fb().obtener(C.EMP, alta.emp);
+  if (!e || e.activo === false) throw falla(410, 'Tu registro no está activo. Avísale a Dirección.', 'codigo');
+  const jwk = { kty: 'EC', crv: 'P-256', x: d.jwk.x, y: d.jwk.y };
+  const dispositivoId = crypto.createHash('sha256').update(jwk.x + '.' + jwk.y).digest('base64url');
+  // El código sirve una sola vez: se borra antes de ligar
+  await fb().borrar(C.ALT, codigo);
+  await fb().actualizar(C.EMP, alta.emp, { dispositivoId, dispositivo: { jwk, equipo: texto(d.equipo, 60), desde: reloj() }, altaCodigo: '' });
+  await anotar(null, 'Se ligó el teléfono de ' + e.nombre + ' (' + (texto(d.equipo, 60) || 'sin nombre') + ') con el código de ' + alta.por, C.EMP + '/' + alta.emp);
+  return { ok: true, dispositivo: dispositivoId, nombre: e.nombre };
+}
+async function empleadoDeDispositivo(dev) {
+  const id = texto(dev, 64);
+  if (!/^[A-Za-z0-9_-]{40,64}$/.test(id)) throw falla(401, 'Este teléfono no está ligado. Escribe tu código de alta.', 'sin_ligar');
+  const l = await fb().buscarIgual(C.EMP, 'dispositivoId', id, 2);
+  const e = l.length === 1 ? Object.assign({}, l[0], { id: l[0].id }) : null;
+  if (!e || e.activo === false) throw falla(401, 'Este teléfono ya no está ligado (Dirección lo quitó o se ligó otro). Pide un código nuevo.', 'sin_ligar');
+  return e;
+}
+async function appEstado(d) {
+  const e = await empleadoDeDispositivo(d.dispositivo);
+  const c = await leerConfig();
+  const hoy = local(reloj()).fecha;
+  const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(hoy, e.id, t))));
+  const vivo = r => (r && r.estado !== 'anulado' ? reciboDe(r) : null);
+  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, hoyEntrada: vivo(en), hoySalida: vivo(sa), resumen: await miAsistencia(e) };
+}
+async function appReto(d) {
+  const e = await empleadoDeDispositivo(d.dispositivo);
+  const reto = crypto.randomBytes(18).toString('base64url');
+  await fb().guardar(C.RET, reto, { dev: e.dispositivoId, expira: reloj() + 2 * 60000 });
+  return { ok: true, reto };
+}
+const mensajeApp = d => [d.reto, d.tipo, d.revision === true ? 'revision' : 'normal', d.ubicacion ? [d.ubicacion.lat, d.ubicacion.lng, d.ubicacion.precision, d.ubicacion.edad].join(',') : 'sin'].join('|');
+async function appChecar(d, req, enviar) {
+  const e = await empleadoDeDispositivo(d.dispositivo);
+  const tipo = String(d.tipo || '');
+  if (!TIPOS.includes(tipo)) throw falla(400, 'No se entendió qué quieres registrar');
+  // Reto de un solo uso, firmado con la llave que solo tiene este teléfono
+  const r = await fb().obtener(C.RET, texto(d.reto, 40));
+  if (r) await fb().borrar(C.RET, texto(d.reto, 40));
+  if (!r || r.dev !== e.dispositivoId || r.expira < reloj()) throw falla(400, 'La solicitud caducó. Toca el botón otra vez.', 'reto');
+  const llave = llavePublica(e.dispositivo && e.dispositivo.jwk);
+  let firma = false;
+  try { firma = !!llave && crypto.verify('sha256', Buffer.from(mensajeApp(d)), { key: llave, dsaEncoding: 'ieee-p1363' }, Buffer.from(String(d.firma || ''), 'base64')); } catch (x) { firma = false; }
+  if (!firma) throw falla(403, 'Este teléfono no pudo comprobar su llave. Pide a Dirección un código nuevo.', 'firma');
+  const c = await leerConfig();
+  const ahora = reloj();
+  if (!vigente(e, local(ahora).fecha)) throw falla(403, 'Tu registro en Maya Check no está vigente. Avísale a Dirección.', 'vigencia');
+  const revision = d.revision === true;
+  if (revision && texto(d.motivo, 300).length < 3) throw falla(400, 'Escribe el motivo para la revisión (por ejemplo: "no agarra el GPS").', 'motivo');
+  // En la app la hora que cuenta es la del servidor al recibir el registro
+  return registrar({ c, e, tipo, msgT: ahora, ahora, ubic: leerUbicacion(d.ubicacion), ip: ipDe(req), revision, motivo: d.motivo, origen: 'app', enviar,
+    alFallar: async () => true, alTerminar: async () => {} });
 }
 
 // ── Quién puede qué (sección 05): empleado ve lo suyo; encargado gestiona incidencias; Dirección autoriza ──
@@ -506,7 +611,8 @@ async function aplicar(inc, quien, ahora) {
 async function listarEmpleados(quien) {
   const { direccion } = await exigir(quien, 'encargado');
   const l = await empleados();
-  return { ok: true, empleados: direccion ? l : l.map(e => ({ id: e.id, nombre: e.nombre, area: e.area, puesto: e.puesto, sede: e.sede, entrada: e.entrada, activo: e.activo })) };
+  const paraDireccion = e => Object.assign({}, e, { dispositivo: e.dispositivo ? { equipo: e.dispositivo.equipo || '', desde: e.dispositivo.desde || 0 } : null, altaCodigo: e.altaCodigo ? e.altaCodigo.slice(0, 4) + '-' + e.altaCodigo.slice(4) : '' });
+  return { ok: true, empleados: direccion ? l.map(paraDireccion) : l.map(e => ({ id: e.id, nombre: e.nombre, area: e.area, puesto: e.puesto, sede: e.sede, entrada: e.entrada, activo: e.activo })) };
 }
 async function guardarEmpleado(quien, d) {
   const { c } = await exigir(quien, 'direccion');
@@ -524,7 +630,9 @@ async function guardarEmpleado(quien, d) {
     const n = todos.reduce((m, x) => Math.max(m, Number(String(x.id).replace(/\D/g, '')) || 0), 0) + 1;
     id = 'EMP-' + String(n).padStart(3, '0');
   }
-  await fb().guardar(C.EMP, id, Object.assign(e, { id, actualizado: reloj() }));
+  // Lo de la app (teléfono ligado y código pendiente) no se toca al editar los datos
+  const antes = todos.find(x => x.id === id) || {};
+  await fb().guardar(C.EMP, id, Object.assign(e, { id, actualizado: reloj(), dispositivoId: antes.dispositivoId || '', dispositivo: antes.dispositivo || null, altaCodigo: antes.altaCodigo || '' }));
   await anotar(quien, (d.id ? 'Cambió' : 'Dio de alta') + ' a ' + e.nombre + ' (' + id + ')' + (e.activo ? '' : ' — inactivo'), C.EMP + '/' + id);
   return { ok: true, id };
 }
@@ -656,7 +764,7 @@ async function alertas(ahora) {
     }
   }
   // Limpieza de enlaces vencidos (no guardan nada útil)
-  try { for (const v of await fb().anteriores(C.TOK, 'expira', t - 3600000)) await fb().borrar(C.TOK, v.id); } catch (e) { /* no es importante */ }
+  try { for (const col of [C.TOK, C.RET, C.ALT]) for (const v of await fb().anteriores(col, 'expira', t - 3600000)) await fb().borrar(col, v.id); } catch (e) { /* no es importante */ }
   return salida;
 }
 async function destinatarios() {
@@ -673,6 +781,6 @@ async function textoMensual(quien, d) {
 
 module.exports = {
   C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
-  atenderWhatsApp, miAsistencia, infoToken, validar, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
+  atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
   listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };

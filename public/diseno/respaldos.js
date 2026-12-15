@@ -42,7 +42,7 @@ export const COLECCIONES = [
 ];
 // Llaves y accesos: nunca salen en un respaldo. "roles" es una copia de "usuarios" que el servidor vuelve a crear.
 // Las de Maya Check (mc_*) y las del checador anterior están cerradas al navegador: las asistencias se descargan en CSV desde Maya Check
-export const EXCLUIDAS = ['ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens', 'roles', 'mc_config', 'mc_empleados', 'mc_tokens', 'mc_registros', 'mc_incidencias', 'mc_bitacora', 'mc_cierres', 'mc_alertas', 'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'];
+export const EXCLUIDAS = ['ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens', 'roles', 'mc_config', 'mc_empleados', 'mc_tokens', 'mc_registros', 'mc_incidencias', 'mc_bitacora', 'mc_cierres', 'mc_alertas', 'mc_altas', 'mc_retos', 'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'];
 // Si las reglas no dejan listar "config", se lee documento por documento (agregar aquí los nuevos)
 export const CONFIG_IDS = ['datos_fiscales', 'comisiones', 'geraldine', 'grupo_entregas_cobranza', 'ml_global', 'ml_firmas', 'ml_ultima_sync', 'ml_importacion',
   'pepito', 'pepito_actividad', 'pepito_fuera_rol', 'buzon_pepito', 'whatsapp_estado', 'avisos_turno', 'avisos_ultimo', 'respaldo'];

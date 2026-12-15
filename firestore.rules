@@ -30,7 +30,7 @@ service cloud.firestore {
         'ml_tokens', 'mcp_codigos', 'mcp_refresh', 'mcp_tokens',
         'papelera', 'pepito_conversacion', 'pepito_uso', 'ordenes', 'recordatorios',
         'whatsapp_vistos', 'whatsapp_enviados', 'whatsapp_pendientes', 'pepito_fotos', 'pepito_recepciones', 'pepito_vision_uso', 'pepito_vision_cache', 'ia_modelos', 'ia_estado',
-        'mc_config', 'mc_empleados', 'mc_tokens', 'mc_registros', 'mc_incidencias', 'mc_bitacora', 'mc_cierres', 'mc_alertas',
+        'mc_config', 'mc_empleados', 'mc_tokens', 'mc_registros', 'mc_incidencias', 'mc_bitacora', 'mc_cierres', 'mc_alertas', 'mc_altas', 'mc_retos',
         'checador_ajustes', 'checador_dias', 'checador_meses', 'checador_personas', 'checador_fotos'
       ]);
     }

@@ -5,11 +5,19 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<title>Maya Check · Registro</title>
+<meta name="theme-color" content="#0f2036">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Maya Check">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/checar.webmanifest">
+<link rel="apple-touch-icon" href="/mc-icono-180.png">
+<link rel="icon" href="/mc-icono-192.png">
+<title>Maya Check</title>
 <style>
-  :root { --fondo: #0f2036; --tarjeta: #ffffff; --texto: #10233a; --suave: #5b6b7f; --verde: #0f8a6c; --ambar: #b7791f; --rojo: #c0392b; --azul: #1e4f7a; }
+  :root { --fondo: #0f2036; --tarjeta: #ffffff; --texto: #10233a; --suave: #5b6b7f; --verde: #0f8a6c; --rojo: #c0392b; --azul: #1e4f7a; }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; background: var(--fondo); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; align-items: flex-start; justify-content: center; padding: 24px 16px; }
+  body { margin: 0; min-height: 100vh; background: var(--fondo); color: var(--texto); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; align-items: flex-start; justify-content: center; padding: max(24px, env(safe-area-inset-top)) 16px 24px; }
   main { width: 100%; max-width: 420px; background: var(--tarjeta); border-radius: 18px; padding: 24px 20px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
   header img { width: 52px; height: 52px; border-radius: 12px; object-fit: cover; background: #000; }
@@ -26,16 +34,25 @@
   .mal { background: #fdecea; color: var(--rojo); }
   .ojo { background: #fff6e5; color: #7a4f00; }
   .bien { background: #e6f5f0; color: #0b5e4a; }
+  .info { background: #e8eef5; color: var(--azul); }
   .recibo { text-align: center; padding: 8px 0 0; }
   .recibo .hora { font-size: 44px; font-weight: 800; margin: 6px 0; }
-  .recibo .res { display: inline-block; padding: 4px 12px; border-radius: 99px; font-weight: 700; }
+  .res { display: inline-block; padding: 4px 12px; border-radius: 99px; font-weight: 700; }
   .res.puntual, .res.tolerancia, .res.salida { background: #e6f5f0; color: #0b5e4a; }
   .res.retardo { background: #fff6e5; color: #7a4f00; }
   .res.grave { background: #fdecea; color: var(--rojo); }
   .res.no_laboral, .res.revision { background: #e8eef5; color: var(--azul); }
   .folio { font-family: ui-monospace, Menlo, monospace; font-size: 15px; margin-top: 10px; }
-  textarea { width: 100%; min-height: 80px; border: 1px solid #c8d3df; border-radius: 10px; padding: 10px; font: inherit; margin-top: 8px; }
+  textarea, input { width: 100%; border: 1px solid #c8d3df; border-radius: 10px; padding: 12px; font: inherit; margin-top: 8px; }
+  input.codigo { font-size: 26px; text-align: center; letter-spacing: .12em; text-transform: uppercase; font-family: ui-monospace, Menlo, monospace; }
+  textarea { min-height: 80px; }
   .reloj { font-variant-numeric: tabular-nums; font-weight: 700; }
+  .hoy { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+  .hoy div { background: #f3f6fa; border-radius: 12px; padding: 10px; text-align: center; }
+  .hoy b { display: block; font-size: 22px; }
+  ol { padding-left: 20px; margin: 8px 0; }
+  ol li { margin: 6px 0; }
+  pre { white-space: pre-wrap; font: inherit; font-size: 14px; color: var(--suave); background: #f3f6fa; border-radius: 12px; padding: 10px 12px; }
   footer { margin-top: 18px; font-size: 12px; color: var(--suave); }
   [hidden] { display: none !important; }
 </style>
@@ -43,22 +60,46 @@
 <body>
 <main>
   <header><img src="/maya-logo.jpg" alt=""><div><b>MAYA CHECK</b><small>Registro de asistencia</small></div></header>
-  <section id="cargando"><p>Revisando tu enlace…</p></section>
+  <section id="cargando"><p>Cargando…</p></section>
 
+  <!-- App: activar el teléfono con el código de alta -->
+  <section id="activar" hidden>
+    <h1>Activa tu teléfono</h1>
+    <div id="instalar" class="caja info" hidden></div>
+    <div id="formaCodigo">
+      <p>Escribe el código de alta que te dio Dirección:</p>
+      <input class="codigo" id="codigo" maxlength="9" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-2345">
+      <button class="principal" id="ligar" type="button">Activar este teléfono</button>
+      <p class="suave">El código sirve una sola vez. Este teléfono quedará como el tuyo para registrar tu asistencia.</p>
+    </div>
+  </section>
+
+  <!-- App: pantalla principal -->
+  <section id="app" hidden>
+    <h1 id="appNombre"></h1>
+    <p class="suave" id="appSede"></p>
+    <div class="hoy"><div><small>Entrada</small><b id="hoyEntrada">—</b><span id="hoyEntradaRes"></span></div><div><small>Salida</small><b id="hoySalida">—</b></div></div>
+    <p id="appNota" class="caja info" hidden></p>
+    <button class="principal" id="btnEntrada" type="button">Validar entrada</button>
+    <button class="secundario" id="btnSalida" type="button">Validar salida</button>
+  </section>
+
+  <!-- WhatsApp: enlace temporal -->
   <section id="listo" hidden>
     <h1 id="saludo"></h1>
     <p id="que"></p>
     <p class="suave">El enlace vence en <span class="reloj" id="reloj">--:--</span>.</p>
     <button class="principal" id="validar" type="button">Validar</button>
-    <div id="error" class="caja mal" role="alert" hidden></div>
-    <button class="secundario" id="reintentar" type="button" hidden>Reintentar</button>
-    <div id="revision" hidden>
-      <div class="caja ojo">¿No se puede validar? Manda tu registro a revisión con el motivo. Dirección lo revisa; no se rechaza solo.</div>
-      <textarea id="motivo" maxlength="300" placeholder="Ej. el GPS no agarra dentro de la bodega"></textarea>
-      <button class="secundario" id="mandarRevision" type="button">Mandar a revisión</button>
-    </div>
-    <p class="suave" id="privacidad">Aviso de privacidad: tu ubicación se toma solo en este momento para validar que estás en tu sede; no hay rastreo continuo. Se guarda con tu registro, la hora del servidor y la red desde la que te conectas.</p>
   </section>
+
+  <!-- Común a los dos: error, reintento y revisión -->
+  <div id="error" class="caja mal" role="alert" hidden></div>
+  <button class="secundario" id="reintentar" type="button" hidden>Reintentar</button>
+  <div id="revision" hidden>
+    <div class="caja ojo">¿No se puede validar? Manda tu registro a revisión con el motivo. Dirección lo revisa; no se rechaza solo.</div>
+    <textarea id="motivo" maxlength="300" placeholder="Ej. el GPS no agarra dentro de la bodega"></textarea>
+    <button class="secundario" id="mandarRevision" type="button">Mandar a revisión</button>
+  </div>
 
   <section id="hecho" hidden>
     <div class="recibo">
@@ -66,38 +107,89 @@
       <div class="hora" id="reciboHora"></div>
       <span class="res" id="reciboRes"></span>
       <p class="folio" id="reciboFolio"></p>
-      <p class="suave" id="reciboNota">También te llega el recibo por WhatsApp.</p>
+      <p class="suave" id="reciboNota"></p>
     </div>
+    <button class="secundario" id="volver" type="button" hidden>Listo</button>
   </section>
 
   <section id="fallo" hidden>
     <h1>No se pudo abrir</h1>
     <div class="caja mal" id="falloTexto"></div>
-    <p class="suave">Vuelve a WhatsApp y escribe <b>ENTRADA</b> o <b>SALIDA</b> para recibir un enlace nuevo.</p>
+    <p class="suave" id="falloAyuda">Vuelve a WhatsApp y escribe <b>ENTRADA</b> o <b>SALIDA</b> para recibir un enlace nuevo.</p>
   </section>
+
+  <details id="semana" hidden><summary class="suave">Mis últimos 7 días</summary><pre id="semanaTexto"></pre></details>
+  <p class="suave" id="privacidad" hidden>Aviso de privacidad: tu ubicación se toma solo al validar, para comprobar que estás en tu sede; no hay rastreo continuo. Se guarda con tu registro, la hora del servidor y la red desde la que te conectas.</p>
   <footer>Maya Autopartes · Sistemas + Recursos Humanos</footer>
 </main>
 <script>
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
-  var token = (/[#&]t=([A-Za-z0-9_-]{20,64})/.exec(location.hash) || [])[1] || '';
-  // El token no se queda en la barra ni en el historial
+  var hash = location.hash;
+  var token = (/[#&]t=([A-Za-z0-9_-]{20,64})/.exec(hash) || [])[1] || '';
+  var codigoUrl = (/[#&]alta=([A-Za-z0-9-]{8,9})/.exec(hash) || [])[1] || '';
   try { history.replaceState(null, '', location.pathname); } catch (e) {}
-  var info = null, desfase = 0, timer = null, trabajando = false;
+  var modo = token ? 'whatsapp' : 'app';
+  var info = null, desfase = 0, timer = null, trabajando = false, tipoActual = '', llave = null;
+  var iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  var instalada = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
 
   function api(datos) {
     return fetch('/api/checador', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos), cache: 'no-store' })
-      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || 'No se pudo conectar. Revisa tu internet y reintenta.'); e.datos = j; e.status = r.status; throw e; } return j; }); });
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || 'No se pudo conectar. Revisa tu internet y reintenta.'); e.datos = j; e.status = r.status; throw e; } return j; }); },
+        function () { var e = new Error('No hay conexión. Revisa tu internet y reintenta.'); e.datos = {}; throw e; });
   }
-  function mostrar(id) { ['cargando', 'listo', 'hecho', 'fallo'].forEach(function (s) { $(s).hidden = s !== id; }); }
-  function fallo(msg) { $('falloTexto').textContent = msg; mostrar('fallo'); }
-  function tic() {
-    var resta = Math.max(0, info.vence - (Date.now() + desfase));
-    $('reloj').textContent = Math.floor(resta / 60000) + ':' + String(Math.floor(resta % 60000 / 1000)).padStart(2, '0');
-    if (!resta) { clearInterval(timer); if (!info.puedeRevision) { $('validar').disabled = true; mostrarError('El enlace venció. Escribe ' + info.tipo.toUpperCase() + ' de nuevo por WhatsApp.'); } }
-  }
+  function mostrar(id) { ['cargando', 'activar', 'app', 'listo', 'hecho', 'fallo'].forEach(function (s) { $(s).hidden = s !== id; }); limpiarError(); $('privacidad').hidden = !(id === 'app' || id === 'listo'); }
+  function fallo(msg, ayuda) { $('falloTexto').textContent = msg; if (ayuda !== undefined) $('falloAyuda').textContent = ayuda; mostrar('fallo'); }
   function mostrarError(msg) { var e = $('error'); e.textContent = msg; e.hidden = false; }
+  function limpiarError() { $('error').hidden = true; $('reintentar').hidden = true; $('revision').hidden = true; }
+
+  // ── Llave del teléfono (se crea aquí y nunca sale del aparato; se guarda en IndexedDB) ──
+  function base() {
+    return new Promise(function (ok, mal) {
+      var r = indexedDB.open('maya-check', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('llave'); };
+      r.onsuccess = function () { ok(r.result); };
+      r.onerror = function () { mal(r.error); };
+    });
+  }
+  function guardarLlave(v) { return base().then(function (db) { return new Promise(function (ok, mal) { var t = db.transaction('llave', 'readwrite'); t.objectStore('llave').put(v, 'yo'); t.oncomplete = function () { ok(); }; t.onerror = function () { mal(t.error); }; }); }); }
+  function leerLlave() { return base().then(function (db) { return new Promise(function (ok) { var q = db.transaction('llave').objectStore('llave').get('yo'); q.onsuccess = function () { ok(q.result || null); }; q.onerror = function () { ok(null); }; }); }).catch(function () { return null; }); }
+  function borrarLlave() { return base().then(function (db) { return new Promise(function (ok) { var t = db.transaction('llave', 'readwrite'); t.objectStore('llave').delete('yo'); t.oncomplete = function () { ok(); }; t.onerror = function () { ok(); }; }); }).catch(function () {}); }
+  function b64(buf) { var s = '', a = new Uint8Array(buf); for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); }
+  function nombreAparato() { var u = navigator.userAgent; return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) ? 'iPad' : /Android/.test(u) ? ((/;\s*([^;)]+)\s+Build\//.exec(u) || [])[1] || 'Android') : 'Teléfono'; }
+  // Lo mismo que firma el servidor (mensajeApp en mcp/checador.js)
+  function mensaje(d) { return [d.reto, d.tipo, d.revision === true ? 'revision' : 'normal', d.ubicacion ? [d.ubicacion.lat, d.ubicacion.lng, d.ubicacion.precision, d.ubicacion.edad].join(',') : 'sin'].join('|'); }
+
+  // ── Ubicación: varias lecturas y la más precisa (nunca una guardada) ──
+  function ubicacion(boton) {
+    return new Promise(function (ok) {
+      if (!navigator.geolocation) return ok({ error: 'Este navegador no da la ubicación.' });
+      var mejor = null, n = 0, fin = false, id = null;
+      function terminar(err) {
+        if (fin) return; fin = true;
+        if (id !== null) navigator.geolocation.clearWatch(id);
+        clearTimeout(t1); clearTimeout(t2);
+        if (mejor) return ok({ lat: mejor.coords.latitude, lng: mejor.coords.longitude, precision: mejor.coords.accuracy, edad: Math.max(0, Math.round(Date.now() - mejor.timestamp)), muestras: n });
+        ok({ error: err || 'No se pudo obtener tu ubicación. Revisa que el GPS esté prendido y reintenta.' });
+      }
+      var t1 = setTimeout(function () { terminar(); }, 12000);
+      var t2 = setTimeout(function () { if (mejor && mejor.coords.accuracy <= 50) terminar(); }, 6000);
+      id = navigator.geolocation.watchPosition(function (p) {
+        n++;
+        if (Date.now() - p.timestamp > 30000) return;
+        if (!mejor || p.coords.accuracy < mejor.coords.accuracy) mejor = p;
+        boton.textContent = 'Buscando señal… ±' + Math.round(mejor.coords.accuracy) + ' m';
+        if (mejor.coords.accuracy <= 20 && n >= 2) terminar();
+      }, function (e) {
+        if (e.code === 1) terminar(iOS ? 'No diste permiso de ubicación. En Ajustes → Privacidad → Localización, activa la ubicación para Safari ("Al usar la app" y "Ubicación exacta") y reintenta.' : 'No diste permiso de ubicación. Actívalo para este sitio en tu navegador y reintenta.');
+        else if (!mejor && e.code !== 3) terminar();
+      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
+    });
+  }
+
+  // ── Recibo ──
   function recibo(r) {
     var rc = r.recibo;
     $('reciboTipo').textContent = (r.repetido ? 'Ya estaba registrada tu ' : '') + (rc.tipo === 'entrada' ? 'Entrada' : 'Salida') + (r.repetido ? '' : (rc.estado === 'revision' ? ' enviada a revisión' : ' registrada'));
@@ -106,70 +198,130 @@
     $('reciboRes').className = 'res ' + res;
     $('reciboRes').textContent = rc.estado === 'revision' ? 'En revisión' : rc.resultadoTexto;
     $('reciboFolio').textContent = 'Folio ' + rc.folio;
-    if (rc.estado === 'revision') $('reciboNota').textContent = 'Dirección la revisará. También te llega el aviso por WhatsApp.';
+    $('reciboNota').textContent = rc.estado === 'revision' ? 'Dirección la revisará.' : (modo === 'whatsapp' ? 'También te llega el recibo por WhatsApp.' : 'Guarda tu folio: así queda tu registro.');
+    $('volver').hidden = modo !== 'app';
     mostrar('hecho');
   }
-  // Varias lecturas durante unos segundos y se queda con la más precisa (la primera lectura del GPS suele venir de la
-  // red celular y ser mala). Termina antes si ya hay una de ±20 m o mejor. Nunca usa una lectura guardada (maximumAge 0).
-  function ubicacion() {
-    return new Promise(function (ok) {
-      if (!navigator.geolocation) return ok({ error: 'Este navegador no da la ubicación.' });
-      var mejor = null, n = 0, fin = false, id = null;
-      function terminar(err) {
-        if (fin) return; fin = true;
-        if (id !== null) navigator.geolocation.clearWatch(id);
-        clearTimeout(t1); clearTimeout(t2);
-        if (mejor) return ok({ lat: mejor.coords.latitude, lng: mejor.coords.longitude, precision: mejor.coords.accuracy, edad: Math.max(0, Date.now() - mejor.timestamp), muestras: n });
-        ok({ error: err || 'No se pudo obtener tu ubicación. Revisa que el GPS esté prendido y reintenta.' });
-      }
-      var t1 = setTimeout(function () { terminar(); }, 12000);          // máximo 12 segundos
-      var t2 = setTimeout(function () { if (mejor && mejor.coords.accuracy <= 50) terminar(); }, 6000); // a los 6 s, si ya es buena
-      id = navigator.geolocation.watchPosition(function (p) {
-        n++;
-        if (Date.now() - p.timestamp > 30000) return; // lectura vieja: se ignora
-        if (!mejor || p.coords.accuracy < mejor.coords.accuracy) mejor = p;
-        $('validar').textContent = 'Buscando señal… ±' + Math.round(mejor.coords.accuracy) + ' m';
-        if (mejor.coords.accuracy <= 20 && n >= 2) terminar();
-      }, function (e) {
-        if (e.code === 1) terminar('No diste permiso de ubicación. Actívalo para este sitio (en iPhone: Ajustes → Privacidad → Localización → Safari → "Al usar la app" y "Ubicación exacta") y reintenta.');
-        else if (!mejor && e.code !== 3) terminar();
-      }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
-    });
-  }
+
+  // ── Validar (los dos modos) ──
   function enviar(revision) {
     if (trabajando) return;
+    var boton = modo === 'app' ? (tipoActual === 'entrada' ? $('btnEntrada') : $('btnSalida')) : $('validar');
+    var texto = boton.textContent;
     trabajando = true;
-    $('validar').disabled = true; $('reintentar').hidden = true; $('error').hidden = true;
-    $('validar').textContent = 'Obteniendo ubicación…';
-    ubicacion().then(function (u) {
-      $('validar').textContent = 'Validando…';
-      var datos = { accion: 'validar', token: token, revision: !!revision, motivo: revision ? $('motivo').value : '' };
+    [$('validar'), $('btnEntrada'), $('btnSalida'), $('mandarRevision'), $('reintentar')].forEach(function (b) { b.disabled = true; });
+    limpiarError();
+    boton.textContent = 'Obteniendo ubicación…';
+    ubicacion(boton).then(function (u) {
+      boton.textContent = 'Validando…';
+      var datos = { revision: !!revision, motivo: revision ? $('motivo').value : '' };
       if (!u.error) datos.ubicacion = u;
-      return api(datos).then(recibo).catch(function (e) {
+      var envio;
+      if (modo === 'whatsapp') envio = api(Object.assign({ accion: 'validar', token: token }, datos));
+      else envio = api({ accion: 'app_reto', dispositivo: llave.dispositivo }).then(function (r) {
+        datos.reto = r.reto; datos.tipo = tipoActual;
+        return crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, llave.privada, new TextEncoder().encode(mensaje(datos)));
+      }).then(function (firma) {
+        return api(Object.assign({ accion: 'app_checar', dispositivo: llave.dispositivo, firma: b64(firma) }, datos));
+      });
+      return envio.then(recibo).catch(function (e) {
         var d = e.datos || {};
-        mostrarError((u.error && (d.motivo === 'sin_ubicacion') ? u.error : e.message));
-        if (d.motivo === 'vencido' || d.motivo === 'token') { $('validar').hidden = true; $('revision').hidden = true; return; }
+        if (d.motivo === 'sin_ligar') { borrarLlave(); llave = null; return pantallaActivar(e.message); }
+        mostrarError(u.error && d.motivo === 'sin_ubicacion' ? u.error : e.message);
+        if (d.motivo === 'vencido' || d.motivo === 'token') { $('validar').hidden = true; return; }
         $('reintentar').hidden = false;
         if (d.puedeRevision) $('revision').hidden = false;
       });
-    }).then(function () { trabajando = false; $('validar').disabled = false; $('validar').textContent = 'Validar ' + info.tipo; });
+    }).then(function () {
+      trabajando = false; boton.textContent = texto;
+      [$('validar'), $('btnEntrada'), $('btnSalida'), $('mandarRevision'), $('reintentar')].forEach(function (b) { b.disabled = false; });
+    });
   }
   $('validar').addEventListener('click', function () { enviar(false); });
   $('reintentar').addEventListener('click', function () { enviar(false); });
-  $('mandarRevision').addEventListener('click', function () {
-    if ($('motivo').value.trim().length < 3) return mostrarError('Escribe el motivo para la revisión.');
-    enviar(true);
-  });
+  $('mandarRevision').addEventListener('click', function () { if ($('motivo').value.trim().length < 3) return mostrarError('Escribe el motivo para la revisión.'); enviar(true); });
+  $('btnEntrada').addEventListener('click', function () { tipoActual = 'entrada'; enviar(false); });
+  $('btnSalida').addEventListener('click', function () { tipoActual = 'salida'; enviar(false); });
+  $('volver').addEventListener('click', function () { cargarApp(); });
 
-  if (!token) return fallo('Este enlace está incompleto.');
-  api({ accion: 'token_info', token: token }).then(function (r) {
-    info = r; desfase = r.ahora - Date.now();
-    $('saludo').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
-    $('que').textContent = 'Vas a registrar tu ' + r.tipo.toUpperCase() + (r.sede ? ' en ' + r.sede : '') + '.';
-    $('validar').textContent = 'Validar ' + r.tipo;
-    mostrar('listo');
-    tic(); timer = setInterval(tic, 1000);
-  }).catch(function (e) { fallo(e.message); });
+  // ── Modo app ──
+  function pantallaActivar(aviso) {
+    mostrar('activar');
+    $('semana').hidden = true;
+    if (aviso) mostrarError(aviso);
+    // En iPhone la app de la pantalla de inicio guarda sus datos aparte de Safari: hay que activarla desde el ícono
+    if (iOS && !instalada) {
+      $('instalar').innerHTML = '<b>Primero instálala:</b><ol><li>Toca el botón <b>Compartir</b> (el cuadro con flecha, abajo).</li><li>Elige <b>Agregar a inicio</b> y luego <b>Agregar</b>.</li><li>Cierra Safari y abre <b>Maya Check</b> desde el ícono nuevo.</li><li>Ahí escribe tu código.</li></ol>';
+      $('instalar').hidden = false; $('formaCodigo').hidden = true;
+    } else if (!instalada) {
+      $('instalar').innerHTML = '<b>Para tenerla como app:</b> en el menú del navegador (⋮) elige <b>Instalar app</b> o <b>Agregar a pantalla principal</b>. Puedes activarla aquí o desde el ícono.';
+      $('instalar').hidden = false; $('formaCodigo').hidden = false;
+    } else { $('instalar').hidden = true; $('formaCodigo').hidden = false; }
+    if (codigoUrl) $('codigo').value = codigoUrl.toUpperCase();
+  }
+  $('ligar').addEventListener('click', function () {
+    var codigo = $('codigo').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (codigo.length !== 8) return mostrarError('El código tiene 8 letras y números, por ejemplo ABCD-2345.');
+    if (!window.crypto || !crypto.subtle || !window.indexedDB) return mostrarError('Este navegador no puede guardar la llave del teléfono. Usa Safari (iPhone) o Chrome (Android) actualizados y sin modo incógnito.');
+    $('ligar').disabled = true; limpiarError();
+    var par;
+    crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']).then(function (p) {
+      par = p;
+      return crypto.subtle.exportKey('jwk', p.publicKey);
+    }).then(function (jwk) {
+      return api({ accion: 'app_ligar', codigo: codigo, jwk: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, equipo: nombreAparato() });
+    }).then(function (r) {
+      llave = { dispositivo: r.dispositivo, privada: par.privateKey, nombre: r.nombre };
+      return guardarLlave(llave);
+    }).then(function () { return cargarApp(); }).catch(function (e) { mostrarError(e.message || 'No se pudo activar. Reintenta.'); }).then(function () { $('ligar').disabled = false; });
+  });
+  function cargarApp() {
+    mostrar('cargando');
+    return api({ accion: 'app_estado', dispositivo: llave.dispositivo }).then(function (r) {
+      $('appNombre').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
+      $('appSede').textContent = (r.sede ? r.sede + ' · ' : '') + 'entrada ' + r.entrada;
+      $('hoyEntrada').textContent = r.hoyEntrada ? r.hoyEntrada.hora : '—';
+      $('hoyEntradaRes').innerHTML = '';
+      if (r.hoyEntrada) { var s = document.createElement('span'); s.className = 'res ' + (r.hoyEntrada.estado === 'revision' ? 'revision' : r.hoyEntrada.resultado); s.textContent = r.hoyEntrada.estado === 'revision' ? 'En revisión' : r.hoyEntrada.resultadoTexto; $('hoyEntradaRes').appendChild(s); }
+      $('hoySalida').textContent = r.hoySalida ? r.hoySalida.hora : '—';
+      $('btnEntrada').hidden = !!r.hoyEntrada;
+      $('btnSalida').hidden = !!r.hoySalida;
+      $('btnSalida').className = r.hoyEntrada ? 'principal' : 'secundario';
+      var nota = '';
+      if (r.hoyEntrada && r.hoySalida) nota = 'Ya registraste tu entrada y tu salida de hoy.';
+      else if (!r.laborable) nota = 'Hoy no es día laboral para ti. Si vienes a trabajar, regístralo igual.';
+      $('appNota').textContent = nota; $('appNota').hidden = !nota;
+      $('semanaTexto').textContent = String(r.resumen || '').replace(/\*/g, '');
+      $('semana').hidden = false;
+      mostrar('app');
+    }).catch(function (e) {
+      if ((e.datos || {}).motivo === 'sin_ligar') { borrarLlave(); llave = null; return pantallaActivar(e.message); }
+      fallo(e.message, 'Revisa tu internet y vuelve a abrir Maya Check.');
+    });
+  }
+
+  // ── Modo WhatsApp ──
+  function tic() {
+    var resta = Math.max(0, info.vence - (Date.now() + desfase));
+    $('reloj').textContent = Math.floor(resta / 60000) + ':' + String(Math.floor(resta % 60000 / 1000)).padStart(2, '0');
+    if (!resta) { clearInterval(timer); if (!info.puedeRevision) { $('validar').disabled = true; mostrarError('El enlace venció. Escribe ' + info.tipo.toUpperCase() + ' de nuevo por WhatsApp.'); } }
+  }
+
+  if (modo === 'whatsapp') {
+    api({ accion: 'token_info', token: token }).then(function (r) {
+      info = r; desfase = r.ahora - Date.now();
+      $('saludo').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
+      $('que').textContent = 'Vas a registrar tu ' + r.tipo.toUpperCase() + (r.sede ? ' en ' + r.sede : '') + '.';
+      $('validar').textContent = 'Validar ' + r.tipo;
+      mostrar('listo');
+      tic(); timer = setInterval(tic, 1000);
+    }).catch(function (e) { fallo(e.message); });
+  } else {
+    leerLlave().then(function (v) {
+      if (v && v.dispositivo && v.privada) { llave = v; return cargarApp(); }
+      pantallaActivar();
+    });
+  }
 })();
 </script>
 </body>
