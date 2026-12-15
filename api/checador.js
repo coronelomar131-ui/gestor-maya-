@@ -40,7 +40,8 @@ const CON_SESION = {
   config_guardar: (q, d) => mc.guardarConfig(q, d),
   cerrar_mes: (q, d) => mc.cerrarMes(q, d),
   enviar_resumen: (q, d) => enviarResumen(q, d),
-  purgar_anterior: (q, d) => mc.purgarAnterior(q, d)
+  purgar_anterior: (q, d) => mc.purgarAnterior(q, d),
+  probar_ubicacion: (q, d, req) => mc.probarUbicacion(q, d, req)
 };
 
 module.exports = async (req, res) => {

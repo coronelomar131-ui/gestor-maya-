@@ -109,7 +109,7 @@ function htmlHoy() {
     ${filas.sort((a, b) => orden[a.situacion] - orden[b.situacion] || a.nombre.localeCompare(b.nombre)).map(x => `<tr>
       <td><b>${esc(x.nombre)}</b>${x.incidencias.length ? `<br><small>${x.incidencias.map(i => esc((datos.tipos || {})[i.tipo] || i.tipo) + ' (' + esc(i.estado) + ')').join(', ')}</small>` : ''}</td>
       <td>${esc(x.area)}</td><td>${esc(x.horario)}</td><td>${x.entrada ? esc(x.entrada.hora) : '—'}</td>
-      <td>${etq(x.situacion, x.entrada && x.entrada.tarde && ['retardo', 'grave', 'tolerancia'].includes(x.situacion) ? '+' + x.entrada.tarde + ' min' : '')}${x.entrada && x.entrada.motivoRevision ? `<br><small>${esc(x.entrada.motivoRevision)}</small>` : ''}</td>
+      <td>${etq(x.situacion, x.entrada && x.entrada.tarde && ['retardo', 'grave', 'tolerancia'].includes(x.situacion) ? '+' + x.entrada.tarde + ' min' : '')}${x.entrada && x.entrada.motivoRevision ? `<br><small>${esc(x.entrada.motivoRevision)}</small>` : ''}${x.entrada && (x.entrada.senales || []).length ? `<br><em class="mc-etq ojo">revisar</em>${x.entrada.senales.map(t => `<br><small>${esc(t)}</small>`).join('')}` : ''}</td>
       <td>${x.salida ? esc(x.salida.hora) : x.sinSalida ? '<em class="mc-etq ojo">sin salida</em>' : '—'}</td>
       <td>${x.entrada ? esc(METODO[x.entrada.metodo] || x.entrada.metodo) + (x.entrada.dist != null ? ' · ' + x.entrada.dist + ' m' : '') + (x.entrada.precision != null ? ' ±' + x.entrada.precision : '') : ''}</td>
       <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small></td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
@@ -243,7 +243,10 @@ function htmlSede(s, i, miIp) {
     <label>Latitud, longitud<input name="s-coord" value="${s.lat != null ? esc(s.lat + ', ' + s.lng) : ''}" placeholder="19.4326, -99.1332 (pégalo de Google Maps)"></label>
     <label>Radio (m)<input type="number" name="s-radio" min="20" max="300" value="${esc(s.radio || 50)}"></label>
     <label>IP pública fija de su WiFi (opcional)<input name="s-ip" value="${esc(s.ip || '')}" placeholder="solo si es fija y exclusiva"></label>
-    <div class="mc-acciones mc-ancho"><button type="button" class="btn btn-sm btn-secondary" data-aqui="${i}">${icono('map-pin', 14)} Usar mi ubicación actual</button><button type="button" class="btn btn-sm btn-secondary" data-ip="${i}">${icono('radio', 14)} Usar la IP de esta conexión (${esc(miIp || '—')})</button><button type="button" class="btn btn-sm btn-secondary" data-quitar-sede="${i}">Quitar</button></div></fieldset>`;
+    <input type="hidden" name="s-medida" value="${esc(s.medida ? JSON.stringify(s.medida) : '')}">
+    <p class="mc-suave mc-ancho mc-medida">${s.medida ? 'Medida con ' + s.medida.muestras + ' lecturas, precisión ±' + s.medida.precision + ' m, el ' + esc(new Date(s.medida.en).toLocaleDateString('es-MX')) + '.' : s.lat != null ? 'Ubicación puesta a mano: revísala en el mapa.' : 'Sin ubicación todavía.'}</p>
+    <div class="mc-mapa mc-ancho" hidden></div>
+    <div class="mc-acciones mc-ancho"><button type="button" class="btn btn-sm btn-primary" data-aqui="${i}">${icono('map-pin', 14)} Medir aquí (20 s)</button><button type="button" class="btn btn-sm btn-secondary" data-mapa="${i}">${icono('map-pin', 14)} Ver y ajustar en el mapa</button><button type="button" class="btn btn-sm btn-secondary" data-ip="${i}">${icono('radio', 14)} Usar la IP de esta conexión (${esc(miIp || '—')})</button><button type="button" class="btn btn-sm btn-secondary" data-quitar-sede="${i}">Quitar</button></div></fieldset>`;
 }
 // Ajustes: sedes y geocerca, WiFi (IP fija), reglas, feriados, alertas, bono, encargados y bitácora
 function htmlAjustes() {
@@ -253,7 +256,10 @@ function htmlAjustes() {
   return `<form class="mc-ajustes" data-form="ajustes">
     <section class="table-card mc-caja"><h3>Sedes y geocerca</h3>
       <p class="mc-suave">Mide las coordenadas estando en la sede y prueba un radio inicial de 30–50 m. GPS impreciso o ubicación dudosa: reintento o revisión, nunca rechazo automático. WhatsApp y el navegador no dan el nombre del WiFi: solo sirve una IP pública fija y exclusiva de la oficina.</p>
+      <ol class="mc-pasos"><li>Párate en el centro de la sede (por ejemplo, la entrada principal), con la ubicación <b>precisa</b> activada.</li><li>Toca <b>Medir aquí</b> y no te muevas 20 segundos: toma varias lecturas y promedia las buenas.</li><li>Revisa el punto en el mapa (puedes arrastrarlo) y ajusta el radio para que el círculo cubra todo el local.</li><li>Guarda y prueba con <b>Probar desde aquí</b> en la puerta y en el fondo del local.</li></ol>
       <div id="mc-sedes">${(c.sedes.length ? c.sedes : [{}]).map((x, i) => htmlSede(x, i, r.miIp)).join('')}</div>
+      <div class="mc-acciones"><button type="button" class="btn btn-secondary" data-mc="probar">${icono('locate', 15)} Probar desde aquí</button></div>
+      <div id="mc-prueba"></div>
       <button type="button" class="btn btn-secondary" data-mc="agregar-sede">${icono('plus', 15)} Agregar sede</button></section>
     <section class="table-card mc-caja"><h3>Reglas de entrada</h3>
       <div class="mc-form"><label>Tolerancia (min)<input type="number" name="tolerancia" min="0" max="60" value="${c.tolerancia}"></label>
@@ -277,12 +283,107 @@ function htmlAjustes() {
     <label>Escribe BORRAR para confirmar<input id="mc-purga" autocomplete="off"></label><button type="button" class="btn btn-danger" data-mc="purgar">Borrar datos del checador anterior</button></section>`;
 }
 
+// ── Ubicación de la sede: medir, ver en el mapa y probar ──
+// Junta lecturas del GPS durante ms milisegundos (nunca guardadas en caché). Regresa la lista de lecturas frescas
+function lecturas(ms, alAvanzar) {
+  return new Promise((ok, mal) => {
+    if (!navigator.geolocation) return mal(new Error('Este navegador no da la ubicación'));
+    const l = [];
+    const id = navigator.geolocation.watchPosition(p => {
+      if (Date.now() - p.timestamp > 30000) return;
+      l.push({ lat: p.coords.latitude, lng: p.coords.longitude, precision: p.coords.accuracy, t: p.timestamp });
+      if (alAvanzar) alAvanzar(l);
+    }, e => { if (e.code === 1) { navigator.geolocation.clearWatch(id); mal(new Error('No diste permiso de ubicación a este sitio')); } }, { enableHighAccuracy: true, timeout: ms, maximumAge: 0 });
+    setTimeout(() => { navigator.geolocation.clearWatch(id); ok(l); }, ms);
+  });
+}
+// Promedio ponderado (1/precisión²) de las lecturas buenas: las de ±30 m o mejor; si no hay, las mejores que haya
+function promedio(l) {
+  const buenas = l.filter(x => x.precision <= 30);
+  const usar = buenas.length ? buenas : l.slice().sort((a, b) => a.precision - b.precision).slice(0, 3);
+  let w = 0, lat = 0, lng = 0;
+  usar.forEach(x => { const k = 1 / Math.max(x.precision, 3) ** 2; w += k; lat += x.lat * k; lng += x.lng * k; });
+  return { lat: lat / w, lng: lng / w, precision: Math.round(Math.min(...usar.map(x => x.precision))), muestras: usar.length, buenas: buenas.length };
+}
+async function medirSede(i, b) {
+  const caja = $$('.mc-sede', mod)[i];
+  if (!caja) return;
+  const nota = $('.mc-medida', caja);
+  b.disabled = true;
+  try {
+    const l = await lecturas(20000, x => { nota.textContent = 'Midiendo… ' + x.length + ' lecturas, la mejor ±' + Math.round(Math.min(...x.map(y => y.precision))) + ' m. No te muevas.'; });
+    if (!l.length) throw new Error('No llegó ninguna lectura del GPS. Activa la ubicación precisa y reintenta.');
+    const m = promedio(l);
+    $('[name="s-coord"]', caja).value = m.lat.toFixed(7) + ', ' + m.lng.toFixed(7);
+    $('[name="s-medida"]', caja).value = JSON.stringify({ precision: m.precision, muestras: m.muestras, en: Date.now() });
+    nota.textContent = (m.buenas ? 'Listo: promedio de ' + m.muestras + ' lecturas buenas, precisión ±' + m.precision + ' m.' : 'Ojo: la señal está débil (mejor lectura ±' + m.precision + ' m). Sal a un lugar abierto y vuelve a medir, o ajusta el punto en el mapa.') + ' Guarda los ajustes.';
+    aviso(m.buenas ? 'Ubicación medida. Revísala en el mapa y guarda.' : 'Señal débil: revisa el punto en el mapa', m.buenas ? 'success' : 'warning');
+    abrirMapa(i);
+  } catch (e) { nota.textContent = e.message; aviso(e.message, 'error'); }
+  b.disabled = false;
+}
+let leaflet = null;
+function cargarMapa() {
+  if (window.L && window.L.map) return Promise.resolve(window.L);
+  if (leaflet) return leaflet;
+  leaflet = new Promise((ok, mal) => {
+    const css = document.createElement('link'); css.rel = 'stylesheet'; css.href = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(css);
+    const js = document.createElement('script'); js.src = 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js';
+    js.onload = () => ok(window.L); js.onerror = () => { leaflet = null; mal(new Error('No se pudo cargar el mapa. Revisa tu internet.')); };
+    document.head.appendChild(js);
+  });
+  return leaflet;
+}
+async function abrirMapa(i) {
+  const caja = $$('.mc-sede', mod)[i];
+  if (!caja) return;
+  const div = $('.mc-mapa', caja), coord = $('[name="s-coord"]', caja), radio = $('[name="s-radio"]', caja);
+  let L;
+  try { L = await cargarMapa(); } catch (e) { return aviso(e.message, 'error'); }
+  div.hidden = false;
+  const [lat0, lng0] = String(coord.value).split(/[,\s]+/).filter(Boolean).map(Number);
+  const hay = Number.isFinite(lat0) && Number.isFinite(lng0);
+  const centro = hay ? [lat0, lng0] : [19.4326, -99.1332];
+  if (div._mapa) { div._mapa.remove(); div._mapa = null; }
+  const mapa = L.map(div, { center: centro, zoom: hay ? 19 : 11 });
+  div._mapa = mapa;
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 20, maxNativeZoom: 19, attribution: '© OpenStreetMap' }).addTo(mapa);
+  const pin = L.marker(centro, { draggable: true }).addTo(mapa);
+  const circulo = L.circle(centro, { radius: Number(radio.value) || 50, color: '#0f8a6c', fillOpacity: 0.15 }).addTo(mapa);
+  const poner = ll => {
+    pin.setLatLng(ll); circulo.setLatLng(ll);
+    coord.value = ll.lat.toFixed(7) + ', ' + ll.lng.toFixed(7);
+    $('[name="s-medida"]', caja).value = '';
+    $('.mc-medida', caja).textContent = 'Punto ajustado en el mapa. Guarda los ajustes.';
+  };
+  pin.on('dragend', () => poner(pin.getLatLng()));
+  mapa.on('click', ev => poner(ev.latlng));
+  radio.oninput = () => circulo.setRadius(Number(radio.value) || 50);
+  coord.onchange = () => { const [a, o] = String(coord.value).split(/[,\s]+/).filter(Boolean).map(Number); if (Number.isFinite(a) && Number.isFinite(o)) { pin.setLatLng([a, o]); circulo.setLatLng([a, o]); mapa.setView([a, o], 19); } };
+  setTimeout(() => mapa.invalidateSize(), 50);
+}
+async function probarAqui(b) {
+  const caja = $('#mc-prueba', mod);
+  b.disabled = true;
+  caja.innerHTML = '<p class="mc-suave">Tomando lecturas (8 s)…</p>';
+  try {
+    const l = await lecturas(8000);
+    if (!l.length) throw new Error('No llegó ninguna lectura del GPS.');
+    const mejor = l.slice().sort((a, x) => a.precision - x.precision)[0];
+    const r = await api({ accion: 'probar_ubicacion', ubicacion: { lat: mejor.lat, lng: mejor.lng, precision: mejor.precision, edad: Date.now() - mejor.t } });
+    caja.innerHTML = `<ul class="mc-lista">${r.sedes.map(s => `<li><span><b>${esc(s.nombre)}</b>: a ${s.dist} m (radio ${s.radio} m, margen por GPS ${s.margen} m)</span><span>${s.pasa ? '<em class="mc-etq bien">sí se aceptaría</em>' : '<em class="mc-etq mal">no se aceptaría</em>'}${s.wifi ? ' <em class="mc-etq bien">en su WiFi</em>' : ''}</span></li>`).join('') || '<li>Primero guarda una sede.</li>'}</ul><p class="mc-suave">Precisión de esta lectura ±${r.precision} m (se acepta hasta ±${r.precisionMax} m). Prueba en la puerta y en el fondo del local; si el fondo no pasa, sube el radio.</p>`;
+  } catch (e) { caja.innerHTML = `<p class="mc-alerta">${esc(e.message)}</p>`; }
+  b.disabled = false;
+}
+
 // ── Acciones ──
 function leerAjustes(f) {
   const v = n => f.elements[n];
   const sedes = $$('.mc-sede', f).map(b => {
     const [lat, lng] = String($('[name="s-coord"]', b).value).split(/[,\s]+/).filter(Boolean).map(Number);
-    return { id: $('[name="s-id"]', b).value, nombre: $('[name="s-nombre"]', b).value, lat, lng, radio: Number($('[name="s-radio"]', b).value), ip: $('[name="s-ip"]', b).value };
+    let medida = null;
+    try { medida = JSON.parse($('[name="s-medida"]', b).value || 'null'); } catch (e) { medida = null; }
+    return Object.assign({ id: $('[name="s-id"]', b).value, nombre: $('[name="s-nombre"]', b).value, lat, lng, radio: Number($('[name="s-radio"]', b).value), ip: $('[name="s-ip"]', b).value }, medida ? { medida } : {});
   }).filter(s => s.nombre || Number.isFinite(s.lat));
   return {
     accion: 'config_guardar', sedes, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), minutosEnlace: Number(v('minutosEnlace').value),
@@ -333,12 +434,8 @@ mod.addEventListener('click', async e => {
   if (d.tab) return irA(d.tab);
   if (d.resolver) { b.disabled = true; return hacer({ accion: 'incidencia_resolver', id: d.resolver, decision: d.decision }, d.decision === 'aprobar' ? 'Aprobada' : 'Rechazada', () => irA('incidencias')); }
   if (d.editar) { editando = ((datos.emps && datos.emps.empleados) || []).find(x => x.id === d.editar) || null; return pintar(); }
-  if (d.aqui !== undefined) {
-    if (!navigator.geolocation) return aviso('Este navegador no da la ubicación', 'error');
-    b.disabled = true;
-    return navigator.geolocation.getCurrentPosition(p => { const s = $$('.mc-sede', mod)[Number(d.aqui)]; $('[name="s-coord"]', s).value = p.coords.latitude.toFixed(7) + ', ' + p.coords.longitude.toFixed(7); aviso('Ubicación puesta (±' + Math.round(p.coords.accuracy) + ' m). Guarda los ajustes.', 'success'); b.disabled = false; },
-      () => { aviso('No se pudo obtener tu ubicación', 'error'); b.disabled = false; }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 });
-  }
+  if (d.aqui !== undefined) return medirSede(Number(d.aqui), b);
+  if (d.mapa !== undefined) return abrirMapa(Number(d.mapa));
   if (d.ip !== undefined) { const s = $$('.mc-sede', mod)[Number(d.ip)]; $('[name="s-ip"]', s).value = (datos.cfg && datos.cfg.miIp) || ''; return aviso('Solo sirve si la IP de la oficina es fija y exclusiva. Guarda los ajustes.', 'info'); }
   if (d.quitarSede !== undefined) { const s = $$('.mc-sede', mod)[Number(d.quitarSede)]; if (s) s.remove(); return; }
   switch (d.mc) {
@@ -350,6 +447,7 @@ mod.addEventListener('click', async e => {
     case 'cerrar': { const q = rangoReporte(); b.disabled = true; return hacer({ accion: 'cerrar_mes', mes: q.mes }, 'Mes cerrado', () => pedir('rep', { accion: 'reporte', desde: q.desde, hasta: q.hasta })).then(() => { b.disabled = false; }); }
     case 'cancelar-emp': editando = null; return pintar();
     case 'agregar-sede': { const c = $('#mc-sedes', mod); const tmp = document.createElement('div'); tmp.innerHTML = htmlSede({ radio: 50 }, $$('.mc-sede', c).length, datos.cfg && datos.cfg.miIp); c.appendChild(tmp.firstElementChild); return; }
+    case 'probar': return probarAqui(b);
     case 'purgar': { const v = ($('#mc-purga', mod) || {}).value; b.disabled = true; return hacer({ accion: 'purgar_anterior', confirmar: v }, r => 'Datos del checador anterior borrados: ' + Object.values(r.borrados).reduce((a, n) => a + n, 0) + ' documentos', () => {}).then(() => { b.disabled = false; }); }
     default: return undefined;
   }

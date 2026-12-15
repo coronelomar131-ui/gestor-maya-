@@ -194,24 +194,46 @@ async function infoToken(d) {
 }
 
 // Revisa la presencia: GPS (variante A) contra la sede; si no, la IP fija de la oficina (variante B)
+// Margen por la imprecisión del GPS: se acepta si el círculo de precisión toca la geocerca, pero el margen nunca pasa de
+// MARGEN_MAX metros (así un GPS muy impreciso no abre la puerta desde lejos). Ubicación de hace más de EDAD_MAX: se reintenta.
+const MARGEN_MAX = 30, EDAD_MAX = 30000;
+const distanciaTexto = m => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m');
+function dentro(sede, ubic, c) {
+  const dist = Math.round(metros(sede, ubic));
+  const margen = Math.min(Math.round(ubic.precision), MARGEN_MAX);
+  return { dist, margen, ok: ubic.precision <= c.precisionMax && dist - margen <= sede.radio };
+}
 function presencia(c, sede, ubic, ip) {
   if (!sede) return { ok: false, motivo: 'sin_sede', mensaje: 'Tu sede todavía no tiene ubicación registrada. Avísale a Dirección o manda tu registro a revisión.' };
   const wifi = !!sede.ip && !!ip && sede.ip === ip;
   if (ubic) {
-    const dist = Math.round(metros(sede, ubic));
-    if (ubic.precision <= c.precisionMax && dist <= sede.radio) return { ok: true, metodo: 'gps', dist, precision: Math.round(ubic.precision) };
-    if (wifi) return { ok: true, metodo: 'wifi', dist, precision: Math.round(ubic.precision) };
-    if (ubic.precision > c.precisionMax) return { ok: false, motivo: 'impreciso', dist, precision: Math.round(ubic.precision), mensaje: 'El GPS está impreciso (±' + Math.round(ubic.precision) + ' m). Sal a un lugar despejado o activa la ubicación precisa y reintenta.' };
-    return { ok: false, motivo: 'fuera', dist, precision: Math.round(ubic.precision), mensaje: 'Estás a ' + (dist >= 1000 ? (dist / 1000).toFixed(1) + ' km' : dist + ' m') + ' de ' + sede.nombre + ' (se aceptan ' + sede.radio + ' m). Si estás ahí, reintenta.' };
+    const d = dentro(sede, ubic, c), dist = d.dist, precision = Math.round(ubic.precision);
+    if (d.ok && ubic.edad <= EDAD_MAX) return { ok: true, metodo: 'gps', dist, precision };
+    if (wifi) return { ok: true, metodo: 'wifi', dist, precision };
+    if (ubic.edad > EDAD_MAX) return { ok: false, motivo: 'vieja', dist, precision, mensaje: 'Tu teléfono mandó una ubicación vieja. Toca Reintentar para tomar una nueva.' };
+    if (ubic.precision > c.precisionMax) return { ok: false, motivo: 'impreciso', dist, precision, mensaje: 'El GPS está impreciso (±' + precision + ' m; se acepta hasta ±' + c.precisionMax + ' m). Activa la ubicación precisa, acércate a una ventana o sal un momento y reintenta.' };
+    return { ok: false, motivo: 'fuera', dist, precision, mensaje: 'Estás a ' + distanciaTexto(dist) + ' de ' + sede.nombre + ' (se aceptan ' + sede.radio + ' m). Si estás ahí, espera unos segundos y reintenta.' };
   }
   if (wifi) return { ok: true, metodo: 'wifi', dist: null, precision: null };
   return { ok: false, motivo: 'sin_ubicacion', mensaje: 'No se recibió tu ubicación. Da permiso de ubicación al navegador y reintenta, o conéctate al wifi de la oficina.' };
 }
+// edad = milisegundos desde que el teléfono tomó la lectura; muestras = cuántas lecturas tomó la página
 function leerUbicacion(u) {
   if (!u || typeof u !== 'object') return null;
   const lat = Number(u.lat), lng = Number(u.lng), precision = Number(u.precision);
   if (![lat, lng, precision].every(Number.isFinite) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || precision < 0 || (lat === 0 && lng === 0)) return null;
-  return { lat, lng, precision };
+  const edad = Number.isFinite(Number(u.edad)) ? Math.max(0, Number(u.edad)) : 0;
+  return { lat, lng, precision, edad, muestras: Math.min(99, Math.max(1, Math.round(Number(u.muestras) || 1))) };
+}
+// Señales para revisar (no rechazan): lo típico de una ubicación inventada o de checar por otro
+function senalesDe(sede, ubic, regsHoy, emp) {
+  const l = [];
+  if (!ubic) return l;
+  if (ubic.precision < 2) l.push('Precisión de ±' + ubic.precision + ' m: demasiado exacta para un teléfono (puede ser una ubicación simulada).');
+  if (sede && ubic.lat === sede.lat && ubic.lng === sede.lng) l.push('Coordenadas idénticas a las guardadas de la sede (puede ser una ubicación simulada).');
+  const gemelo = regsHoy.find(r => r.emp !== emp && r.lat === ubic.lat && r.lng === ubic.lng);
+  if (gemelo) l.push('Exactamente las mismas coordenadas que ' + gemelo.nombre + ' hoy (¿mismo teléfono?).');
+  return l;
 }
 
 // Valida y registra (motor de asistencia). d = { token, ubicacion, revision, motivo }
@@ -233,6 +255,7 @@ async function validar(d, req, enviar) {
 
   const ubic = leerUbicacion(d.ubicacion), ip = ipDe(req), sede = sedeDe(c, e.sede);
   const pr = presencia(c, sede, ubic, ip);
+  const senales = pr.ok && pr.metodo === 'gps' ? senalesDe(sede, ubic, await registrosEntre(fecha, fecha), e.id) : [];
   if (!pr.ok && !revision) {
     await fb().modificar(C.TOK, tk.id, x => ({ intentos: num(x.intentos) + 1, ultimo: pr.motivo }));
     throw falla(422, pr.mensaje, pr.motivo, { puedeRevision: ahora <= tk.creado + c.minutosRevision * 60000, distancia: pr.dist });
@@ -243,7 +266,8 @@ async function validar(d, req, enviar) {
     folio: folioDe(fecha, e.id, tipo, tk.msgT), emp: e.id, nombre: e.nombre, area: e.area || '', fecha, tipo,
     msgT: tk.msgT, valT: ahora, hora: m.hora, horaSeg: m.horaSeg, horaValidacion: local(ahora).horaSeg,
     sede: e.sede || '', sedeNombre: sede ? sede.nombre : '', metodo: pr.ok ? pr.metodo : 'revision', dist: pr.dist == null ? null : pr.dist, precision: pr.precision == null ? null : pr.precision,
-    resultado: cl.resultado, tarde: cl.tarde, estado: pr.ok ? 'valido' : 'revision', motivoRevision: revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(d.motivo, 300) : '', ip
+    resultado: cl.resultado, tarde: cl.tarde, estado: pr.ok ? 'valido' : 'revision', motivoRevision: revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(d.motivo, 300) : '', ip,
+    lat: ubic ? ubic.lat : null, lng: ubic ? ubic.lng : null, muestras: ubic ? ubic.muestras : 0, senales
   };
   const previo = await fb().obtener(C.REG, id);
   if (previo && previo.estado !== 'anulado') {
@@ -314,7 +338,7 @@ function estadoDia(c, e, f, regs, incs, ahora) {
   else situacion = 'sin_registro'; // sin registro ≠ falta: queda pendiente de conciliar
   return {
     emp: e.id, nombre: e.nombre, area: e.area || '', fecha: f, laborable: lab, situacion, horario: e.entrada,
-    entrada: ent ? { hora: ent.horaSeg || ent.hora, resultado: ent.resultado, tarde: ent.tarde, metodo: ent.metodo, dist: ent.dist, precision: ent.precision, folio: ent.folio, estado: ent.estado, horaValidacion: ent.horaValidacion, motivoRevision: ent.motivoRevision || '' } : null,
+    entrada: ent ? { hora: ent.horaSeg || ent.hora, resultado: ent.resultado, tarde: ent.tarde, metodo: ent.metodo, dist: ent.dist, precision: ent.precision, folio: ent.folio, estado: ent.estado, horaValidacion: ent.horaValidacion, motivoRevision: ent.motivoRevision || '', senales: ent.senales || [] } : null,
     salida: sal ? { hora: sal.horaSeg || sal.hora, metodo: sal.metodo, folio: sal.folio, estado: sal.estado } : null,
     incidencias: mias.map(i => ({ id: i.id, tipo: i.tipo, estado: i.estado, motivo: i.motivo || '' })),
     sinSalida: !!ent && !sal && f < l.fecha
@@ -540,7 +564,8 @@ async function guardarConfig(quien, d) {
       if (!(radio >= 20 && radio <= 300)) throw falla(400, 'El radio de ' + nombre + ' debe estar entre 20 y 300 m (se sugiere empezar con 30–50 m)');
       const ip = texto(s.ip, 45).toLowerCase();
       if (ip && !/^[0-9a-f:.]{3,45}$/.test(ip)) throw falla(400, 'La IP de ' + nombre + ' no es válida');
-      return { id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip };
+      const m = s.medida && Number.isFinite(Number(s.medida.precision)) ? { precision: Math.round(Number(s.medida.precision)), muestras: Math.round(Number(s.medida.muestras) || 1), en: Number(s.medida.en) || reloj() } : null;
+      return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip }, m ? { medida: m } : {});
     });
   }
   ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'feriados', 'alertas', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
@@ -548,6 +573,17 @@ async function guardarConfig(quien, d) {
   await fb().guardar(C.CONFIG, 'general', x);
   await anotar(quien, 'Cambió ajustes: ' + cambios.join(', ') + (cambios.includes('bono') ? ' (regla de bono ' + (x.bono.aprobada ? 'APROBADA, ' + x.bono.diasSueldo + ' día(s) de sueldo' : 'sin aprobar') + ')' : ''), C.CONFIG + '/general');
   return { ok: true, config: vistaConfig(x) };
+}
+// "Probar desde aquí": dice a qué distancia está cada sede y si se aceptaría (no registra nada)
+async function probarUbicacion(quien, d, req) {
+  const { c } = await exigir(quien, 'encargado');
+  const ubic = leerUbicacion(d.ubicacion);
+  if (!ubic) throw falla(400, 'No llegó la ubicación. Da permiso de ubicación y reintenta.');
+  const ip = ipDe(req);
+  return { ok: true, precision: Math.round(ubic.precision), precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
+    const x = dentro(s, ubic, c);
+    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: !!s.ip && s.ip === ip };
+  }) };
 }
 async function purgarAnterior(quien, d) {
   await exigir(quien, 'direccion');
@@ -638,5 +674,5 @@ async function textoMensual(quien, d) {
 module.exports = {
   C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
-  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, mio, alertas, destinatarios, textoMensual, leerConfig
+  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };
