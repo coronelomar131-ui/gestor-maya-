@@ -64,7 +64,8 @@ function crearBase() {
       return l.map(([id, d]) => Object.assign({ id }, comoFirestore(d)));
     },
     async verificarIdToken(t) { if (!/^t:/.test(t)) throw new Error('token'); return { uid: t.slice(2), email: t.slice(2) + '@x.mx' }; },
-    async usuarioActivo(uid) { return activos.has(uid); }
+    async usuarioActivo(uid) { return activos.has(uid); },
+    async reservar(c, id, campo, valor) { const d = col(c).get(id); if (d && d[campo] === valor) return false; poner(c, id, Object.assign({}, d, { [campo]: valor })); return true; }
   };
   [['us1', 'dir', 'Omar Dirección', 'admin'], ['us2', 'ana', 'Ana Ventas', 'vendedor'], ['us3', 'beto', 'Beto Almacén', 'almacen'], ['us4', 'cho', 'Chucho Entregas', 'entregas']]
     .forEach(([id, uid, nombre, rol]) => { col('usuarios').set(id, { uid, nombre, rol, createdAt: '2026-01-10T12:00:00Z' }); activos.add(uid); });
@@ -777,8 +778,8 @@ test('las fotos vencidas se borran solas y el registro sigue siendo válido', as
   assert.equal(fotos().size, 0, 'abrir Ajustes también limpia');
 });
 
-test('el empleado no recibe retardos, faltas ni señales por ninguna vía', async () => {
-  await configurar({ comida: true });
+test('el empleado no recibe retardos, faltas ni señales por ninguna vía (con «decirle cómo llegó» apagado)', async () => {
+  await configurar({ comida: true, decirNivel: false });
   aLas('09:40');
   const tel = telefono();
   const r = await checar('ana', tel, 'entrada', { camara: 'OBS Virtual Camera' });
@@ -2595,4 +2596,71 @@ test('basta con uno: checar solo con la tarjeta o el wifi, sin una ubicación v�
   assert.equal(x.status, 200, JSON.stringify(x.c));
   const fb = registros().find(r => r.uid === 'beto');
   assert.ok(fb.sosp.some(s => /Checó con el wifi sin una ubicación válida/.test(s)), JSON.stringify(fb.sosp));
+});
+
+
+// ── Maya Check: niveles, folio, recibo, WhatsApp, resumen y alertas a Dirección ──
+const MAYA = { horaEntrada: '08:00', tolerancia: 15, limiteGrave: 40, foto: false };
+test('Maya Check: puntual, tolerancia, retardo y grave; folio MC y recibo', async () => {
+  await configurar(MAYA);
+  const tels = {};
+  const llegar = async (uid, hora) => { aLas(hora); const r = await checar(uid, tels[uid] = telefono(), 'entrada', { tarda: 0 }); assert.equal(r.status, 200, JSON.stringify(r.c)); return r.c.recibo; };
+  const a = await llegar('ana', '08:00'), b = await llegar('beto', '08:15'), c = await llegar('cho', '08:16'), d = await llegar('dir', '08:41');
+  assert.deepEqual([a.nivel, b.nivel, c.nivel, d.nivel], ['puntual', 'tolerancia', 'retardo', 'grave']);
+  assert.match(a.folio, /^MC-20261203-[A-Z0-9]{4}$/);
+  assert.equal(checador.textoRecibo(a), 'Entrada registrada 08:00 | Puntual | Folio ' + a.folio);
+  assert.match(checador.textoRecibo(d), /^Entrada registrada 08:41 \| Retardo grave \| Folio MC-/);
+  const rep = await reporte();
+  assert.equal(fila(rep, 'cho').nivel, 'retardo');
+  assert.equal(fila(rep, 'cho').folio, c.folio);
+  const res = Object.fromEntries(rep.resumen.map(r => [r.uid, r]));
+  assert.equal(res.ana.cumpleBono, true);
+  assert.equal(res.beto.cumpleBono, true, 'la tolerancia no es retardo');
+  assert.equal(res.cho.cumpleBono, false);
+  assert.deepEqual([res.dir.grave, res.dir.minutosRetardo, res.dir.puntualidad], [1, 41, 0]);
+  // Se puede apagar: entonces la persona solo ve su hora y su folio
+  assert.equal((await cambiar('dir', { decirNivel: false })).status, 200);
+  aLas('18:00');
+  const s = (await checar('ana', tels.ana, 'salida')).c.recibo;
+  assert.equal(s.nivel, undefined);
+  assert.match(checador.textoRecibo(s), /^Salida registrada 18:0\d \| Folio MC-/);
+});
+
+test('Maya Check: comandos de WhatsApp y MI ASISTENCIA', async () => {
+  const k = checador.comandoWhatsApp;
+  assert.deepEqual(['ENTRADA', 'entrada.', 'Checar salida', 'Mi asistencia', 'MI ASISTENCIA!', 'salida de almacén', 'hola'].map(k), ['entrada', 'entrada', 'salida', 'asistencia', 'asistencia', '', '']);
+  await configurar(MAYA);
+  assert.match(await checador.miAsistencia('ana'), /No tienes registros/);
+  aLas('08:20');
+  assert.equal((await checar('ana', telefono(), 'entrada', { tarda: 0 })).status, 200);
+  assert.match(await checador.miAsistencia('ana'), /3 dic\.?: entrada 08:20 \(retardo\)/);
+});
+
+test('Maya Check: alertas a Dirección al acabarse la tolerancia, en el grave y el resumen del sábado (una sola vez)', async () => {
+  await configurar(MAYA);
+  aLas('08:05');
+  assert.equal((await checar('ana', telefono(), 'entrada', { tarda: 0 })).status, 200);
+  aLas('08:10');
+  assert.deepEqual(await checador.alertasDireccion(), []);
+  aLas('08:16');
+  let a = await checador.alertasDireccion();
+  assert.equal(a.length, 1);
+  assert.equal(a[0].clave, 'tolerancia');
+  assert.match(a[0].texto, /Sin registro de entrada: .*Beto Almacén/);
+  assert.doesNotMatch(a[0].texto, /Ana Ventas/);
+  aLas('08:21');
+  assert.deepEqual(await checador.alertasDireccion(), [], 'no se repite');
+  aLas('08:30');
+  assert.equal((await checar('beto', telefono(), 'entrada', { tarda: 0 })).status, 200);
+  aLas('08:41');
+  a = await checador.alertasDireccion();
+  assert.equal(a[0].clave, 'grave');
+  assert.match(a[0].texto, /Con retardo: Beto Almacén 08:30/);
+  assert.deepEqual((await checador.destinatariosAlertas()).map(u => u.uid), ['dir']);
+  aLas('14:05', '2026-12-05');
+  a = await checador.alertasDireccion();
+  const sem = a.find(x => x.clave === 'semanal');
+  assert.ok(sem, JSON.stringify(a));
+  assert.match(sem.texto, /Beto Almacén: 1\/\d+ asistencias · 1 retardo \(30 min\)/);
+  assert.deepEqual((await checador.alertasDireccion()).filter(x => x.clave === 'semanal'), []);
 });

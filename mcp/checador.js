@@ -90,7 +90,7 @@ const POR_DEFECTO = () => ({
   oficina: null, radio: 100, precisionMax: 100, requiere: { ubicacion: true, qr: false, telefono: true, red: false, nfc: false }, redes: [],
   // Cómo se comprueba que está en la oficina: 'todos' (todos los candados de presencia prendidos a la vez) o 'alguno' (basta con uno)
   modoPresencia: 'todos',
-  horaEntrada: '08:00', tolerancia: 10, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: [],
+  horaEntrada: '08:00', tolerancia: 10, limiteGrave: 40, decirNivel: true, dias: [1, 2, 3, 4, 5, 6], comida: false, foto: true, fotoDias: 60, excluidos: [], admins: [], telefonos: {}, kioscos: [], bitacora: [],
   computadoras: [], pcHist: [],
   // Quién no necesita el wifi (por persona), quién se lo puso, quién dejó de administrar y lo que debe saltar a la vista
   sinWifi: [], sinWifiDe: {}, exAdmins: [], marcas: [],
@@ -188,6 +188,7 @@ function aflojado(antes, c, uid) {
   Object.keys(NOMBRES).forEach(k => { if (antes.requiere[k] && !c.requiere[k]) l.push('dejó de exigir ' + NOMBRES[k]); });
   if (antes.modoPresencia !== 'alguno' && c.modoPresencia === 'alguno') l.push('cambió a «basta con uno» para comprobar que está en la oficina');
   if (minutosDe(c.horaEntrada) > minutosDe(antes.horaEntrada)) l.push('hora de entrada más tarde (' + antes.horaEntrada + ' a ' + c.horaEntrada + ')');
+  if (numero(c.limiteGrave) > numero(antes.limiteGrave)) l.push('retardo grave más tarde (' + antes.limiteGrave + ' a ' + c.limiteGrave + ' min)');
   if (c.tolerancia > antes.tolerancia) l.push('más tolerancia (' + antes.tolerancia + ' a ' + c.tolerancia + ' min)');
   if (antes.dias.some(d => !c.dias.includes(d))) l.push('quitó días laborales');
   if (c.fotoDias < antes.fotoDias) l.push('las fotos se borran antes (' + antes.fotoDias + ' a ' + c.fotoDias + ' días)');
@@ -471,6 +472,31 @@ const retardoDe = (c, l, tipo) => {
   const tarde = l.min - minutosDe(c.horaEntrada);
   return tarde > c.tolerancia ? tarde : 0;
 };
+// Cómo llegó (Maya Check): puntual (a la hora o antes), tolerancia (dentro de los minutos de tolerancia), retardo, y
+// retardo grave (después de limiteGrave). El retardo se decide con lo que quedó firmado al checar (r.retardo); la
+// diferencia entre puntual y tolerancia, con la hora del registro. Solo informa: no multa ni descuenta nada.
+const NIVELES = { puntual: 'Puntual', tolerancia: 'En tolerancia', retardo: 'Retardo', grave: 'Retardo grave' };
+function nivelDe(c, r) {
+  if (!r || r.tipo !== 'entrada') return '';
+  const retardo = numero(r.retardo);
+  // Si los minutos de retardo grave no pasan de la tolerancia, no hay "grave": todo retardo es retardo
+  const lg = numero(c.limiteGrave);
+  if (retardo > 0) return lg > numero(c.tolerancia) && retardo > lg ? 'grave' : 'retardo';
+  const dia = r.fecha ? new Date(r.fecha + 'T12:00:00Z').getUTCDay() : -1;
+  const tarde = (minutosDe(r.hora) || 0) - (minutosDe(c.horaEntrada) || 0);
+  return c.dias.includes(dia) && tarde > 0 ? 'tolerancia' : 'puntual';
+}
+const minutosTarde = (c, r) => (r && r.tipo === 'entrada' ? Math.max(0, (minutosDe(r.hora) || 0) - (minutosDe(c.horaEntrada) || 0)) : 0);
+// Folio del registro: MC-AAAAMMDD-XXXX (sale del id firmado, así no se puede repetir ni cambiar)
+const folioDe = r => (r && r.id && r.fecha ? 'MC-' + String(r.fecha).replace(/-/g, '') + '-' + String(r.id).replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() : '');
+// Lo que se le confirma a la persona. Cómo llegó (puntual, retardo…) solo si Dirección lo dejó prendido (decirNivel)
+function reciboDe(c, r) {
+  const rc = { tipo: r.tipo, nombreTipo: nombreTipo(r.tipo), fecha: r.fecha, hora: r.hora, folio: folioDe(r) };
+  const nivel = c.decirNivel ? nivelDe(c, r) : '';
+  if (nivel) Object.assign(rc, { nivel, nivelTexto: NIVELES[nivel] });
+  return rc;
+}
+const textoRecibo = rc => (rc.tipo === 'entrada' ? 'Entrada' : rc.nombreTipo.charAt(0).toUpperCase() + rc.nombreTipo.slice(1)) + ' registrada ' + rc.hora + (rc.nivelTexto ? ' | ' + rc.nivelTexto : '') + ' | Folio ' + rc.folio;
 function revisarOrden(mios, tipo, ahora) {
   const e = efectivos(mios);
   if (e[tipo]) return { repetido: true, registro: e[tipo] };
@@ -930,7 +956,7 @@ async function checar(quien, d, req) {
   }).catch(e => console.error('checador: no se actualizó el historial', e && e.message));
   // Con el primer registro de cada día se borran las fotos vencidas
   if (!resultado.nuevo.prev) await limpiarFotos(c, l.fecha);
-  return { ok: true, registro: resumenPropio(resultado.nuevo), ahora };
+  return { ok: true, registro: resumenPropio(resultado.nuevo), recibo: reciboDe(c, resultado.nuevo), ahora };
 }
 
 // ── Mi pantalla ── (3 lecturas del checador: configuración, mi ficha y el día de hoy)
@@ -966,7 +992,7 @@ function vistaConfig(c, ip) {
     oficinas: oficinasDe(c).map(o => ({ id: o.id, nombre: o.nombre, oficina: o.punto, radio: o.radio, precisionMax: o.precisionMax, redes: o.redes.map(vistaRed), nfc: { activo: conTarjeta(c, o), desde: conTarjeta(c, o) && Number.isFinite(tarjetaDe(c, o.id).desde) ? tarjetaDe(c, o.id).desde : null } })), asignadas: c.asignadas,
     computadoras: c.computadoras.map(p => ({ id: p.id, oficina: p.oficina, equipo: p.equipo, uid: p.uid, por: p.por, desde: p.desde })),
     pcHist: c.pcHist.slice(-30).reverse().map(h => Object.assign({}, h, { nombreOficina: nombreOfi(h.oficina) })),
-    tolerancia: c.tolerancia, dias: c.dias, comida: c.comida, foto: c.foto, fotoDias: c.fotoDias, excluidos: c.excluidos, admins: c.admins, inicio: c.inicio || '',
+    tolerancia: c.tolerancia, limiteGrave: c.limiteGrave, decirNivel: c.decirNivel, dias: c.dias, comida: c.comida, foto: c.foto, fotoDias: c.fotoDias, excluidos: c.excluidos, admins: c.admins, inicio: c.inicio || '',
     telefonos: Object.keys(c.telefonos).map(uid => ({ uid, nombre: c.telefonos[uid].nombre, equipo: c.telefonos[uid].equipo, desde: c.telefonos[uid].desde })),
     kioscos: c.kioscos.map(k => ({ id: k.id, nombre: k.nombre, creado: k.creado, token: F.enlaceKiosco(k.id) })),
     sinWifi: c.sinWifi, sinWifiDe: c.sinWifiDe, marcas: vistaMarcas(marcasVigentes(c, reloj())),
@@ -1054,6 +1080,8 @@ function validarCambios(d, gente) {
   if (d.radio !== undefined) x.radio = radioValido(d.radio);
   if (d.precisionMax !== undefined) x.precisionMax = precisionValida(d.precisionMax);
   if (d.tolerancia !== undefined) x.tolerancia = entero(d.tolerancia, 0, 120, 'La tolerancia (en minutos)');
+  if (d.decirNivel !== undefined) x.decirNivel = d.decirNivel === true;
+  if (d.limiteGrave !== undefined) x.limiteGrave = entero(d.limiteGrave, 1, 240, 'Los minutos para retardo grave');
   if (d.horaEntrada !== undefined) { if (minutosDe(d.horaEntrada) === null) throw falla(400, 'La hora de entrada no es válida'); x.horaEntrada = d.horaEntrada; }
   if (d.dias !== undefined) {
     const dias = [...new Set((Array.isArray(d.dias) ? d.dias : []).map(Number))].filter(n => Number.isInteger(n) && n >= 0 && n <= 6).sort();
@@ -1078,7 +1106,7 @@ function validarCambios(d, gente) {
   if (d.admins !== undefined) x.admins = [...new Set((Array.isArray(d.admins) ? d.admins : []).filter(u => gente.some(g => g.uid === u && g.rol === 'admin')))];
   return x;
 }
-const ETIQUETA_CAMBIO = { tolerancia: 'tolerancia', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', modoPresencia: 'cómo se comprueba que está en la oficina', excluidos: 'quién checa', admins: 'quién administra' };
+const ETIQUETA_CAMBIO = { tolerancia: 'tolerancia', limiteGrave: 'minutos para retardo grave', decirNivel: 'decirle a cada quien cómo llegó', horaEntrada: 'hora de entrada', dias: 'días laborales', comida: 'comida', foto: 'pedir foto al checar', fotoDias: 'días que se guardan las fotos', requiere: 'qué se exige para checar', modoPresencia: 'cómo se comprueba que está en la oficina', excluidos: 'quién checa', admins: 'quién administra' };
 // Qué cambió, para el historial de Dirección
 function cambiosHechos(antes, c, gente) {
   const l = Object.keys(ETIQUETA_CAMBIO).filter(k => F.canon(antes[k]) !== F.canon(c[k])).map(k => ETIQUETA_CAMBIO[k] +
@@ -1575,8 +1603,36 @@ async function adminFoto(quien, d) {
 }
 
 // Reporte por fechas. Lecturas: 1 por cada día pedido + los meses + una ficha por persona
+// Resumen por trabajador del periodo (semanal o mensual): solo cuenta e informa. "Cumple bono" es una sugerencia
+// (puntual o en tolerancia todas las jornadas elegibles, sin retardos ni faltas sin justificar); no toca la nómina.
+function resumenPorPersona(personas, dias) {
+  return personas.map(p => {
+    const r = { uid: p.uid, nombre: p.nombre, programados: 0, justificados: 0, elegibles: 0, asistencias: 0, puntual: 0, tolerancia: 0, retardo: 0, grave: 0, minutosRetardo: 0, faltas: 0, sinSalida: 0, porLlegar: 0 };
+    dias.forEach(dia => {
+      const f = dia.filas.find(x => x.uid === p.uid);
+      if (!f || f.situacion === 'descanso') return;
+      if (f.situacion === 'por_llegar') { r.porLlegar++; return; }
+      if (dia.laboral) r.programados++;
+      if (f.situacion === 'justificado') { r.justificados++; return; }
+      if (f.situacion === 'falta') { r.faltas++; return; }
+      if (f.entrada) {
+        r.asistencias++;
+        if (f.nivel && r[f.nivel] !== undefined) r[f.nivel]++;
+        if (f.nivel === 'retardo' || f.nivel === 'grave') r.minutosRetardo += f.tarde || 0;
+      }
+      if (f.sinSalida) r.sinSalida++;
+    });
+    r.elegibles = Math.max(0, r.programados - r.justificados);
+    r.puntualidad = r.elegibles ? Math.round((r.puntual + r.tolerancia) / r.elegibles * 100) : null;
+    r.cumpleBono = r.elegibles > 0 && r.retardo === 0 && r.grave === 0 && r.faltas === 0 && r.puntual + r.tolerancia >= r.elegibles;
+    return r;
+  }).filter(r => r.programados || r.asistencias || r.porLlegar);
+}
+
 async function adminReporte(quien, d) {
-  const conf = await exigirAdmin(quien);
+  return reporteDe(await exigirAdmin(quien), d || {});
+}
+async function reporteDe(conf, d) {
   const c = conf.c, ahora = reloj(), l = local(ahora), hoy = l.fecha;
   const hasta = esFecha(d.hasta) && d.hasta < hoy ? d.hasta : hoy;
   const desde = esFecha(d.desde) && d.desde <= hasta ? d.desde : hasta;
@@ -1649,11 +1705,11 @@ async function adminReporte(quien, d) {
       const hora = t => (e[t] ? e[t].hora : '');
       filas.push({
         uid: p.uid, nombre: p.nombre, situacion, oficina: oficinaDe(e.entrada), oficinaSalida: oficinaDe(e.salida), entrada: hora('entrada'), comidaSale: hora('comida_sale'), comidaRegresa: hora('comida_regresa'), salida: hora('salida'),
-        retardo: e.entrada ? e.entrada.retardo : 0, sinSalida: !!e.entrada && !e.salida && f < hoy,
+        retardo: e.entrada ? e.entrada.retardo : 0, nivel: nivelDe(c, e.entrada), tarde: minutosTarde(c, e.entrada), folio: folioDe(e.entrada), sinSalida: !!e.entrada && !e.salida && f < hoy,
         sinWifi: suyos.some(r => r.sinWifi), propio: suyos.some(r => r.manual && r.por === r.uid),
         manual: suyos.some(r => r.manual), alterado: malos.length > 0, justificante: e.justificante ? e.justificante.motivo : '',
         sospechas: [...new Set(suyos.reduce((a, r) => a.concat(r.sosp || []), []))],
-        registros: suyos.map(r => Object.assign(resumenReg(r), { sinWifi: !!r.sinWifi, propio: !!r.manual && r.por === r.uid, oficina: oficinaDe(r), dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '', ...(r.presencia ? { presencia: r.presencia.map(k => texto(k, 12)) } : {}) }))
+        registros: suyos.map(r => Object.assign(resumenReg(r), { folio: folioDe(r), nivel: nivelDe(c, r), sinWifi: !!r.sinWifi, propio: !!r.manual && r.por === r.uid, oficina: oficinaDe(r), dist: r.dist == null ? null : r.dist, precision: r.ubic ? r.ubic.precision : null, equipo: r.equipoNombre || '', sosp: r.sosp || [], motivo: r.motivo || '', porNombre: r.porNombre || '', foto: r.foto ? (fotoVencida(c, f, hoy) ? 'vencida' : 'si') : '', gesto: r.foto ? r.foto.gesto : '', ...(r.presencia ? { presencia: r.presencia.map(k => texto(k, 12)) } : {}) }))
           .concat(malos.map(r => ({ tipo: tipoConocido(r.tipo), hora: texto(r.hora, 8), alterado: true, sosp: [] })))
       });
     });
@@ -1670,10 +1726,90 @@ async function adminReporte(quien, d) {
     .map(h => ({ fecha: local(h.t).fecha, hora: local(h.t).hora, que: h.que, texto: texto(h.texto, 300), oficina: (oficinas.find(o => o.id === h.oficina) || { nombre: '' }).nombre }));
   // Lo marcado de las fechas pedidas; y lo de los últimos 7 días se ve siempre
   const marcas = conf.estado === 'ok' ? vistaMarcas(c.marcas.filter(m => { const f = local(m.t).fecha; return f >= sumarDias(hoy, -6) || (f >= desde && f <= hasta); })) : [];
-  return { ok: true, ahora, hoy, desde, hasta, marcas, varias, estadoConfig: conf.estado, horaEntrada: c.horaEntrada, tolerancia: c.tolerancia, inicio: c.inicio || '', personas, dias, alertas: [...new Set(alertas)], rechazos: rechazos.slice(0, 60), wifiMalo, computadora };
+  return { ok: true, ahora, hoy, desde, hasta, marcas, varias, estadoConfig: conf.estado, horaEntrada: c.horaEntrada, tolerancia: c.tolerancia, limiteGrave: c.limiteGrave, inicio: c.inicio || '', personas, dias,
+    resumen: resumenPorPersona(personas, dias), alertas: [...new Set(alertas)], rechazos: rechazos.slice(0, 60), wifiMalo, computadora };
+}
+
+// ── Alertas a Dirección (Maya Check), con el tick de cada 5 minutos ──
+// · Al acabarse la tolerancia (08:16 con entrada 08:00 y 15 min) y al empezar el retardo grave (08:41): quién no ha
+//   registrado entrada (sin registro no es falta: puede tener permiso o comisión) y quién llegó con retardo.
+// · Sábado después de las 14:00: resumen de la semana por persona, con quien acumula retardos (sin sanción automática).
+// Cada una sale una sola vez (reservar). Devuelve [{ clave, titulo, texto }] para que avisos.js las mande.
+const RESERVA = 'config';
+async function alertasDireccion(ahora) {
+  const t = ahora || reloj(), l = local(t);
+  const conf = await leerConfig();
+  if (conf.estado !== 'ok' || !conf.c.inicio || l.fecha < conf.c.inicio) return [];
+  const c = conf.c, base = minutosDe(c.horaEntrada) || 0, salida = [];
+  const momentos = [{ k: 'tolerancia', min: base + c.tolerancia + 1, titulo: 'Checador: se acabó la tolerancia' }];
+  if (c.limiteGrave > c.tolerancia) momentos.push({ k: 'grave', min: base + c.limiteGrave + 1, titulo: 'Checador: empieza el retardo grave' });
+  const hhmm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+  const laboral = c.dias.includes(l.dia);
+  // Solo el último momento que ya pasó (si el tick se atrasó, no salen dos seguidos), y antes de 2 horas
+  const toca = laboral ? momentos.filter(m => l.min >= m.min && l.min < m.min + 120).pop() : null;
+  if (toca && await fb().reservar(RESERVA, 'checador_alerta_' + toca.k, 'dia', l.fecha)) {
+    const rep = await reporteDe(conf, {});
+    const d = rep.dias[rep.dias.length - 1];
+    const sin = d.filas.filter(f => f.situacion === 'falta' || (f.situacion === 'por_llegar' && !f.entrada)).map(f => f.nombre);
+    const tarde = d.filas.filter(f => f.nivel === 'retardo' || f.nivel === 'grave').map(f => f.nombre + ' ' + f.entrada + (f.nivel === 'grave' ? ' (grave)' : ''));
+    if (sin.length || tarde.length) {
+      salida.push({ clave: toca.k, titulo: toca.titulo, texto: '*' + toca.titulo + ' (' + hhmm(toca.min) + ')*' +
+        (sin.length ? '\nSin registro de entrada: ' + sin.join(', ') + '. Puede tener permiso o comisión: confírmalo antes de marcar falta.' : '\nTodos registraron entrada.') +
+        (tarde.length ? '\nCon retardo: ' + tarde.join(', ') + '.' : '') });
+    }
+  }
+  if (l.dia === 6 && l.min >= 14 * 60 && await fb().reservar(RESERVA, 'checador_semanal', 'dia', l.fecha)) {
+    const rep = await reporteDe(conf, { desde: sumarDias(l.fecha, -5), hasta: l.fecha });
+    const filas = rep.resumen.filter(r => r.programados || r.asistencias);
+    if (filas.length) {
+      const lineas = filas.map(r => '• ' + r.nombre + ': ' + r.asistencias + '/' + r.programados + ' asistencias' +
+        (r.retardo + r.grave ? ' · ' + (r.retardo + r.grave) + ' retardo' + (r.retardo + r.grave > 1 ? 's' : '') + ' (' + r.minutosRetardo + ' min)' : '') +
+        (r.faltas ? ' · ' + r.faltas + ' sin registro' : '') + (r.justificados ? ' · ' + r.justificados + ' justificado' + (r.justificados > 1 ? 's' : '') : '') +
+        (r.puntualidad != null ? ' · ' + r.puntualidad + ' %' : ''));
+      const acumulan = filas.filter(r => r.retardo + r.grave >= 3).map(r => r.nombre);
+      salida.push({ clave: 'semanal', titulo: 'Checador: resumen de la semana', texto: '*Checador · semana del ' + fechaCorta(rep.desde) + ' al ' + fechaCorta(rep.hasta) + '*\n' + lineas.join('\n') +
+        (acumulan.length ? '\n\nAcumulan 3 o más retardos: ' + acumulan.join(', ') + '. Solo es aviso: no se aplica ninguna sanción sola.' : '') +
+        '\n\nEl detalle y el Excel están en Checador → Reporte.' });
+    }
+  }
+  return salida;
+}
+// A quién le llegan: quien administra el checador (si no hay lista, todo Dirección)
+async function destinatariosAlertas() {
+  const conf = await leerConfig();
+  const lista = await fb().leerColeccion('usuarios');
+  return lista.filter(u => u && u.rol === 'admin' && typeof u.uid === 'string' && (!conf.c.admins.length || conf.c.admins.includes(u.uid)));
+}
+
+// ── WhatsApp (Maya Check): comandos fijos, sin IA ──
+// "entrada", "salida", "mi asistencia" (con o sin acentos, mayúsculas o signos). '' si no es un comando del checador
+function comandoWhatsApp(t) {
+  const n = String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (/^(checar )?entrada$/.test(n)) return 'entrada';
+  if (/^(checar )?salida$/.test(n)) return 'salida';
+  if (/^(mi )?asistencia$/.test(n) || n === 'mis checadas') return 'asistencia';
+  return '';
+}
+// Sus registros de los últimos 7 días (2 lecturas: configuración y su ficha)
+async function miAsistencia(uid) {
+  const conf = await leerConfig();
+  const c = conf.c, hoy = local(reloj()).fecha, desde = sumarDias(hoy, -6);
+  const p = await leerPersona(uid);
+  if (conf.estado === 'ok' && c.excluidos.includes(uid)) return 'Dirección marcó que tú no checas.';
+  const hist = (p.hist || []).filter(h => h.fecha >= desde && h.fecha <= hoy);
+  if (!hist.length) return 'No tienes registros en los últimos 7 días. Para checar escribe *ENTRADA* o *SALIDA*.';
+  const lineas = [];
+  for (let f = hoy; f >= desde; f = sumarDias(f, -1)) {
+    const e = efectivos(hist.filter(h => h.fecha === f));
+    if (!e.entrada && !e.salida) continue;
+    const nivel = c.decirNivel && e.entrada ? NIVELES[nivelDe(c, e.entrada)] : '';
+    lineas.push('• ' + fechaCorta(f) + ': ' + (e.entrada ? 'entrada ' + e.entrada.hora + (nivel ? ' (' + nivel.toLowerCase() + ')' : '') : 'sin entrada') + (e.salida ? ' · salida ' + e.salida.hora : ''));
+  }
+  return '*Tu asistencia, últimos 7 días*\n' + lineas.join('\n');
 }
 
 module.exports = {
+  NIVELES, nivelDe, folioDe, reciboDe, textoRecibo, comandoWhatsApp, miAsistencia, resumenPorPersona, alertasDireccion, destinatariosAlertas,
   TIPOS, MAX_DIAS, MAX_FOTOS_DIA, texto, local, epochDe, metros, redDe, ipDe, mensajeFirmado, usarReloj,
   reto, checar, estado, codigos, probar, fallaAparato, cuentaReactivada, adminPc, adminPcReto, adminPcLatido, adminConfig, adminGuardar, adminOficina, adminNfc, adminRed, adminLiberar, adminKiosco, adminCorregir, adminReporte, adminFoto
 };

@@ -212,3 +212,26 @@ oficina. Lo tiene que hacer **otra** persona que administre.
 | Factura ligada a una nota | `facturaId`, `facturaFolio`, `facturaUUID` en la nota o venta |
 | Días de crédito del cliente | `diasCredito` en `clientes` |
 | Pedidos a Pepito | colección `buzon_pepito` |
+
+## Maya Check: checador por WhatsApp, niveles de entrada y reportes
+
+**Por WhatsApp (al número de Pepito).** Comandos fijos, sin IA:
+- **ENTRADA** o **SALIDA**: Pepito contesta con el enlace al checador (`/?checar=wa`). Se abre con la cuenta de la
+  persona y ahí se valida ubicación, wifi, teléfono, NFC y foto, igual que siempre.
+- **MI ASISTENCIA**: sus entradas y salidas de los últimos 7 días.
+- Al checar le llega su **recibo**: `Entrada registrada 07:57 | Puntual | Folio MC-20261215-AB12`. Si no ha escrito
+  a Pepito en 24 horas, el recibo no llega por WhatsApp (sí lo ve en pantalla). El registro vale igual.
+
+**Cómo llegó** (Ajustes → Horario). Con entrada 08:00, tolerancia 15 y retardo grave 40:
+hasta 08:00 *puntual*, 08:01–08:15 *en tolerancia*, 08:16–08:40 *retardo*, después *retardo grave*.
+«Decirle a cada quien cómo llegó» se puede apagar: entonces solo ve su hora y su folio.
+
+**Reporte.** Atajos *Esta semana / Semana pasada / Este mes / Mes pasado*. Por persona: programados, asistencias,
+puntual, tolerancia, retardos, graves, minutos tarde, faltas, justificados, sin salida, % de puntualidad y
+**cumple bono (sugerencia)**: puntual o en tolerancia todas sus jornadas, sin retardos ni faltas sin justificar.
+No descuenta ni paga nada: Dirección lo autoriza. También va en el Excel.
+
+**Alertas a Dirección por WhatsApp** (con el tick de cada 5 minutos; a quien administra el checador):
+- Al acabarse la tolerancia (08:16) y al empezar el retardo grave (08:41): quién no ha registrado entrada y quién
+  llegó con retardo. *Sin registro no es falta*: puede tener permiso o comisión.
+- Sábado después de las 14:00: resumen de la semana y quién acumula 3 o más retardos (solo aviso, sin sanción).

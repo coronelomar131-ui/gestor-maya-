@@ -12,6 +12,7 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 const aviso = (m, t) => window.toast && window.toast(String(m).replace(/</g, '‹').replace(/>/g, '›'), t);
 
 const NOMBRE = { entrada: 'Entrada', comida_sale: 'Salida a comer', comida_regresa: 'Regreso de comer', salida: 'Salida', justificante: 'Justificante' };
+const NIVEL = { puntual: ['Puntual', 'bien'], tolerancia: ['En tolerancia', 'bien'], retardo: ['Retardo', 'ojo'], grave: ['Retardo grave', 'mal'] };
 const SITUACION = { a_tiempo: ['A tiempo', 'bien'], retardo: ['Retardo', 'ojo'], falta: ['No ha llegado', 'mal'], por_llegar: ['Por llegar', ''], justificado: ['Justificado', ''], descanso: ['Descanso', ''], sin_entrada: ['Sin entrada', 'ojo'] };
 const MOTIVOS = { sin_foto: 'Sin foto', foto: 'Foto no válida', reto: 'Foto o solicitud caducada o ya usada', aviso: 'No aceptó el aviso de la foto', lejos: 'Intentó checar lejos de la oficina', precision: 'GPS impreciso', ubicacion_vieja: 'Ubicación vieja', sin_ubicacion: 'Sin ubicación', otro_telefono: 'Con otro teléfono', sin_telefono: 'Teléfono no identificado', red: 'Fuera del wifi de su oficina', sin_red: 'Falta registrar el wifi de su oficina', codigo: 'Código de pantalla equivocado o caducado', sin_codigo: 'Sin código de pantalla', telefono_ajeno: 'Con el teléfono de otra persona', muchas_fotos: 'Mandó demasiadas fotos en el día', relay: 'Su aparato escondía el internet (Relay privado o VPN)', sin_oficina: 'Falta registrar la ubicación de su oficina', permiso_ubicacion: 'No dio permiso de ubicación', permiso_camara: 'No dio permiso de cámara', sin_camara: 'No le funcionó la cámara', nfc: 'Sin tarjeta NFC o tarjeta no válida', sin_nfc: 'Falta crear la tarjeta NFC de su oficina', presencia: 'Ningún candado de presencia coincidió' };
 const DIAS = [[1, 'Lun'], [2, 'Mar'], [3, 'Mié'], [4, 'Jue'], [5, 'Vie'], [6, 'Sáb'], [0, 'Dom']];
@@ -19,11 +20,12 @@ const ZONA = 'America/Mexico_City';
 
 // ── Lo que viene en la dirección (se lee al cargar, antes de que otra parte la limpie) ──
 const enlaceKiosco = (/^#kiosco=([A-Za-z0-9._-]+)$/.exec(location.hash) || [])[1] || '';
-let codigoDelQr = '';
+let codigoDelQr = '', irDirecto = false;
 try {
   const q = new URLSearchParams(location.search);
   if (q.has('checar')) {
     codigoDelQr = q.get('checar').replace(/\D/g, '').slice(0, 6);
+    irDirecto = !codigoDelQr; // ?checar=wa: el enlace que manda Pepito por WhatsApp (ENTRADA o SALIDA)
     q.delete('checar');
     history.replaceState(history.state, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
   }
@@ -792,7 +794,8 @@ async function checar(tipo) {
     const actual = $('#chk-codigo', mod);
     if (actual) actual.value = '';
     const x = r.registro;
-    mensaje = { tipo: 'bien', texto: (r.repetido ? 'Ya estaba registrada: ' : 'Listo: ') + NOMBRE[x.tipo].toLowerCase() + ' a las ' + x.hora + '.' };
+    const rc = !r.repetido && r.recibo;
+    mensaje = { tipo: 'bien', texto: (r.repetido ? 'Ya estaba registrada: ' : 'Listo: ') + NOMBRE[x.tipo].toLowerCase() + ' a las ' + x.hora + '.' + (rc && rc.nivelTexto ? ' ' + rc.nivelTexto + '.' : '') + (rc && rc.folio ? ' Folio ' + rc.folio + '.' : '') };
     if (foto) est.avisoFoto = true;
     aviso(mensaje.texto, 'success');
     if (navigator.vibrate) navigator.vibrate(80);
@@ -970,7 +973,7 @@ function htmlDetalle(f, varias) {
 function htmlFila(f, fecha, varias) {
   const [txt, clase] = SITUACION[f.situacion] || [f.situacion, ''];
   const etq = [
-    `<em class="chk-etq ${clase}">${txt}${f.situacion === 'retardo' ? ' ' + minutos(f.retardo) : ''}</em>`,
+    (f.nivel && NIVEL[f.nivel] ? `<em class="chk-etq ${NIVEL[f.nivel][1]}">${NIVEL[f.nivel][0]}${f.nivel === 'retardo' || f.nivel === 'grave' ? ' ' + minutos(f.retardo) : ''}</em>` : `<em class="chk-etq ${clase}">${txt}${f.situacion === 'retardo' ? ' ' + minutos(f.retardo) : ''}</em>`),
     f.sinSalida ? '<em class="chk-etq mal">sin salida</em>' : '', f.manual ? '<em class="chk-etq">manual</em>' : '',
     f.sinWifi ? '<em class="chk-etq ojo">sin wifi</em>' : '', f.propio ? '<em class="chk-etq mal">se lo hizo a sí mismo</em>' : '',
     f.sospechas.length ? '<em class="chk-etq ojo">revisar</em>' : '', f.alterado ? '<em class="chk-etq mal">alterado</em>' : ''
@@ -1014,12 +1017,14 @@ function htmlHoy() {
   if (!hoy) return `<section class="table-card chk-caja">${pidiendo.has('hoy') ? (window.mayaCarga ? window.mayaCarga.html('lista', 4) : '<p class="chk-suave">Cargando…</p>') : ''}${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}<button type="button" class="btn btn-secondary" data-chk="hoy">Actualizar</button></section>`;
   const d = hoy.dias[hoy.dias.length - 1];
   const n = s => d.filas.filter(f => s.includes(f.situacion)).length;
+  // Por nivel (Maya Check); un reporte de antes sin nivel cuenta "a tiempo" como puntual y "retardo" como retardo
+  const nv = k => d.filas.filter(f => f.entrada && (f.nivel || (f.situacion === 'retardo' ? 'retardo' : 'puntual')) === k).length;
   const orden = { falta: 0, retardo: 1, sin_entrada: 2, por_llegar: 3, a_tiempo: 4, justificado: 5, descanso: 6 };
   return `<section class="table-card chk-caja">
       <div class="chk-cab"><h3>${esc(fechaLarga(d.fecha))}</h3><button type="button" class="btn btn-sm btn-secondary" data-chk="hoy"${pidiendo.has('hoy') ? ' disabled' : ''}>${icono('refresh-cw', 15)} Actualizar</button></div>
-      <p class="chk-suave">Actualizado a las ${esc(horaDe(hoy.ahora))} · entrada ${esc(hoy.horaEntrada)} (tolerancia ${hoy.tolerancia} min)${d.laboral ? '' : ' · hoy es día de descanso'}</p>
+      <p class="chk-suave">Actualizado a las ${esc(horaDe(hoy.ahora))} · entrada ${esc(hoy.horaEntrada)} (tolerancia ${hoy.tolerancia} min${hoy.limiteGrave > hoy.tolerancia ? ', grave después de ' + hoy.limiteGrave + ' min' : ''})${d.laboral ? '' : ' · hoy es día de descanso'}</p>
       ${errorDir ? `<p class="chk-alerta" role="alert">${esc(errorDir)}</p>` : ''}
-      <div class="chk-cuentas"><span class="bien"><b>${n(['a_tiempo'])}</b>a tiempo</span><span class="ojo"><b>${n(['retardo'])}</b>retardos</span><span class="mal"><b>${n(['falta'])}</b>faltan</span><span><b>${n(['por_llegar'])}</b>por llegar</span></div>
+      <div class="chk-cuentas"><span class="bien"><b>${nv('puntual')}</b>puntuales</span><span class="bien"><b>${nv('tolerancia')}</b>en tolerancia</span><span class="ojo"><b>${nv('retardo')}</b>retardos</span><span class="mal"><b>${nv('grave')}</b>graves</span><span class="mal"><b>${n(['falta'])}</b>sin registro</span><span><b>${n(['por_llegar'])}</b>por llegar</span></div>
       ${htmlAlertas(hoy)}
       ${htmlMarcas(hoy.marcas)}
       ${htmlAvisosWifi(hoy)}
@@ -1074,6 +1079,13 @@ function verFotos(lista, desde) {
 }
 
 export function resumirRango(r) {
+  // Lo calcula el servidor (Maya Check): programados, niveles, % de puntualidad y si cumple el bono (solo sugerencia)
+  if (Array.isArray(r.resumen)) {
+    return r.resumen.map(x => {
+      const revisar = r.dias.reduce((n, d) => n + d.filas.filter(f => f.uid === x.uid && (f.sospechas.length || f.alterado)).length, 0);
+      return Object.assign({}, x, { retardos: x.retardo + x.grave, minutos: x.minutosRetardo, revisar });
+    });
+  }
   return r.personas.map(p => {
     const x = { uid: p.uid, nombre: p.nombre, asistencias: 0, retardos: 0, minutos: 0, faltas: 0, justificados: 0, sinSalida: 0, revisar: 0 };
     r.dias.forEach(d => d.filas.filter(f => f.uid === p.uid).forEach(f => {
@@ -1092,13 +1104,15 @@ function htmlReporte() {
   let cuerpo = '';
   if (rango) {
     cuerpo = `${htmlAlertas(rango)}${htmlMarcas(rango.marcas)}
-      <div class="chk-tabla"><table><thead><tr><th>Persona</th><th>Asistencias</th><th>Retardos</th><th>Min. tarde</th><th>Faltas</th><th>Justif.</th><th>Sin salida</th><th>Por revisar</th></tr></thead>
-      <tbody>${resumirRango(rango).map(x => `<tr><td>${esc(x.nombre)}</td><td>${x.asistencias}</td><td>${x.retardos}</td><td>${x.minutos}</td><td>${x.faltas}</td><td>${x.justificados}</td><td>${x.sinSalida}</td><td>${x.revisar}</td></tr>`).join('') || '<tr><td colspan="8">Sin datos en estas fechas.</td></tr>'}</tbody></table></div>
+      <div class="chk-tabla"><table><thead><tr><th>Persona</th><th>Programados</th><th>Asistencias</th><th>Puntual</th><th>Tolerancia</th><th>Retardos</th><th>Graves</th><th>Min. tarde</th><th>Faltas</th><th>Justif.</th><th>Sin salida</th><th>% puntualidad</th><th>Bono</th><th>Por revisar</th></tr></thead>
+      <tbody>${resumirRango(rango).map(x => `<tr><td>${esc(x.nombre)}</td><td>${x.programados ?? ''}</td><td>${x.asistencias}</td><td>${x.puntual ?? ''}</td><td>${x.tolerancia ?? ''}</td><td>${x.retardo ?? x.retardos}</td><td>${x.grave ?? ''}</td><td>${x.minutos}</td><td>${x.faltas}</td><td>${x.justificados}</td><td>${x.sinSalida}</td><td>${x.puntualidad == null ? '—' : x.puntualidad + ' %'}</td><td>${x.cumpleBono === undefined ? '' : x.cumpleBono ? '<em class="chk-etq bien">cumple</em>' : '<em class="chk-etq">no</em>'}</td><td>${x.revisar}</td></tr>`).join('') || '<tr><td colspan="14">Sin datos en estas fechas.</td></tr>'}</tbody></table></div>
+      <p class="chk-suave">Bono (sugerencia): cumple quien llegó puntual o en tolerancia todas sus jornadas, sin retardos ni faltas sin justificar. No se aplica solo: Dirección lo autoriza antes de la nómina.</p>
       ${rango.dias.slice().reverse().filter(d => d.filas.length).map(d => `<details class="chk-dia"><summary>${esc(fechaLarga(d.fecha))} · ${d.filas.filter(f => f.entrada).length} llegaron${d.filas.some(f => f.situacion === 'falta') ? ' · ' + d.filas.filter(f => f.situacion === 'falta').length + ' faltas' : ''}</summary><ul class="chk-lista">${d.filas.map(f => htmlFila(f, d.fecha, rango.varias)).join('')}</ul></details>`).join('')}
       ${htmlRechazos(rango)}
       ${rango.inicio && rango.desde < rango.inicio ? `<p class="chk-suave">Las faltas se cuentan desde que se configuró el checador (${esc(fechaCorta(rango.inicio))}).</p>` : ''}`;
   }
   return `<section class="table-card chk-caja">
+      <div class="chk-rango chk-rapidos"><button type="button" class="btn btn-sm btn-secondary" data-rango="semana">Esta semana</button><button type="button" class="btn btn-sm btn-secondary" data-rango="semana-pasada">Semana pasada</button><button type="button" class="btn btn-sm btn-secondary" data-rango="mes">Este mes</button><button type="button" class="btn btn-sm btn-secondary" data-rango="mes-pasado">Mes pasado</button></div>
       <div class="chk-rango"><label>Desde<input type="date" id="chk-desde" value="${esc(q.desde)}" max="${esc(est.hoy)}"></label><label>Hasta<input type="date" id="chk-hasta" value="${esc(q.hasta)}" max="${esc(est.hoy)}"></label>
         <button type="button" class="btn btn-primary" data-chk="ver"${pidiendo.has('rango') ? ' disabled aria-busy="true"' : ''}>${pidiendo.has('rango') ? 'Cargando…' : 'Ver'}</button>
         ${rango ? `<button type="button" class="btn btn-secondary" data-chk="excel">${icono('file-spreadsheet', 16)} Exportar Excel</button>` : ''}
@@ -1107,13 +1121,23 @@ function htmlReporte() {
     </section>`;
 }
 
+// Atajos del reporte: semana (de lunes a hoy), semana pasada (lunes a domingo), mes y mes pasado
+const masDias = (f, n) => new Date(Date.parse(f + 'T12:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+function rangoRapido(que) {
+  const hoyF = est.hoy, dia = new Date(hoyF + 'T12:00:00Z').getUTCDay(), lunes = masDias(hoyF, -((dia + 6) % 7));
+  const inicioMes = hoyF.slice(0, 8) + '01', finPasado = masDias(inicioMes, -1);
+  const r = { semana: [lunes, hoyF], 'semana-pasada': [masDias(lunes, -7), masDias(lunes, -1)], mes: [inicioMes, hoyF], 'mes-pasado': [finPasado.slice(0, 8) + '01', finPasado] }[que];
+  if (!r) return;
+  rangoPedido = { desde: r[0], hasta: r[1] }; rango = null; pedirDir('rango');
+}
+
 export function hojasExcel(r) {
-  const resumen = { nombre: 'Resumen', columnas: [['Persona', 30], ['Asistencias', 12], ['Retardos', 10], ['Minutos tarde', 14], ['Faltas', 8], ['Justificados', 12], ['Sin salida', 11], ['Días por revisar', 16]],
-    filas: resumirRango(r).map(x => [x.nombre, x.asistencias, x.retardos, x.minutos, x.faltas, x.justificados, x.sinSalida, x.revisar]) };
-  const dias = { nombre: 'Por día', columnas: [['Fecha', 12], ['Persona', 30], ['Oficina', 24], ['Situación', 15], ['Entrada', 9], ['Sale a comer', 13], ['Regresa', 9], ['Salida', 9], ['Min. tarde', 11], ['Sin salida', 10], ['Manual', 8], ['Justificante', 30], ['Señales para revisar', 60], ['Sin wifi', 9], ['Se lo hizo a sí mismo', 22]], filas: [] };
+  const resumen = { nombre: 'Resumen', columnas: [['Persona', 30], ['Programados', 12], ['Asistencias', 12], ['Puntual', 9], ['Tolerancia', 11], ['Retardos', 10], ['Retardos graves', 15], ['Minutos tarde', 14], ['Faltas', 8], ['Justificados', 12], ['Sin salida', 11], ['% puntualidad', 14], ['Cumple bono (sugerencia)', 24], ['Días por revisar', 16]],
+    filas: resumirRango(r).map(x => [x.nombre, x.programados ?? '', x.asistencias, x.puntual ?? '', x.tolerancia ?? '', x.retardo ?? x.retardos, x.grave ?? '', x.minutos, x.faltas, x.justificados, x.sinSalida, x.puntualidad == null ? '' : x.puntualidad + ' %', x.cumpleBono === undefined ? '' : x.cumpleBono ? 'Sí' : 'No', x.revisar]) };
+  const dias = { nombre: 'Por día', columnas: [['Fecha', 12], ['Persona', 30], ['Oficina', 24], ['Situación', 15], ['Entrada', 9], ['Sale a comer', 13], ['Regresa', 9], ['Salida', 9], ['Min. tarde', 11], ['Nivel', 14], ['Folio', 18], ['Sin salida', 10], ['Manual', 8], ['Justificante', 30], ['Señales para revisar', 60], ['Sin wifi', 9], ['Se lo hizo a sí mismo', 22]], filas: [] };
   const detalle = { nombre: 'Registros', columnas: [['Fecha', 12], ['Persona', 30], ['Oficina', 24], ['Tipo', 18], ['Hora', 8], ['Manual', 8], ['Capturó', 22], ['Motivo', 35], ['Distancia (m)', 13], ['GPS ± (m)', 10], ['Aparato', 22], ['Señales', 60], ['Válido', 8], ['Gesto de la foto', 45], ['Sin wifi', 9], ['Se lo hizo a sí mismo', 22]], filas: [] };
   r.dias.forEach(d => d.filas.forEach(f => {
-    dias.filas.push([d.fecha, f.nombre, [...new Set([f.oficina, f.oficinaSalida].filter(Boolean))].join(' / '), (SITUACION[f.situacion] || [f.situacion])[0], f.entrada, f.comidaSale, f.comidaRegresa, f.salida, f.retardo || '', f.sinSalida ? 'Sí' : '', f.manual ? 'Sí' : '', f.justificante, f.sospechas.concat(f.alterado ? ['Hay registros alterados'] : []).join(' | '), f.sinWifi ? 'Sí' : '', f.propio ? 'Sí' : '']);
+    dias.filas.push([d.fecha, f.nombre, [...new Set([f.oficina, f.oficinaSalida].filter(Boolean))].join(' / '), (SITUACION[f.situacion] || [f.situacion])[0], f.entrada, f.comidaSale, f.comidaRegresa, f.salida, f.retardo || '', f.nivel ? ({ puntual: 'Puntual', tolerancia: 'En tolerancia', retardo: 'Retardo', grave: 'Retardo grave' })[f.nivel] : '', f.folio || '', f.sinSalida ? 'Sí' : '', f.manual ? 'Sí' : '', f.justificante, f.sospechas.concat(f.alterado ? ['Hay registros alterados'] : []).join(' | '), f.sinWifi ? 'Sí' : '', f.propio ? 'Sí' : '']);
     f.registros.forEach(g => detalle.filas.push([d.fecha, f.nombre, g.oficina || '', NOMBRE[g.tipo] || String(g.tipo), g.hora, g.manual ? 'Sí' : '', g.porNombre || '', g.motivo || '', g.dist == null ? '' : g.dist, g.precision == null ? '' : Math.round(g.precision), g.equipo || '', (g.sosp || []).join(' | '), g.alterado ? 'NO' : 'Sí', g.gesto || '', g.sinWifi ? 'Sí' : '', g.propio ? 'Sí' : '']));
   }));
   const avisos = { nombre: 'Avisos', columnas: [['Aviso', 100]], filas: r.alertas.map(a => [a]).concat((r.marcas || []).map(m => [m.fecha + ' ' + m.hora + ' ' + (MARCA[m.tipo] || 'Revisar') + ' · ' + m.por + ': ' + m.que])).concat(r.rechazos.map(x => [x.fecha + ' ' + x.hora + ' ' + x.nombre + ': ' + (MOTIVOS[x.motivo] || x.motivo) + (x.dist != null && x.motivo === 'lejos' ? ' (' + x.dist + ' m' + (x.ofi ? ' de ' + x.ofi : '') + ')' : x.ofi ? ' (' + x.ofi + ')' : '') + (x.con ? ' (ligado a ' + x.con + ')' : '')])) };
@@ -1346,7 +1370,10 @@ function htmlAjustes() {
     </section>
     <section class="table-card chk-caja"><h3>Horario</h3>
       <div class="chk-dos"><label>Hora de entrada<input type="time" name="horaEntrada" value="${esc(c.horaEntrada)}"></label>
-      <label>Tolerancia (minutos)<input type="number" name="tolerancia" min="0" max="120" value="${c.tolerancia}"></label></div>
+      <label>Tolerancia (minutos)<input type="number" name="tolerancia" min="0" max="120" value="${c.tolerancia}"></label>
+      <label>Retardo grave después de (minutos)<input type="number" name="limiteGrave" min="1" max="240" value="${c.limiteGrave ?? 40}"></label></div>
+      <p class="chk-suave">Con entrada 08:00, tolerancia 15 y grave 40: hasta 08:00 puntual, 08:01–08:15 en tolerancia, 08:16–08:40 retardo y después retardo grave.</p>
+      ${casilla('decirNivel', c.decirNivel !== false, 'Decirle a cada quien cómo llegó', 'En su recibo (pantalla y WhatsApp) sale «Puntual», «Retardo»… Si lo apagas, solo ve su hora y su folio.')}
       <p class="chk-etiqueta">Días laborales</p><div class="chk-dias">${DIAS.map(([n, t]) => casilla('dia', c.dias.includes(n), t, '', n)).join('')}</div>
       ${casilla('comida', c.comida, 'Registrar también la comida', 'Agrega los botones "Salgo a comer" y "Regreso de comer".')}
     </section>
@@ -1379,7 +1406,7 @@ function leerFormulario() {
   return {
     oficinas: $$('.chk-oficina', f).map(b => ({ id: b.dataset.oficina, nombre: $('[name="of-nombre"]', b).value, radio: Number($('[name="of-radio"]', b).value), precisionMax: Number($('[name="of-precision"]', b).value) })),
     asignadas: Object.fromEntries($$('.chk-asignar', f).map(b => [b.dataset.uid, $('[name="ofi-todas"]', b).checked ? '*' : $$('[name="ofi"]', b).filter(x => x.checked).map(x => x.value)])),
-    horaEntrada: v('horaEntrada').value, tolerancia: Number(v('tolerancia').value),
+    horaEntrada: v('horaEntrada').value, tolerancia: Number(v('tolerancia').value), limiteGrave: Number(v('limiteGrave').value), decirNivel: v('decirNivel').checked,
     dias: marcados('dia').map(Number), comida: v('comida').checked, foto: v('foto').checked, fotoDias: Number(v('fotoDias').value),
     modoPresencia: (($$('[name="modoPresencia"]', f).find(x => x.checked) || {}).value) === 'alguno' ? 'alguno' : 'todos',
     requiere: { ubicacion: v('r-ubicacion').checked, qr: v('r-qr').checked, telefono: v('r-telefono').checked, red: v('r-red').checked, nfc: v('r-nfc').checked },
@@ -1729,6 +1756,7 @@ mod.addEventListener('click', async e => {
     return;
   }
   if (d.corregir !== undefined) return ventanaCorregir(d.corregir, d.fecha);
+  if (d.rango) return rangoRapido(d.rango);
   if (d.liberar) { if (await confirmar('¿Liberar el teléfono de ' + d.nombre + '? El siguiente con el que cheque quedará ligado.')) cambiarAjustes({ accion: 'admin_liberar', uid: d.liberar }, 'Teléfono liberado'); return; }
   if (d.ubicar) return usarAqui(d.ubicar);
   if (d.coord) return ponerCoordenadas(d.coord);
@@ -1798,7 +1826,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && activo() && !trabajando && Date.now() - cargadoEn > 120000) cargarEstado(true); });
 
 // Quien llegó escaneando el QR de la pantalla va directo al checador (después de iniciar sesión, si hace falta)
-if (codigoDelQr || irPorNfc) {
+if (codigoDelQr || irPorNfc || irDirecto) {
   const esperar = setInterval(() => {
     const app = $('#app');
     if (!window.currentRole || !sesionUid() || !app || getComputedStyle(app).display === 'none' || typeof window.showModule !== 'function') return;

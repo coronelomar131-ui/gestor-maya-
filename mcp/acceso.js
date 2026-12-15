@@ -11,7 +11,7 @@ async function usuarioDe(uid, email) {
     const creada = await fb().cuentaCreada(uid);
     if (!(creada && creada < CORTE_CUENTAS)) return null;
   }
-  return { uid, email: email || (perfil && perfil.email) || '', nombre: (perfil && perfil.nombre) || email || 'Usuario', rol: perfil ? (perfil.rol || 'vendedor') : 'admin' };
+  return { uid, email: email || (perfil && perfil.email) || '', nombre: (perfil && perfil.nombre) || email || 'Usuario', rol: perfil ? (perfil.rol || 'vendedor') : 'admin', whatsapp10: (perfil && typeof perfil.whatsapp10 === 'string' && perfil.whatsapp10) || '' };
 }
 
 async function porToken(req) {
