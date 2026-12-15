@@ -369,3 +369,19 @@ test('Anular un registro de prueba desde el tablero (por id) o escribiendo su fo
   const r3 = await registrar('5511111111', 'ENTRADA', '17:00');
   assert.equal(r3.status, 200, JSON.stringify(r3.c));
 });
+
+test('Cada registro nuevo también les llega a todos los de Dirección (no a encargados, sin repetirlo)', async () => {
+  db.col('usuarios').set('u5', { uid: 'dir2', nombre: 'Laura Dirección', rol: 'admin', whatsapp10: '5500000005' });
+  enviados.length = 0;
+  await registrar('5511111111', 'ENTRADA', '07:55');
+  const aDir = enviados.filter(x => x.tel === '5500000000' || x.tel === '5500000005');
+  assert.equal(aDir.length, 2, JSON.stringify(enviados));
+  assert.ok(aDir.every(x => /^✅ \*Ana López\*\nEntrada registrada 7:55 am \| Puntual/.test(x.t)));
+  assert.ok(!enviados.some(x => x.tel === '5500000001'), 'la encargada no lo recibe');
+  assert.equal(enviados.filter(x => x.tel === '5511111111').length, 1, 'al colaborador, una vez');
+  // Un registro repetido no vuelve a avisar
+  enviados.length = 0;
+  aLas('08:10');
+  await mc.atenderWhatsApp('5215511111111', 'ENTRADA', ahora, 'https://gestor');
+  assert.equal(enviados.length, 0);
+});

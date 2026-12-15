@@ -302,6 +302,7 @@ async function registrar(o) {
       solicitante: { uid: '', nombre: e.nombre + ' (' + o.origen + ')' }, creado: ahora, estado: 'pendiente', historial: [{ t: ahora, nombre: e.nombre, que: 'Pidió revisión desde ' + (o.origen === 'app' ? 'la app' : 'la página de registro') }] });
   }
   const recibo = reciboDe(reg);
+  Object.defineProperty(recibo, '_tel', { value: e.telefono10 || '', enumerable: false });
   if (o.enviar && e.telefono10) await Promise.race([o.enviar(e.telefono10, textoRecibo(recibo)).catch(() => null), new Promise(ok => setTimeout(ok, 4000))]);
   return { ok: true, recibo };
 }
