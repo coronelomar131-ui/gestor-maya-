@@ -346,3 +346,26 @@ test('App: código de alta de un solo uso, teléfono ligado, registro firmado y 
   await ok('dir', { accion: 'empleado_guardar', id: 'EMP-002', nombre: 'Beto Ruiz Pérez', telefono: '5522222222', dias: [1, 2, 3, 4, 5, 6] });
   assert.equal((await ok(null, { accion: 'app_estado', dispositivo: dev2 })).nombre, 'Beto Ruiz Pérez');
 });
+
+test('Anular un registro de prueba desde el tablero (por id) o escribiendo su folio; deja de contar sin borrarse', async () => {
+  const r = await registrar('5511111111', 'ENTRADA', '16:36');
+  const folio = r.c.recibo.folio;
+  aLas('16:40');
+  let t = await ok('dir', { accion: 'tablero' });
+  const fila = t.filas.find(x => x.nombre === 'Ana López');
+  assert.equal(fila.entrada.id, '2026-12-14_EMP-001_entrada');
+  await ok('dir', { accion: 'incidencia_crear', tipo: 'anular', emp: 'EMP-001', fecha: '2026-12-14', registro: fila.entrada.id, motivo: 'Registro de prueba' });
+  t = await ok('dir', { accion: 'tablero' });
+  assert.equal(t.filas.find(x => x.nombre === 'Ana López').entrada, null, 'ya no cuenta');
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-001_entrada').estado, 'anulado', 'no se borra');
+  assert.equal((await pedir('dir', { accion: 'incidencia_crear', tipo: 'anular', emp: 'EMP-001', fecha: '2026-12-14', registro: fila.entrada.id, motivo: 'otra vez' })).status, 409);
+  // Por folio escrito a mano
+  const r2 = await registrar('5522222222', 'ENTRADA', '16:50');
+  await ok('dir', { accion: 'incidencia_crear', tipo: 'anular', emp: 'EMP-002', fecha: '2026-12-14', registro: r2.c.recibo.folio.toLowerCase(), motivo: 'Prueba' });
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-002_entrada').estado, 'anulado');
+  assert.equal((await pedir('dir', { accion: 'incidencia_crear', tipo: 'anular', emp: 'EMP-002', fecha: '2026-12-14', registro: 'MC-NOEXISTE', motivo: 'x y z' })).status, 400);
+  assert.ok(folio);
+  // Tras anular, puede volver a registrar ese día
+  const r3 = await registrar('5511111111', 'ENTRADA', '17:00');
+  assert.equal(r3.status, 200, JSON.stringify(r3.c));
+});

@@ -452,8 +452,8 @@ function estadoDia(c, e, f, regs, incs, ahora) {
   else situacion = 'sin_registro'; // sin registro ≠ falta: queda pendiente de conciliar
   return {
     emp: e.id, nombre: e.nombre, area: e.area || '', fecha: f, laborable: lab, situacion, horario: e.entrada,
-    entrada: ent ? { hora: ent.horaSeg || ent.hora, resultado: ent.resultado, tarde: ent.tarde, metodo: ent.metodo, dist: ent.dist, precision: ent.precision, folio: ent.folio, estado: ent.estado, horaValidacion: ent.horaValidacion, motivoRevision: ent.motivoRevision || '', senales: ent.senales || [] } : null,
-    salida: sal ? { hora: sal.horaSeg || sal.hora, metodo: sal.metodo, folio: sal.folio, estado: sal.estado } : null,
+    entrada: ent ? { id: ent.id, hora: ent.horaSeg || ent.hora, resultado: ent.resultado, tarde: ent.tarde, metodo: ent.metodo, dist: ent.dist, precision: ent.precision, folio: ent.folio, estado: ent.estado, horaValidacion: ent.horaValidacion, motivoRevision: ent.motivoRevision || '', senales: ent.senales || [] } : null,
+    salida: sal ? { id: sal.id, hora: sal.horaSeg || sal.hora, metodo: sal.metodo, folio: sal.folio, estado: sal.estado } : null,
     incidencias: mias.map(i => ({ id: i.id, tipo: i.tipo, estado: i.estado, motivo: i.motivo || '' })),
     sinSalida: !!ent && !sal && f < l.fecha
   };
@@ -570,9 +570,15 @@ async function crearIncidencia(quien, d) {
     inc.tipoRegistro = d.tipoRegistro; inc.hora = d.hora;
   }
   if (tipo === 'anular') {
-    const reg = await fb().obtener(C.REG, texto(d.registro, 80));
-    if (!reg || reg.emp !== inc.emp) throw falla(400, 'Elige el registro a anular');
-    inc.registro = texto(d.registro, 80); inc.tipoRegistro = reg.tipo; inc.hora = reg.hora;
+    // Se puede dar el id del registro (botón Anular del tablero) o su folio (MC-…) escrito a mano
+    let regId = texto(d.registro, 80), reg = await fb().obtener(C.REG, regId);
+    if (!reg && /^MC-/i.test(regId)) {
+      const hallado = (await registrosEntre(fecha, fecha)).find(r => r.folio === regId.toUpperCase());
+      if (hallado) { regId = hallado.id; reg = hallado; }
+    }
+    if (!reg || reg.emp !== inc.emp || reg.fecha !== fecha) throw falla(400, 'No encontré ese registro de ' + e.nombre + ' el ' + fecha + '. Revisa el folio.');
+    if (reg.estado === 'anulado') throw falla(409, 'Ese registro ya está anulado');
+    inc.registro = regId; inc.tipoRegistro = reg.tipo; inc.hora = reg.hora;
   }
   const id = await fb().agregar(C.INC, inc);
   await anotar(quien, 'Incidencia ' + INCIDENCIAS[tipo] + ' de ' + e.nombre + ' (' + fecha + ')', C.INC + '/' + id);

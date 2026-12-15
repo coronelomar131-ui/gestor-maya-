@@ -114,7 +114,7 @@ function htmlHoy() {
       <td>${etq(x.situacion, x.entrada && x.entrada.tarde && ['retardo', 'grave', 'tolerancia'].includes(x.situacion) ? '+' + x.entrada.tarde + ' min' : '')}${x.entrada && x.entrada.motivoRevision ? `<br><small>${esc(x.entrada.motivoRevision)}</small>` : ''}${x.entrada && (x.entrada.senales || []).length ? `<br><em class="mc-etq ojo">revisar</em>${x.entrada.senales.map(t => `<br><small>${esc(t)}</small>`).join('')}` : ''}</td>
       <td>${x.salida ? esc(h12(x.salida.hora)) : x.sinSalida ? '<em class="mc-etq ojo">sin salida</em>' : '—'}</td>
       <td>${x.entrada ? esc(METODO[x.entrada.metodo] || x.entrada.metodo) + (x.entrada.dist != null ? ' · ' + x.entrada.dist + ' m' : '') + (x.entrada.precision != null ? ' ±' + x.entrada.precision : '') : ''}</td>
-      <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small></td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
+      <td><small>${x.entrada ? esc(x.entrada.folio) : ''}</small>${yo.direccion ? [x.entrada, x.salida].filter(Boolean).map((g, k) => `<br><button type="button" class="btn btn-sm btn-secondary" data-anular="${esc(g.id)}" data-emp="${esc(x.emp)}" data-fecha="${esc(x.fecha)}" data-que="${k === 0 && x.entrada ? 'entrada' : 'salida'} ${esc(h12(g.hora))} de ${esc(x.nombre)}">${icono('trash-2', 13)} Anular ${k === 0 && x.entrada ? 'entrada' : 'salida'}</button>`).join('') : ''}</td></tr>`).join('') || '<tr><td colspan="8">Nadie programado.</td></tr>'}
     </tbody></table></div></section>`;
 }
 
@@ -188,7 +188,7 @@ function htmlIncidencias() {
       <label>Hasta (permisos y vacaciones)<input type="date" name="hasta"></label>
       <label>Entrada o salida (registro manual)<select name="tipoRegistro"><option value="entrada">Entrada</option><option value="salida">Salida</option></select></label>
       <label>Hora real (registro manual)<input type="time" name="hora"></label>
-      <label>Folio del registro (para anular)<input type="text" name="registro" placeholder="se llena desde el tablero"></label>
+      <label>Folio del registro (para anular)<input type="text" name="registro" placeholder="MC-20261215-001E198 (o usa Anular en Hoy)"></label>
       <label class="mc-ancho">Motivo<textarea name="motivo" required maxlength="300"></textarea></label>
       <label class="mc-ancho">Evidencia (enlace o descripción)<input type="text" name="evidencia" maxlength="300"></label>
       <button class="btn btn-primary" type="submit">${yo.direccion ? 'Guardar y aprobar' : 'Mandar a Dirección'}</button>
@@ -447,6 +447,13 @@ mod.addEventListener('click', async e => {
     if (emp && emp.dispositivo && !window.confirm('Al usar el código nuevo, el teléfono actual de ' + emp.nombre + ' deja de servir. ¿Generar código?')) return;
     b.disabled = true;
     return hacer({ accion: 'alta_crear', emp: d.alta }, null, r => { datos.alta = { nombre: emp ? emp.nombre : '', codigo: r.codigo }; irA('empleados'); }).then(() => { b.disabled = false; });
+  }
+  if (d.anular) {
+    const motivo = window.prompt('¿Por qué se anula la ' + d.que + '? (queda en la bitácora; el registro no se borra, deja de contar)', 'Registro de prueba');
+    if (motivo === null) return;
+    if (motivo.trim().length < 3) return aviso('Escribe el motivo', 'error');
+    b.disabled = true;
+    return hacer({ accion: 'incidencia_crear', tipo: 'anular', emp: d.emp, fecha: d.fecha, registro: d.anular, motivo }, 'Registro anulado: ya no cuenta', () => irA('hoy')).then(() => { b.disabled = false; });
   }
   if (d.quitarTel) {
     if (!window.confirm('¿Quitar el teléfono ligado? Esa persona tendrá que activar la app con un código nuevo.')) return;
