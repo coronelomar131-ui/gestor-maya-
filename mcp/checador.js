@@ -65,7 +65,8 @@ const POR_DEFECTO = () => ({
   precisionMax: 100,     // GPS menos preciso que esto: reintento o revisión (nunca rechazo definitivo)
   sedes: [],             // [{ id, nombre, lat, lng, radio (30–50 m de inicio), ip }]
   feriados: [],          // ['2026-12-25', ...]
-  alertas: { a1: true, a16: true, a41: true, semanal: true }, // 08:01, 08:16, 08:41 y resumen del sábado
+  alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: true }, // 08:01, 08:16, 08:41, lista de quién falta y resumen del sábado
+  horaFaltan: '08:40',   // a esta hora llega a Dirección la lista de quién falta de checar
   bono: { diasSueldo: 1, aprobada: false, por: '', en: 0 },   // ninguna regla salarial se activa sin aprobación
   encargados: []         // uid de quienes gestionan incidencias (Dirección autoriza)
 });
@@ -680,7 +681,8 @@ async function guardarConfig(quien, d) {
   if (d.minutosEnlace !== undefined) x.minutosEnlace = entero(d.minutosEnlace, 1, 10, 'Los minutos del enlace');
   if (d.precisionMax !== undefined) x.precisionMax = entero(d.precisionMax, 10, 500, 'La precisión del GPS');
   if (d.feriados !== undefined) x.feriados = [...new Set((Array.isArray(d.feriados) ? d.feriados : []).filter(esFecha))].sort();
-  if (d.alertas !== undefined) x.alertas = { a1: d.alertas.a1 === true, a16: d.alertas.a16 === true, a41: d.alertas.a41 === true, semanal: d.alertas.semanal === true };
+  if (d.alertas !== undefined) x.alertas = { a1: d.alertas.a1 === true, a16: d.alertas.a16 === true, a41: d.alertas.a41 === true, semanal: d.alertas.semanal === true, faltan: d.alertas.faltan === true };
+  if (d.horaFaltan !== undefined) { if (segDe(d.horaFaltan) === null) throw falla(400, 'La hora de la lista de quién falta no es válida'); x.horaFaltan = d.horaFaltan; }
   if (d.encargados !== undefined) x.encargados = [...new Set((Array.isArray(d.encargados) ? d.encargados : []).map(u => texto(u, 128)).filter(Boolean))];
   if (d.bono !== undefined) {
     const dias = Number(d.bono.diasSueldo);
@@ -701,7 +703,7 @@ async function guardarConfig(quien, d) {
       return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip }, m ? { medida: m } : {});
     });
   }
-  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'feriados', 'alertas', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
+  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'feriados', 'alertas', 'horaFaltan', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
   if (!cambios.length) return { ok: true, config: vistaConfig(c), sinCambios: true };
   await fb().guardar(C.CONFIG, 'general', x);
   await anotar(quien, 'Cambió ajustes: ' + cambios.join(', ') + (cambios.includes('bono') ? ' (regla de bono ' + (x.bono.aprobada ? 'APROBADA, ' + x.bono.diasSueldo + ' día(s) de sueldo' : 'sin aprobar') + ')' : ''), C.CONFIG + '/general');
@@ -832,6 +834,21 @@ async function alertas(ahora) {
         }
         await fb().guardar(C.ALE, l.fecha, { enviadas: enviadas.concat(nuevas.map(x => x.clave)) });
       }
+    }
+  }
+  // Lista de quién falta de checar, a una hora fija (8:40 am por omisión), solo a Dirección. Quien entra más tarde
+  // todavía no cuenta, y quien tiene permiso o vacaciones aprobados tampoco
+  const hf = segDe(c.horaFaltan) || segDe('08:40');
+  if (c.alertas.faltan && l.seg >= hf && l.seg < hf + 7200) {
+    const emps = (await empleados()).filter(e => laborable(c, e, l.fecha) && vigente(e, l.fecha) && (segDe(e.entrada) || 0) <= hf);
+    if (emps.length && await fb().reservar(C.ALE, 'faltan', 'dia', l.fecha)) {
+      const [regs, incs] = await Promise.all([registrosEntre(l.fecha, l.fecha), incidenciasEntre(l.fecha, l.fecha)]);
+      const est = emps.map(e => estadoDia(c, e, l.fecha, regs, incs, t));
+      const faltan = est.filter(x => !x.entrada && x.situacion !== 'justificado' && x.situacion !== 'falta');
+      const just = est.filter(x => x.situacion === 'justificado').map(x => x.nombre);
+      salida.push({ clave: 'faltan', soloDireccion: true, titulo: 'Maya Check: quién falta de checar', texto: '*Maya Check · ' + h12(hhmm(hf)) + '*\n' +
+        (faltan.length ? 'Faltan de checar entrada (' + faltan.length + ' de ' + est.length + '):\n' + faltan.map(x => '• ' + x.nombre + ' (entra ' + h12(x.horario) + ')').join('\n') + '\nSin registro no es falta: puede tener permiso o comisión.'
+          : '✅ Ya checaron todos (' + est.length + ').') + (just.length ? '\nCon permiso o vacaciones: ' + just.join(', ') + '.' : '') });
     }
   }
   // Semanal, cada sábado (después de las 14:00): resumen y acumulaciones, sin sanción automática

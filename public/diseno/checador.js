@@ -278,7 +278,10 @@ function htmlAjustes() {
       <p class="mc-suave">Con entrada a las 8:00 am: hasta 8:00 am puntual; 8:01–8:${String(c.tolerancia).padStart(2, '0')} am tolerancia; hasta 8:${String(c.limiteRetardo).padStart(2, '0')} am retardo; después retardo grave. El horario de cada quien está en Empleados.</p>
       <label class="mc-ancho">Feriados (uno por línea, AAAA-MM-DD)<textarea name="feriados">${esc(c.feriados.join('\n'))}</textarea></label></section>
     <section class="table-card mc-caja"><h3>Alertas a Dirección y encargados (WhatsApp)</h3>
-      ${[['a1', 'Al minuto 1 (08:01): aún sin registro'], ['a16', 'Al acabar la tolerancia (08:16)'], ['a41', 'En retardo grave (08:41)'], ['semanal', 'Resumen semanal cada sábado']].map(([k, t]) => `<label class="mc-chk"><input type="checkbox" name="al-${k}"${c.alertas[k] ? ' checked' : ''}> ${t}</label>`).join('')}</section>
+      ${[['a1', 'Al minuto 1 (08:01): aún sin registro'], ['a16', 'Al acabar la tolerancia (08:16)'], ['a41', 'En retardo grave (08:41)'], ['semanal', 'Resumen semanal cada sábado']].map(([k, t]) => `<label class="mc-chk"><input type="checkbox" name="al-${k}"${c.alertas[k] ? ' checked' : ''}> ${t}</label>`).join('')}
+      <div class="mc-form"><label class="mc-chk"><input type="checkbox" name="al-faltan"${c.alertas.faltan !== false ? ' checked' : ''}> Lista de quién falta de checar (solo a Dirección)</label>
+      <label>A esta hora<input type="time" name="horaFaltan" value="${esc(c.horaFaltan || '08:40')}"></label></div>
+      <p class="mc-suave">Sale con la revisión de cada 5 minutos: llega entre la hora puesta y 5 minutos después.</p></section>
     <section class="table-card mc-caja"><h3>Bono y prenómina</h3>
       <label>Días de sueldo de bono si cumple<input type="number" name="bonoDias" min="0.5" max="5" step="0.5" value="${c.bono.diasSueldo}"></label>
       <label class="mc-chk"><input type="checkbox" name="bonoAprobada"${c.bono.aprobada ? ' checked' : ''}> Regla aprobada por Dirección${c.bono.aprobada ? ' (' + esc(c.bono.por) + ', ' + esc(new Date(c.bono.en).toLocaleDateString('es-MX')) + ')' : ''}</label>
@@ -400,7 +403,7 @@ function leerAjustes(f) {
   return {
     accion: 'config_guardar', sedes, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), minutosEnlace: Number(v('minutosEnlace').value),
     feriados: v('feriados').value.split(/\s+/).filter(Boolean),
-    alertas: { a1: v('al-a1').checked, a16: v('al-a16').checked, a41: v('al-a41').checked, semanal: v('al-semanal').checked },
+    alertas: { a1: v('al-a1').checked, a16: v('al-a16').checked, a41: v('al-a41').checked, semanal: v('al-semanal').checked, faltan: v('al-faltan').checked }, horaFaltan: v('horaFaltan').value || '08:40',
     bono: { diasSueldo: Number(v('bonoDias').value), aprobada: v('bonoAprobada').checked },
     encargados: $$('[name="encargado"]', f).filter(x => x.checked).map(x => x.value)
   };
