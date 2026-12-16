@@ -251,7 +251,7 @@ function htmlSede(s, i, miIp) {
     <label>Nombre<input name="s-nombre" value="${esc(s.nombre || '')}"></label>
     <label>Latitud, longitud<input name="s-coord" value="${s.lat != null ? esc(s.lat + ', ' + s.lng) : ''}" placeholder="19.4326, -99.1332 (pégalo de Google Maps)"></label>
     <label>Radio (m)<input type="number" name="s-radio" min="20" max="300" value="${esc(s.radio || 50)}"></label>
-    <label>IP pública fija de su WiFi (opcional)<input name="s-ip" value="${esc(s.ip || '')}" placeholder="solo si es fija y exclusiva"></label>
+    <label>WiFi de la oficina: su IP (opcional)<input name="s-ip" value="${esc(s.ip || '')}" placeholder="vacío = solo ubicación"></label>
     <input type="hidden" name="s-medida" value="${esc(s.medida ? JSON.stringify(s.medida) : '')}">
     <p class="mc-suave mc-ancho mc-medida">${s.medida ? 'Medida con ' + s.medida.muestras + ' lecturas, precisión ±' + s.medida.precision + ' m, el ' + esc(new Date(s.medida.en).toLocaleDateString('es-MX')) + '.' : s.lat != null ? 'Ubicación puesta a mano: revísala en el mapa.' : 'Sin ubicación todavía.'}</p>
     <div class="mc-mapa mc-ancho" hidden></div>
@@ -483,7 +483,14 @@ mod.addEventListener('click', async e => {
   if (d.editar) { editando = ((datos.emps && datos.emps.empleados) || []).find(x => x.id === d.editar) || null; return pintar(); }
   if (d.aqui !== undefined) return medirSede(Number(d.aqui), b);
   if (d.mapa !== undefined) return abrirMapa(Number(d.mapa));
-  if (d.ip !== undefined) { const s = $$('.mc-sede', mod)[Number(d.ip)]; $('[name="s-ip"]', s).value = (datos.cfg && datos.cfg.miIp) || ''; return aviso('Solo sirve si la IP de la oficina es fija y exclusiva. Guarda los ajustes.', 'info'); }
+  if (d.ip !== undefined) {
+    const s = $$('.mc-sede', mod)[Number(d.ip)], campo = $('[name="s-ip"]', s), mia = (datos.cfg && datos.cfg.miIp) || '';
+    if (!mia) return aviso('No se pudo saber la IP de esta conexión', 'error');
+    const l = campo.value.split(/[\s,;]+/).filter(Boolean);
+    if (!l.includes(mia)) l.push(mia);
+    campo.value = l.join(', ');
+    return aviso('IP agregada. Hazlo estando conectado al WiFi de la oficina (no con datos) y guarda los ajustes.', 'info');
+  }
   if (d.quitarSede !== undefined) { const s = $$('.mc-sede', mod)[Number(d.quitarSede)]; if (s) s.remove(); return; }
   switch (d.mc) {
     case 'reabrir': error = ''; yo = null; pintar(); return alAbrir();
