@@ -470,3 +470,22 @@ test('A las 8:40 am llega a Dirección la lista de quién falta de checar (una v
   await ok('dir', { accion: 'config_guardar', horaFaltan: '09:15', alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: false } });
   assert.equal((await ok('dir', { accion: 'config' })).config.horaFaltan, '09:15');
 });
+
+test('WiFi de la oficina: sin ubicación entra por el WiFi (IPv4 exacta o IPv6 de la misma red); con ubicación entra aunque no esté en el WiFi', async () => {
+  const sede = (await ok('dir', { accion: 'config' })).config.sedes[0];
+  await ok('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { ip: '200.10.10.10, 2806:2f0:9c41:7a10:1111:2222:3333:4444' })] });
+  assert.ok(mc.mismaRed({ ip: '2806:2f0:9c41:7a10:1111:2222:3333:4444' }, '2806:2f0:9c41:7a10:aaaa::1'), 'otro teléfono en la misma red IPv6');
+  assert.ok(!mc.mismaRed({ ip: '2806:2f0:9c41:7a10::1' }, '2806:2f0:9c41:7b10::1'), 'otra red IPv6');
+  assert.ok(!mc.mismaRed({ ip: '' }, '200.10.10.10'), 'sin IP guardada no hay WiFi');
+  // Sin ubicación, en el WiFi (IPv6 de otro teléfono de la oficina)
+  let r = await registrar('5511111111', 'ENTRADA', '07:55', undefined, null, '2806:2f0:9c41:7a10:9999:8888:7777:6666');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-001_entrada').metodo, 'wifi');
+  // Con datos (otra IP) pero la ubicación sí coincide
+  r = await registrar('5522222222', 'ENTRADA', '07:56', undefined, undefined, '187.20.30.40');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-002_entrada').metodo, 'gps');
+  // Ni ubicación ni WiFi: no entra
+  r = await registrar('5533333333', 'ENTRADA', '08:55', undefined, null, '187.20.30.40');
+  assert.equal(r.c.motivo, 'sin_ubicacion');
+});

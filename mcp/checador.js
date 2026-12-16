@@ -103,6 +103,22 @@ function metros(a, b) {
   const s = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
   return 12742000 * Math.asin(Math.min(1, Math.sqrt(s)));
 }
+// WiFi de la oficina: la sede guarda una o varias IP (separadas por coma). IPv4 se compara exacta; IPv6 por red (/64),
+// porque con IPv6 cada teléfono de la misma red tiene su propia dirección pero comparten los primeros 4 bloques
+function red64(ip) {
+  const v = String(ip || '').toLowerCase().split('%')[0];
+  if (!v.includes(':')) return '';
+  const partes = v.split('::');
+  const izq = partes[0] ? partes[0].split(':') : [];
+  const der = partes.length > 1 && partes[1] ? partes[1].split(':') : [];
+  const todo = partes.length > 1 ? izq.concat(Array(Math.max(0, 8 - izq.length - der.length)).fill('0'), der) : izq;
+  return todo.slice(0, 4).map(x => (x || '0').replace(/^0+(?=.)/, '')).join(':');
+}
+const ipsDe = sede => String((sede && sede.ip) || '').toLowerCase().split(/[\s,;]+/).filter(Boolean);
+function mismaRed(sede, ip) {
+  if (!ip) return false;
+  return ipsDe(sede).some(x => (x.includes(':') || ip.includes(':') ? red64(x) !== '' && red64(x) === red64(ip) : x === ip));
+}
 function ipDe(req) {
   const h = (req && req.headers) || {};
   return String(h['x-real-ip'] || String(h['x-forwarded-for'] || '').split(',')[0] || '').trim().toLowerCase().replace(/^::ffff:/, '');
@@ -222,7 +238,7 @@ function dentro(sede, ubic, c) {
 }
 function presencia(c, sede, ubic, ip) {
   if (!sede) return { ok: false, motivo: 'sin_sede', mensaje: 'Tu sede todavía no tiene ubicación registrada. Avísale a Dirección o manda tu registro a revisión.' };
-  const wifi = !!sede.ip && !!ip && sede.ip === ip;
+  const wifi = mismaRed(sede, ip);
   if (ubic) {
     const d = dentro(sede, ubic, c), dist = d.dist, precision = Math.round(ubic.precision);
     if (d.ok && ubic.edad <= EDAD_MAX) return { ok: true, metodo: 'gps', dist, precision };
@@ -701,8 +717,8 @@ async function guardarConfig(quien, d) {
       if (!nombre) throw falla(400, 'Cada sede necesita nombre');
       if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0) || !Number.isFinite(lat) || !Number.isFinite(lng)) throw falla(400, 'La ubicación de ' + nombre + ' no es válida');
       if (!(radio >= 20 && radio <= 300)) throw falla(400, 'El radio de ' + nombre + ' debe estar entre 20 y 300 m (se sugiere empezar con 30–50 m)');
-      const ip = texto(s.ip, 45).toLowerCase();
-      if (ip && !/^[0-9a-f:.]{3,45}$/.test(ip)) throw falla(400, 'La IP de ' + nombre + ' no es válida');
+      const ip = [...new Set(String(s.ip || '').toLowerCase().split(/[\s,;]+/).filter(Boolean))].slice(0, 6).join(', ');
+      if (ip && !ip.split(', ').every(x => /^(\d{1,3}\.){3}\d{1,3}$/.test(x) || /^[0-9a-f:]{2,45}$/.test(x))) throw falla(400, 'La IP de ' + nombre + ' no es válida');
       const m = s.medida && Number.isFinite(Number(s.medida.precision)) ? { precision: Math.round(Number(s.medida.precision)), muestras: Math.round(Number(s.medida.muestras) || 1), en: Number(s.medida.en) || reloj() } : null;
       return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip }, m ? { medida: m } : {});
     });
@@ -721,7 +737,7 @@ async function probarUbicacion(quien, d, req) {
   const ip = ipDe(req);
   return { ok: true, precision: Math.round(ubic.precision), precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
     const x = dentro(s, ubic, c);
-    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: !!s.ip && s.ip === ip };
+    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: mismaRed(s, ip) };
   }) };
 }
 // ── Borrar cosas sueltas (Dirección). Se borra de verdad, pero queda anotado en la bitácora qué era ──
@@ -883,7 +899,7 @@ async function textoMensual(quien, d) {
 }
 
 module.exports = {
-  h12, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
+  h12, mismaRed, red64, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
   listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, borrarRegistros, borrarRegistro, borrarIncidencia, borrarEmpleado, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };
