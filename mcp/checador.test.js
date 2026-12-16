@@ -226,6 +226,7 @@ test('Bono mensual: regla sin aprobar no sugiere monto; aprobada, 1 día de suel
 });
 
 test('Alertas a Dirección: 08:01, 08:16 y 08:41 una sola vez, por horario, y resumen del sábado', async () => {
+  await ok('dir', { accion: 'config_guardar', alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: false } }); // la lista de las 8:40 tiene su propia prueba
   await registrar('5511111111', 'ENTRADA', '07:58');
   aLas('08:01');
   let a = await mc.alertas(ahora);
@@ -440,4 +441,28 @@ test('Botones Borrar: registro suelto, incidencia (deshace lo aprobado) y colabo
   assert.match(bit, /Borró la entrada de Ana López/);
   assert.match(bit, /Borró la incidencia Anular registro de Carla Díaz/);
   assert.match(bit, /Borró del catálogo a Beto Ruiz/);
+});
+
+test('A las 8:40 am llega a Dirección la lista de quién falta de checar (una vez; sin los que entran más tarde ni los de permiso)', async () => {
+  await registrar('5511111111', 'ENTRADA', '07:58');
+  aLas('08:39');
+  assert.equal((await mc.alertas(ahora)).filter(x => x.clave === 'faltan').length, 0, 'antes de la hora no');
+  aLas('08:42');
+  let a = (await mc.alertas(ahora)).find(x => x.clave === 'faltan');
+  assert.ok(a, 'a las 8:40 (con el tick de cada 5 min) sí');
+  assert.equal(a.soloDireccion, true);
+  assert.match(a.texto, /^\*Maya Check · 8:40 am\*\nFaltan de checar entrada \(1 de 2\):\n• Beto Ruiz \(entra 8:00 am\)/);
+  assert.doesNotMatch(a.texto, /Ana López|Carla/, 'Ana ya checó; Carla entra a las 9:00');
+  aLas('08:47');
+  assert.equal((await mc.alertas(ahora)).filter(x => x.clave === 'faltan').length, 0, 'no se repite');
+  // Otro día: con permiso aprobado no cuenta, y si todos checaron lo dice
+  aLas('07:30', '2026-12-15');
+  await ok('dir', { accion: 'incidencia_crear', tipo: 'permiso', emp: 'EMP-002', fecha: '2026-12-15', motivo: 'Cita médica' });
+  await registrar('5511111111', 'ENTRADA', '07:59', '2026-12-15');
+  aLas('08:40', '2026-12-15');
+  a = (await mc.alertas(ahora)).find(x => x.clave === 'faltan');
+  assert.match(a.texto, /✅ Ya checaron todos \(2\)\.\nCon permiso o vacaciones: Beto Ruiz\./);
+  // La hora y el aviso se cambian en Ajustes
+  await ok('dir', { accion: 'config_guardar', horaFaltan: '09:15', alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: false } });
+  assert.equal((await ok('dir', { accion: 'config' })).config.horaFaltan, '09:15');
 });

@@ -49,7 +49,7 @@ async function alertasChecador() {
   if (!alertas.length) return [];
   const para = await checador.destinatarios();
   const enviados = [];
-  for (const a of alertas) for (const p of para) enviados.push(Object.assign({ alerta: a.clave }, await avisos.avisar(p, { tipo: 'momento', titulo: a.titulo, texto: a.texto })));
+  for (const a of alertas) for (const p of para.filter(u => !a.soloDireccion || u.rol === 'admin')) enviados.push(Object.assign({ alerta: a.clave }, await avisos.avisar(p, { tipo: 'momento', titulo: a.titulo, texto: a.texto })));
   return enviados;
 }
 
