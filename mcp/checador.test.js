@@ -35,7 +35,8 @@ function crearBase() {
 let db, ahora;
 const SEDE = { lat: 19.4326077, lng: -99.1332081 };
 const aLas = (hora, fecha = '2026-12-14') => { ahora = Date.parse(fecha + 'T' + hora + (hora.length === 5 ? ':00' : '') + '-06:00'); }; // 14 dic 2026: lunes
-const enSede = (m = {}) => Object.assign({ lat: SEDE.lat + 0.0001, lng: SEDE.lng, precision: 15 }, m); // ~11 m
+let jit = 0;
+const enSede = (m = {}) => Object.assign({ lat: SEDE.lat + 0.0001 + (++jit) * 0.0000013, lng: SEDE.lng + jit * 0.0000011, precision: 15 }, m); // ~11 m, cada lectura un poco distinta (como en la vida real)
 const lejos = () => ({ lat: SEDE.lat + 0.01, lng: SEDE.lng, precision: 12 }); // ~1.1 km
 const enviados = [];
 wa.configurado = () => true;
@@ -264,6 +265,9 @@ test('Ubicación: margen por la precisión (máx. 30 m), lectura vieja, señales
   assert.equal(r.status, 200);
   const reg = db.col('mc_registros').get('2026-12-14_EMP-002_entrada');
   assert.equal(reg.senales.length, 2, JSON.stringify(reg.senales));
+  assert.equal(reg.estado, 'revision', 'ubicación sospechosa: no cuenta sola, va a revisión');
+  assert.equal(r.c.recibo.estado, 'revision');
+  assert.ok([...db.col('mc_incidencias').values()].some(i => i.tipo === 'revision' && /Ubicación sospechosa/.test(i.motivo)));
   const t = await ok('dir', { accion: 'tablero' });
   assert.equal(t.filas.find(x => x.nombre === 'Beto Ruiz').entrada.senales.length, 2);
   // Mismo punto exacto que otra persona hoy
