@@ -288,13 +288,17 @@ async function registrar(o) {
     throw falla(422, pr.mensaje, pr.motivo, { puedeRevision: puede, distancia: pr.dist });
   }
   const senales = pr.ok && pr.metodo === 'gps' ? senalesDe(sede, ubic, await registrosEntre(fecha, fecha), e.id) : [];
+  // Ubicación sospechosa (típica de una app de GPS falso): no cuenta sola, se va a revisión de Dirección
+  const sospechosa = senales.length > 0;
+  const valido = pr.ok && !sospechosa;
   const cl = tipo === 'entrada' ? clasificar(c, e, fecha, m.seg) : { resultado: laborable(c, e, fecha) ? 'salida' : 'no_laboral', tarde: 0 };
   const id = idRegistro(fecha, e.id, tipo);
   const reg = {
     folio: folioDe(fecha, e.id, tipo, msgT), emp: e.id, nombre: e.nombre, area: e.area || '', fecha, tipo,
     msgT, valT: ahora, hora: m.hora, horaSeg: m.horaSeg, horaValidacion: local(ahora).horaSeg, origen: o.origen,
     sede: e.sede || '', sedeNombre: sede ? sede.nombre : '', metodo: pr.ok ? pr.metodo : 'revision', dist: pr.dist == null ? null : pr.dist, precision: pr.precision == null ? null : pr.precision,
-    resultado: cl.resultado, tarde: cl.tarde, estado: pr.ok ? 'valido' : 'revision', motivoRevision: revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(o.motivo, 300) : '', ip,
+    resultado: cl.resultado, tarde: cl.tarde, estado: valido ? 'valido' : 'revision',
+    motivoRevision: sospechosa ? 'Ubicación sospechosa: ' + senales.join(' ') : revision ? (pr.mensaje ? pr.motivo + ': ' : '') + texto(o.motivo, 300) : '', ip,
     lat: ubic ? ubic.lat : null, lng: ubic ? ubic.lng : null, muestras: ubic ? ubic.muestras : 0, senales
   };
   const previo = await fb().obtener(C.REG, id);
@@ -307,9 +311,9 @@ async function registrar(o) {
   const creado = previo ? (await fb().guardar(C.REG, id, reg), true) : await fb().crear(C.REG, id, reg);
   await o.alTerminar();
   if (!creado) return { ok: true, repetido: true, recibo: reciboDe(await fb().obtener(C.REG, id)) };
-  if (!pr.ok) {
+  if (!valido) {
     await fb().agregar(C.INC, { tipo: 'revision', emp: e.id, nombre: e.nombre, fecha, hasta: fecha, registro: id, tipoRegistro: tipo, hora: m.hora, motivo: reg.motivoRevision, evidencia: '',
-      solicitante: { uid: '', nombre: e.nombre + ' (' + o.origen + ')' }, creado: ahora, estado: 'pendiente', historial: [{ t: ahora, nombre: e.nombre, que: 'Pidió revisión desde ' + (o.origen === 'app' ? 'la app' : 'la página de registro') }] });
+      solicitante: { uid: '', nombre: e.nombre + ' (' + o.origen + ')' }, creado: ahora, estado: 'pendiente', historial: [{ t: ahora, nombre: e.nombre, que: sospechosa ? 'Ubicación sospechosa: quedó en revisión automática' : 'Pidió revisión desde ' + (o.origen === 'app' ? 'la app' : 'la página de registro') }] });
   }
   const recibo = reciboDe(reg);
   Object.defineProperty(recibo, '_tel', { value: e.telefono10 || '', enumerable: false });
