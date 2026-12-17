@@ -63,6 +63,7 @@ const POR_DEFECTO = () => ({
   minutosEnlace: 2,      // el enlace de WhatsApp vence a los 2 minutos
   minutosRevision: 10,   // tras un intento fallido, hasta 10 minutos para mandar a revisión
   precisionMax: 100,     // GPS menos preciso que esto: reintento o revisión (nunca rechazo definitivo)
+  margenGps: 10,         // metros extra que se le dan a un GPS impreciso (0 = solo el radio; máximo 30)
   sedes: [],             // [{ id, nombre, lat, lng, radio (30–50 m de inicio), ip }]
   feriados: [],          // ['2026-12-25', ...]
   alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: true }, // 08:01, 08:16, 08:41, lista de quién falta y resumen del sábado
@@ -229,16 +230,27 @@ async function infoToken(d) {
 // Revisa la presencia: GPS (variante A) contra la sede; si no, la IP fija de la oficina (variante B)
 // Margen por la imprecisión del GPS: se acepta si el círculo de precisión toca la geocerca, pero el margen nunca pasa de
 // MARGEN_MAX metros (así un GPS muy impreciso no abre la puerta desde lejos). Ubicación de hace más de EDAD_MAX: se reintenta.
-const MARGEN_MAX = 30, EDAD_MAX = 30000;
+const MARGEN_MAX = 30, EDAD_MAX = 30000; // MARGEN_MAX: tope del margen que se puede poner en Ajustes
 const distanciaTexto = m => (m >= 1000 ? (m / 1000).toFixed(1) + ' km' : m + ' m');
 function dentro(sede, ubic, c) {
   const dist = Math.round(metros(sede, ubic));
-  const margen = Math.min(Math.round(ubic.precision), MARGEN_MAX);
+  const tope = Math.min(MARGEN_MAX, Math.max(0, num(c.margenGps)));
+  const margen = Math.min(Math.round(ubic.precision), tope);
   return { dist, margen, ok: ubic.precision <= c.precisionMax && dist - margen <= sede.radio };
 }
 function presencia(c, sede, ubic, ip) {
   if (!sede) return { ok: false, motivo: 'sin_sede', mensaje: 'Tu sede todavía no tiene ubicación registrada. Avísale a Dirección o manda tu registro a revisión.' };
   const wifi = mismaRed(sede, ip);
+  // Modo estricto de la sede: hace falta la ubicación Y su WiFi (para distinguir lugares muy cercanos, p. ej. tienda y bodega)
+  if (sede.modo === 'ambos') {
+    if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' exige su WiFi pero no tiene ninguno registrado. Avísale a Dirección.' };
+    if (!wifi) return { ok: false, motivo: 'red', mensaje: 'Para checar en ' + sede.nombre + ' tienes que estar conectado a su WiFi (no con datos). Conéctate y reintenta.' };
+    if (!ubic) return { ok: false, motivo: 'sin_ubicacion', mensaje: 'No se recibió tu ubicación. Da permiso de ubicación al navegador y reintenta.' };
+    const d = dentro(sede, ubic, c), precision = Math.round(ubic.precision);
+    if (ubic.edad > EDAD_MAX) return { ok: false, motivo: 'vieja', dist: d.dist, precision, mensaje: 'Tu teléfono mandó una ubicación vieja. Toca Reintentar para tomar una nueva.' };
+    if (!d.ok) return { ok: false, motivo: ubic.precision > c.precisionMax ? 'impreciso' : 'fuera', dist: d.dist, precision, mensaje: ubic.precision > c.precisionMax ? 'El GPS está impreciso (±' + precision + ' m). Acércate a una ventana y reintenta.' : 'Estás a ' + distanciaTexto(d.dist) + ' de ' + sede.nombre + ' (se aceptan ' + sede.radio + ' m). Si estás ahí, espera unos segundos y reintenta.' };
+    return { ok: true, metodo: 'gps+wifi', dist: d.dist, precision };
+  }
   if (ubic) {
     const d = dentro(sede, ubic, c), dist = d.dist, precision = Math.round(ubic.precision);
     if (d.ok && ubic.edad <= EDAD_MAX) return { ok: true, metodo: 'gps', dist, precision };
@@ -700,6 +712,7 @@ async function guardarConfig(quien, d) {
   if (x.limiteRetardo <= x.tolerancia) throw falla(400, 'El retardo grave debe empezar después de la tolerancia');
   if (d.minutosEnlace !== undefined) x.minutosEnlace = entero(d.minutosEnlace, 1, 10, 'Los minutos del enlace');
   if (d.precisionMax !== undefined) x.precisionMax = entero(d.precisionMax, 10, 500, 'La precisión del GPS');
+  if (d.margenGps !== undefined) x.margenGps = entero(d.margenGps, 0, MARGEN_MAX, 'El margen del GPS');
   if (d.feriados !== undefined) x.feriados = [...new Set((Array.isArray(d.feriados) ? d.feriados : []).filter(esFecha))].sort();
   if (d.alertas !== undefined) x.alertas = { a1: d.alertas.a1 === true, a16: d.alertas.a16 === true, a41: d.alertas.a41 === true, semanal: d.alertas.semanal === true, faltan: d.alertas.faltan === true };
   if (d.horaFaltan !== undefined) { if (segDe(d.horaFaltan) === null) throw falla(400, 'La hora de la lista de quién falta no es válida'); x.horaFaltan = d.horaFaltan; }
@@ -716,14 +729,16 @@ async function guardarConfig(quien, d) {
       const nombre = texto(s.nombre, 60);
       if (!nombre) throw falla(400, 'Cada sede necesita nombre');
       if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) || (lat === 0 && lng === 0) || !Number.isFinite(lat) || !Number.isFinite(lng)) throw falla(400, 'La ubicación de ' + nombre + ' no es válida');
-      if (!(radio >= 20 && radio <= 300)) throw falla(400, 'El radio de ' + nombre + ' debe estar entre 20 y 300 m (se sugiere empezar con 30–50 m)');
+      if (!(radio >= 10 && radio <= 300)) throw falla(400, 'El radio de ' + nombre + ' debe estar entre 10 y 300 m');
       const ip = [...new Set(String(s.ip || '').toLowerCase().split(/[\s,;]+/).filter(Boolean))].slice(0, 6).join(', ');
       if (ip && !ip.split(', ').every(x => /^(\d{1,3}\.){3}\d{1,3}$/.test(x) || /^[0-9a-f:]{2,45}$/.test(x))) throw falla(400, 'La IP de ' + nombre + ' no es válida');
       const m = s.medida && Number.isFinite(Number(s.medida.precision)) ? { precision: Math.round(Number(s.medida.precision)), muestras: Math.round(Number(s.medida.muestras) || 1), en: Number(s.medida.en) || reloj() } : null;
-      return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip }, m ? { medida: m } : {});
+      const modo = s.modo === 'ambos' ? 'ambos' : 'cualquiera';
+      if (modo === 'ambos' && !ip) throw falla(400, nombre + ': para exigir el WiFi primero registra su IP (Usar la IP de esta conexión, conectado a su WiFi)');
+      return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip, modo }, m ? { medida: m } : {});
     });
   }
-  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'feriados', 'alertas', 'horaFaltan', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
+  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'margenGps', 'feriados', 'alertas', 'horaFaltan', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
   if (!cambios.length) return { ok: true, config: vistaConfig(c), sinCambios: true };
   await fb().guardar(C.CONFIG, 'general', x);
   await anotar(quien, 'Cambió ajustes: ' + cambios.join(', ') + (cambios.includes('bono') ? ' (regla de bono ' + (x.bono.aprobada ? 'APROBADA, ' + x.bono.diasSueldo + ' día(s) de sueldo' : 'sin aprobar') + ')' : ''), C.CONFIG + '/general');
@@ -737,7 +752,8 @@ async function probarUbicacion(quien, d, req) {
   const ip = ipDe(req);
   return { ok: true, precision: Math.round(ubic.precision), precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
     const x = dentro(s, ubic, c);
-    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, pasa: x.ok, wifi: mismaRed(s, ip) };
+    const wifi = mismaRed(s, ip);
+    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, wifi, modo: s.modo || 'cualquiera', pasa: s.modo === 'ambos' ? x.ok && wifi : x.ok || wifi };
   }) };
 }
 // ── Borrar cosas sueltas (Dirección). Se borra de verdad, pero queda anotado en la bitácora qué era ──

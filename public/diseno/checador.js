@@ -21,7 +21,7 @@ const SITUACION = {
   puntual: ['Puntual', 'bien'], tolerancia: ['Tolerancia', 'bien'], retardo: ['Retardo', 'ojo'], grave: ['Retardo grave', 'mal'], no_laboral: ['Día no laboral', ''],
   revision: ['En revisión', 'ojo'], justificado: ['Justificado', ''], falta: ['Falta confirmada', 'mal'], por_llegar: ['Por llegar', ''], sin_registro: ['Sin registro', 'mal'], descanso: ['Descanso', ''], salida: ['Salida', 'bien']
 };
-const METODO = { gps: 'GPS', wifi: 'WiFi de oficina', manual: 'Manual autorizado', revision: 'Revisión' };
+const METODO = { gps: 'GPS', wifi: 'WiFi de oficina', 'gps+wifi': 'GPS + WiFi', manual: 'Manual autorizado', revision: 'Revisión' };
 const etq = (k, extra) => { const [t, c] = SITUACION[k] || [k, '']; return `<em class="mc-etq ${c}">${esc(t)}${extra ? ' ' + esc(extra) : ''}</em>`; };
 
 let mod = $('#mod-checador');
@@ -250,7 +250,8 @@ function htmlSede(s, i, miIp) {
   return `<fieldset class="mc-sede" data-sede="${i}"><legend>Sede ${i + 1}</legend><input type="hidden" name="s-id" value="${esc(s.id || '')}">
     <label>Nombre<input name="s-nombre" value="${esc(s.nombre || '')}"></label>
     <label>Latitud, longitud<input name="s-coord" value="${s.lat != null ? esc(s.lat + ', ' + s.lng) : ''}" placeholder="19.4326, -99.1332 (pégalo de Google Maps)"></label>
-    <label>Radio (m)<input type="number" name="s-radio" min="20" max="300" value="${esc(s.radio || 50)}"></label>
+    <label>Radio (m)<input type="number" name="s-radio" min="10" max="300" value="${esc(s.radio || 50)}"></label>
+    <label>Para checar aquí se necesita<select name="s-modo"><option value="cualquiera"${s.modo !== 'ambos' ? ' selected' : ''}>Ubicación o su WiFi (basta uno)</option><option value="ambos"${s.modo === 'ambos' ? ' selected' : ''}>Ubicación Y su WiFi (estricto)</option></select></label>
     <label>WiFi de la oficina: su IP (opcional)<input name="s-ip" value="${esc(s.ip || '')}" placeholder="vacío = solo ubicación"></label>
     <input type="hidden" name="s-medida" value="${esc(s.medida ? JSON.stringify(s.medida) : '')}">
     <p class="mc-suave mc-ancho mc-medida">${s.medida ? 'Medida con ' + s.medida.muestras + ' lecturas, precisión ±' + s.medida.precision + ' m, el ' + esc(new Date(s.medida.en).toLocaleDateString('es-MX')) + '.' : s.lat != null ? 'Ubicación puesta a mano: revísala en el mapa.' : 'Sin ubicación todavía.'}</p>
@@ -274,6 +275,7 @@ function htmlAjustes() {
       <div class="mc-form"><label>Tolerancia (min)<input type="number" name="tolerancia" min="0" max="60" value="${c.tolerancia}"></label>
       <label>Retardo hasta (min); después, grave<input type="number" name="limiteRetardo" min="1" max="240" value="${c.limiteRetardo}"></label>
       <label>Precisión máxima del GPS (m)<input type="number" name="precisionMax" min="10" max="500" value="${c.precisionMax}"></label>
+      <label>Margen por GPS impreciso (m, 0 = solo el radio)<input type="number" name="margenGps" min="0" max="30" value="${c.margenGps ?? 10}"></label>
       <label>El enlace de WhatsApp vence en (min)<input type="number" name="minutosEnlace" min="1" max="10" value="${c.minutosEnlace}"></label></div>
       <p class="mc-suave">Con entrada a las 8:00 am: hasta 8:00 am puntual; 8:01–8:${String(c.tolerancia).padStart(2, '0')} am tolerancia; hasta 8:${String(c.limiteRetardo).padStart(2, '0')} am retardo; después retardo grave. El horario de cada quien está en Empleados.</p>
       <label class="mc-ancho">Feriados (uno por línea, AAAA-MM-DD)<textarea name="feriados">${esc(c.feriados.join('\n'))}</textarea></label></section>
@@ -386,7 +388,7 @@ async function probarAqui(b) {
     if (!l.length) throw new Error('No llegó ninguna lectura del GPS.');
     const mejor = l.slice().sort((a, x) => a.precision - x.precision)[0];
     const r = await api({ accion: 'probar_ubicacion', ubicacion: { lat: mejor.lat, lng: mejor.lng, precision: mejor.precision, edad: Date.now() - mejor.t } });
-    caja.innerHTML = `<ul class="mc-lista">${r.sedes.map(s => `<li><span><b>${esc(s.nombre)}</b>: a ${s.dist} m (radio ${s.radio} m, margen por GPS ${s.margen} m)</span><span>${s.pasa ? '<em class="mc-etq bien">sí se aceptaría</em>' : '<em class="mc-etq mal">no se aceptaría</em>'}${s.wifi ? ' <em class="mc-etq bien">en su WiFi</em>' : ''}</span></li>`).join('') || '<li>Primero guarda una sede.</li>'}</ul><p class="mc-suave">Precisión de esta lectura ±${r.precision} m (se acepta hasta ±${r.precisionMax} m). Prueba en la puerta y en el fondo del local; si el fondo no pasa, sube el radio.</p>`;
+    caja.innerHTML = `<ul class="mc-lista">${r.sedes.map(s => `<li><span><b>${esc(s.nombre)}</b>: a ${s.dist} m (radio ${s.radio} m, margen por GPS ${s.margen} m${s.modo === 'ambos' ? ', exige su WiFi' : ''})</span><span>${s.pasa ? '<em class="mc-etq bien">sí se aceptaría</em>' : '<em class="mc-etq mal">no se aceptaría</em>'}${s.wifi ? ' <em class="mc-etq bien">en su WiFi</em>' : s.modo === 'ambos' ? ' <em class="mc-etq mal">no está en su WiFi</em>' : ''}</span></li>`).join('') || '<li>Primero guarda una sede.</li>'}</ul><p class="mc-suave">Precisión de esta lectura ±${r.precision} m (se acepta hasta ±${r.precisionMax} m). Prueba en la puerta y en el fondo del local; si el fondo no pasa, sube el radio.</p>`;
   } catch (e) { caja.innerHTML = `<p class="mc-alerta">${esc(e.message)}</p>`; }
   b.disabled = false;
 }
@@ -398,10 +400,10 @@ function leerAjustes(f) {
     const [lat, lng] = String($('[name="s-coord"]', b).value).split(/[,\s]+/).filter(Boolean).map(Number);
     let medida = null;
     try { medida = JSON.parse($('[name="s-medida"]', b).value || 'null'); } catch (e) { medida = null; }
-    return Object.assign({ id: $('[name="s-id"]', b).value, nombre: $('[name="s-nombre"]', b).value, lat, lng, radio: Number($('[name="s-radio"]', b).value), ip: $('[name="s-ip"]', b).value }, medida ? { medida } : {});
+    return Object.assign({ id: $('[name="s-id"]', b).value, nombre: $('[name="s-nombre"]', b).value, lat, lng, radio: Number($('[name="s-radio"]', b).value), ip: $('[name="s-ip"]', b).value, modo: $('[name="s-modo"]', b).value }, medida ? { medida } : {});
   }).filter(s => s.nombre || Number.isFinite(s.lat));
   return {
-    accion: 'config_guardar', sedes, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), minutosEnlace: Number(v('minutosEnlace').value),
+    accion: 'config_guardar', sedes, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), margenGps: Number(v('margenGps').value), minutosEnlace: Number(v('minutosEnlace').value),
     feriados: v('feriados').value.split(/\s+/).filter(Boolean),
     alertas: { a1: v('al-a1').checked, a16: v('al-a16').checked, a41: v('al-a41').checked, semanal: v('al-semanal').checked, faltan: v('al-faltan').checked }, horaFaltan: v('horaFaltan').value || '08:40',
     bono: { diasSueldo: Number(v('bonoDias').value), aprobada: v('bonoAprobada').checked },

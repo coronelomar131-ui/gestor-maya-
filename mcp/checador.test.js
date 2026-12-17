@@ -250,6 +250,7 @@ test('Alertas a Dirección: 08:01, 08:16 y 08:41 una sola vez, por horario, y re
 });
 
 test('Ubicación: margen por la precisión (máx. 30 m), lectura vieja, señales de ubicación simulada y "Probar desde aquí"', async () => {
+  await ok('dir', { accion: 'config_guardar', margenGps: 30 }); // con el margen al máximo; el de por omisión (10 m) se prueba aparte
   const conDist = (m, precision, extra) => Object.assign({ lat: SEDE.lat + m / 111195, lng: SEDE.lng, precision }, extra || {});
   // 70 m con ±25: el círculo toca la geocerca de 50 m → se acepta
   let r = await registrar('5511111111', 'ENTRADA', '07:50', '2026-12-14', conDist(70, 25));
@@ -488,4 +489,31 @@ test('WiFi de la oficina: sin ubicación entra por el WiFi (IPv4 exacta o IPv6 d
   // Ni ubicación ni WiFi: no entra
   r = await registrar('5533333333', 'ENTRADA', '08:55', undefined, null, '187.20.30.40');
   assert.equal(r.c.motivo, 'sin_ubicacion');
+});
+
+
+test('Distinguir lugares muy cercanos: margen del GPS en Ajustes (por omisión 10 m, 0 = solo el radio) y modo estricto ubicación Y WiFi', async () => {
+  const conDist = (m, precision) => ({ lat: SEDE.lat + m / 111195, lng: SEDE.lng, precision, edad: 100 });
+  const sede = (await ok('dir', { accion: 'config' })).config.sedes[0];
+  // Radio 15 m: a 22 m con ±12 entra con el margen de 10 m, pero no con margen 0
+  await ok('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { radio: 15, ip: '' })] });
+  let p = await ok('dir', { accion: 'probar_ubicacion', ubicacion: conDist(22, 12) });
+  assert.deepEqual([p.sedes[0].margen, p.sedes[0].pasa], [10, true]);
+  await ok('dir', { accion: 'config_guardar', margenGps: 0 });
+  p = await ok('dir', { accion: 'probar_ubicacion', ubicacion: conDist(22, 12) });
+  assert.deepEqual([p.sedes[0].margen, p.sedes[0].pasa], [0, false]);
+  assert.equal((await pedir('dir', { accion: 'config_guardar', margenGps: 31 })).status, 400);
+  // Estricto sin WiFi registrado: no se puede guardar
+  assert.equal((await pedir('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { radio: 15, ip: '', modo: 'ambos' })] })).status, 400);
+  await ok('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { radio: 15, ip: '200.10.10.10', modo: 'ambos' })] });
+  // En la tienda de al lado (ubicación dentro, pero con datos u otro WiFi): no entra
+  let r = await registrar('5511111111', 'ENTRADA', '07:55', undefined, conDist(5, 8), '187.1.1.1');
+  assert.equal(r.c.motivo, 'red');
+  // En el WiFi de la bodega pero sin ubicación: tampoco
+  r = await registrar('5522222222', 'ENTRADA', '07:56', undefined, null, '200.10.10.10');
+  assert.equal(r.c.motivo, 'sin_ubicacion');
+  // Ubicación y WiFi: entra
+  r = await registrar('5533333333', 'ENTRADA', '08:55', undefined, conDist(4, 8), '200.10.10.10');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-003_entrada').metodo, 'gps+wifi');
 });
