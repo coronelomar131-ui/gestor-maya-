@@ -241,6 +241,12 @@ function dentro(sede, ubic, c) {
 function presencia(c, sede, ubic, ip) {
   if (!sede) return { ok: false, motivo: 'sin_sede', mensaje: 'Tu sede todavía no tiene ubicación registrada. Avísale a Dirección o manda tu registro a revisión.' };
   const wifi = mismaRed(sede, ip);
+  // Solo su WiFi: no importa el GPS; hay que estar conectado al WiFi de la sede
+  if (sede.modo === 'wifi') {
+    if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' solo acepta su WiFi pero no tiene ninguno registrado. Avísale a Dirección.' };
+    if (!wifi) return { ok: false, motivo: 'red', mensaje: 'Para checar en ' + sede.nombre + ' tienes que estar conectado a su WiFi (no con datos). Conéctate y reintenta.' };
+    return { ok: true, metodo: 'wifi', dist: ubic ? Math.round(metros(sede, ubic)) : null, precision: ubic ? Math.round(ubic.precision) : null };
+  }
   // Modo estricto de la sede: hace falta la ubicación Y su WiFi (para distinguir lugares muy cercanos, p. ej. tienda y bodega)
   if (sede.modo === 'ambos') {
     if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' exige su WiFi pero no tiene ninguno registrado. Avísale a Dirección.' };
@@ -733,8 +739,8 @@ async function guardarConfig(quien, d) {
       const ip = [...new Set(String(s.ip || '').toLowerCase().split(/[\s,;]+/).filter(Boolean))].slice(0, 6).join(', ');
       if (ip && !ip.split(', ').every(x => /^(\d{1,3}\.){3}\d{1,3}$/.test(x) || /^[0-9a-f:]{2,45}$/.test(x))) throw falla(400, 'La IP de ' + nombre + ' no es válida');
       const m = s.medida && Number.isFinite(Number(s.medida.precision)) ? { precision: Math.round(Number(s.medida.precision)), muestras: Math.round(Number(s.medida.muestras) || 1), en: Number(s.medida.en) || reloj() } : null;
-      const modo = s.modo === 'ambos' ? 'ambos' : 'cualquiera';
-      if (modo === 'ambos' && !ip) throw falla(400, nombre + ': para exigir el WiFi primero registra su IP (Usar la IP de esta conexión, conectado a su WiFi)');
+      const modo = ['ambos', 'wifi'].includes(s.modo) ? s.modo : 'cualquiera';
+      if (modo !== 'cualquiera' && !ip) throw falla(400, nombre + ': para exigir el WiFi primero registra su IP (Usar la IP de esta conexión, conectado a su WiFi)');
       return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip, modo }, m ? { medida: m } : {});
     });
   }
@@ -753,7 +759,7 @@ async function probarUbicacion(quien, d, req) {
   return { ok: true, precision: Math.round(ubic.precision), precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
     const x = dentro(s, ubic, c);
     const wifi = mismaRed(s, ip);
-    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, wifi, modo: s.modo || 'cualquiera', pasa: s.modo === 'ambos' ? x.ok && wifi : x.ok || wifi };
+    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, wifi, modo: s.modo || 'cualquiera', pasa: s.modo === 'ambos' ? x.ok && wifi : s.modo === 'wifi' ? wifi : x.ok || wifi };
   }) };
 }
 // ── Borrar cosas sueltas (Dirección). Se borra de verdad, pero queda anotado en la bitácora qué era ──
