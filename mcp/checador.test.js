@@ -517,3 +517,19 @@ test('Distinguir lugares muy cercanos: margen del GPS en Ajustes (por omisión 1
   assert.equal(r.status, 200, JSON.stringify(r.c));
   assert.equal(db.col('mc_registros').get('2026-12-14_EMP-003_entrada').metodo, 'gps+wifi');
 });
+
+test('Modo "Solo su WiFi": entra solo conectado al WiFi de la sede, sin importar el GPS', async () => {
+  const sede = (await ok('dir', { accion: 'config' })).config.sedes[0];
+  assert.equal((await pedir('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { ip: '', modo: 'wifi' })] })).status, 400, 'sin IP registrada no se puede');
+  await ok('dir', { accion: 'config_guardar', sedes: [Object.assign({}, sede, { ip: '200.10.10.10', modo: 'wifi' })] });
+  // Dentro del radio pero con datos: no entra
+  let r = await registrar('5511111111', 'ENTRADA', '07:55', undefined, undefined, '187.1.1.1');
+  assert.equal(r.c.motivo, 'red');
+  assert.match(r.c.error, /tienes que estar conectado a su WiFi/);
+  // En el WiFi aunque el GPS no ayude: entra
+  r = await registrar('5522222222', 'ENTRADA', '07:56', undefined, null, '200.10.10.10');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-002_entrada').metodo, 'wifi');
+  const p = await ok('dir', { accion: 'probar_ubicacion', ubicacion: { lat: SEDE.lat, lng: SEDE.lng + 0.001, precision: 10 } });
+  assert.equal(p.sedes[0].pasa, false, 'Probar desde aquí sin estar en su WiFi');
+});
