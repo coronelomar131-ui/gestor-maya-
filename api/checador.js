@@ -60,6 +60,7 @@ const CON_SESION = {
   borrar_incidencia: (q, d) => mc.borrarIncidencia(q, d),
   borrar_empleado: (q, d) => mc.borrarEmpleado(q, d),
   probar_ubicacion: (q, d, req) => mc.probarUbicacion(q, d, req),
+  agregar_red: (q, d) => mc.agregarRed(q, d),
   alta_crear: (q, d) => mc.crearAlta(q, d),
   quitar_telefono: (q, d) => mc.quitarTelefono(q, d)
 };

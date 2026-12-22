@@ -272,6 +272,9 @@ function htmlAjustes() {
       <div id="mc-sedes">${(c.sedes.length ? c.sedes : [{}]).map((x, i) => htmlSede(x, i, r.miIp)).join('')}</div>
       <div class="mc-acciones"><button type="button" class="btn btn-secondary" data-mc="probar">${icono('locate', 15)} Probar desde aquí</button></div>
       <div id="mc-prueba"></div>
+      ${(r.redesVistas || []).length ? `<div class="mc-redes"><h3>Intentos rechazados por WiFi</h3>
+        <p class="mc-suave">Si alguien estaba en la bodega y no lo dejó checar, su teléfono salió por otra dirección del mismo internet (pasa mucho con IPv6). Agrégala solo si sabes que estaba conectado al WiFi de la sede.</p>
+        <ul class="mc-lista">${r.redesVistas.map(x => `<li><span><b>${esc(x.nombre)}</b> · ${esc(new Date(x.t).toLocaleString('es-MX', { timeZone: ZONA, day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }))}<small>${esc(x.tipo)} ${esc(x.red)}${x.sedeNombre ? ' · ' + esc(x.sedeNombre) : ''}</small></span><button type="button" class="btn btn-sm btn-primary" data-agregar-red="${esc(x.ip)}" data-sede="${esc(x.sede)}">Agregar a ${esc(x.sedeNombre || 'la sede')}</button></li>`).join('')}</ul></div>` : ''}
       <button type="button" class="btn btn-secondary" data-mc="agregar-sede">${icono('plus', 15)} Agregar sede</button></section>
     <section class="table-card mc-caja"><h3>Reglas de entrada</h3>
       <div class="mc-form"><label>Tolerancia (min)<input type="number" name="tolerancia" min="0" max="60" value="${c.tolerancia}"></label>
@@ -477,6 +480,10 @@ mod.addEventListener('click', async e => {
     if (!window.confirm('¿Borrar a ' + d.que + ' de Maya Check? Su teléfono deja de servir y ya no aparece en el tablero. Si solo dejó de trabajar, mejor edítalo y quita "Activo".')) return;
     b.disabled = true;
     return hacer({ accion: 'borrar_empleado', id: d.borrarEmp }, 'Colaborador borrado', () => { editando = null; irA('empleados'); }).then(() => { b.disabled = false; });
+  }
+  if (d.agregarRed) {
+    b.disabled = true;
+    return hacer({ accion: 'agregar_red', sede: d.sede, ip: d.agregarRed }, 'Red agregada: ya puede checar con ese WiFi', () => irA('ajustes')).then(() => { b.disabled = false; });
   }
   if (d.anular) {
     const motivo = window.prompt('¿Por qué se anula la ' + d.que + '? (queda en la bitácora; el registro no se borra, deja de contar)', 'Registro de prueba');
