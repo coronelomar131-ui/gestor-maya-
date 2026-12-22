@@ -64,6 +64,7 @@ const POR_DEFECTO = () => ({
   minutosRevision: 10,   // tras un intento fallido, hasta 10 minutos para mandar a revisión
   precisionMax: 100,     // GPS menos preciso que esto: reintento o revisión (nunca rechazo definitivo)
   margenGps: 10,         // metros extra que se le dan a un GPS impreciso (0 = solo el radio; máximo 30)
+  usarUbicacion: false,  // apagado: solo cuenta el WiFi registrado de cada sede y la app no pide el GPS (se prende en Ajustes)
   sedes: [],             // [{ id, nombre, lat, lng, radio (30–50 m de inicio), ip }]
   feriados: [],          // ['2026-12-25', ...]
   alertas: { a1: true, a16: true, a41: true, semanal: true, faltan: true }, // 08:01, 08:16, 08:41, lista de quién falta y resumen del sábado
@@ -224,7 +225,7 @@ async function infoToken(d) {
   const c = await leerConfig();
   const ahora = reloj();
   const s = sedeDe(c, e.sede);
-  return { ok: true, nombre: e.nombre, tipo: tk.tipo, sede: s ? s.nombre : '', vence: tk.expira, ahora, vencido: ahora > tk.expira, puedeRevision: tk.intentos > 0 && ahora <= tk.creado + c.minutosRevision * 60000 };
+  return { ok: true, nombre: e.nombre, tipo: tk.tipo, sede: s ? s.nombre : '', vence: tk.expira, ahora, vencido: ahora > tk.expira, puedeRevision: tk.intentos > 0 && ahora <= tk.creado + c.minutosRevision * 60000, pideUbicacion: !!c.usarUbicacion };
 }
 
 // Revisa la presencia: GPS (variante A) contra la sede; si no, la IP fija de la oficina (variante B)
@@ -241,14 +242,16 @@ function dentro(sede, ubic, c) {
 function presencia(c, sede, ubic, ip) {
   if (!sede) return { ok: false, motivo: 'sin_sede', mensaje: 'Tu sede todavía no tiene ubicación registrada. Avísale a Dirección o manda tu registro a revisión.' };
   const wifi = mismaRed(sede, ip);
+  // Con la ubicación apagada (Ajustes), todas las sedes van por su WiFi
+  const modo = c.usarUbicacion ? (sede.modo || 'cualquiera') : 'wifi';
   // Solo su WiFi: no importa el GPS; hay que estar conectado al WiFi de la sede
-  if (sede.modo === 'wifi') {
-    if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' solo acepta su WiFi pero no tiene ninguno registrado. Avísale a Dirección.' };
+  if (modo === 'wifi') {
+    if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' todavía no tiene su WiFi registrado. Avísale a Dirección.' };
     if (!wifi) return { ok: false, motivo: 'red', mensaje: 'Para checar en ' + sede.nombre + ' tienes que estar conectado a su WiFi (no con datos). Conéctate y reintenta.' };
     return { ok: true, metodo: 'wifi', dist: ubic ? Math.round(metros(sede, ubic)) : null, precision: ubic ? Math.round(ubic.precision) : null };
   }
   // Modo estricto de la sede: hace falta la ubicación Y su WiFi (para distinguir lugares muy cercanos, p. ej. tienda y bodega)
-  if (sede.modo === 'ambos') {
+  if (modo === 'ambos') {
     if (!ipsDe(sede).length) return { ok: false, motivo: 'sin_red', mensaje: sede.nombre + ' exige su WiFi pero no tiene ninguno registrado. Avísale a Dirección.' };
     if (!wifi) return { ok: false, motivo: 'red', mensaje: 'Para checar en ' + sede.nombre + ' tienes que estar conectado a su WiFi (no con datos). Conéctate y reintenta.' };
     if (!ubic) return { ok: false, motivo: 'sin_ubicacion', mensaje: 'No se recibió tu ubicación. Da permiso de ubicación al navegador y reintenta.' };
@@ -427,7 +430,7 @@ async function appEstado(d) {
   const hoy = local(reloj()).fecha;
   const [en, sa] = await Promise.all(TIPOS.map(t => fb().obtener(C.REG, idRegistro(hoy, e.id, t))));
   const vivo = r => (r && r.estado !== 'anulado' ? reciboDe(r) : null);
-  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, entrada12: h12(e.entrada), laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, ahora: reloj(), hoyEntrada: vivo(en), hoySalida: vivo(sa), semana: await semanaDe(e) };
+  return { ok: true, nombre: e.nombre, sede: (sedeDe(c, e.sede) || {}).nombre || '', entrada: e.entrada, entrada12: h12(e.entrada), laborable: laborable(c, e, hoy) && vigente(e, hoy), hoy, ahora: reloj(), pideUbicacion: !!c.usarUbicacion, hoyEntrada: vivo(en), hoySalida: vivo(sa), semana: await semanaDe(e) };
 }
 async function appReto(d) {
   const e = await empleadoDeDispositivo(d.dispositivo);
@@ -718,6 +721,7 @@ async function guardarConfig(quien, d) {
   if (x.limiteRetardo <= x.tolerancia) throw falla(400, 'El retardo grave debe empezar después de la tolerancia');
   if (d.minutosEnlace !== undefined) x.minutosEnlace = entero(d.minutosEnlace, 1, 10, 'Los minutos del enlace');
   if (d.precisionMax !== undefined) x.precisionMax = entero(d.precisionMax, 10, 500, 'La precisión del GPS');
+  if (d.usarUbicacion !== undefined) x.usarUbicacion = d.usarUbicacion === true;
   if (d.margenGps !== undefined) x.margenGps = entero(d.margenGps, 0, MARGEN_MAX, 'El margen del GPS');
   if (d.feriados !== undefined) x.feriados = [...new Set((Array.isArray(d.feriados) ? d.feriados : []).filter(esFecha))].sort();
   if (d.alertas !== undefined) x.alertas = { a1: d.alertas.a1 === true, a16: d.alertas.a16 === true, a41: d.alertas.a41 === true, semanal: d.alertas.semanal === true, faltan: d.alertas.faltan === true };
@@ -744,7 +748,7 @@ async function guardarConfig(quien, d) {
       return Object.assign({ id: texto(s.id, 20) || 'S' + (Date.now().toString(36) + i).slice(-6), nombre, lat, lng, radio: Math.round(radio), ip, modo }, m ? { medida: m } : {});
     });
   }
-  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'margenGps', 'feriados', 'alertas', 'horaFaltan', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
+  ['tolerancia', 'limiteRetardo', 'minutosEnlace', 'precisionMax', 'margenGps', 'usarUbicacion', 'feriados', 'alertas', 'horaFaltan', 'encargados', 'bono', 'sedes'].forEach(k => { if (JSON.stringify(c[k]) !== JSON.stringify(x[k])) cambios.push(k); });
   if (!cambios.length) return { ok: true, config: vistaConfig(c), sinCambios: true };
   await fb().guardar(C.CONFIG, 'general', x);
   await anotar(quien, 'Cambió ajustes: ' + cambios.join(', ') + (cambios.includes('bono') ? ' (regla de bono ' + (x.bono.aprobada ? 'APROBADA, ' + x.bono.diasSueldo + ' día(s) de sueldo' : 'sin aprobar') + ')' : ''), C.CONFIG + '/general');
@@ -754,12 +758,13 @@ async function guardarConfig(quien, d) {
 async function probarUbicacion(quien, d, req) {
   const { c } = await exigir(quien, 'encargado');
   const ubic = leerUbicacion(d.ubicacion);
-  if (!ubic) throw falla(400, 'No llegó la ubicación. Da permiso de ubicación y reintenta.');
+  if (!ubic && c.usarUbicacion) throw falla(400, 'No llegó la ubicación. Da permiso de ubicación y reintenta.');
   const ip = ipDe(req);
-  return { ok: true, precision: Math.round(ubic.precision), precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
-    const x = dentro(s, ubic, c);
+  return { ok: true, usarUbicacion: !!c.usarUbicacion, precision: ubic ? Math.round(ubic.precision) : null, precisionMax: c.precisionMax, sedes: c.sedes.map(s => {
+    const x = ubic ? dentro(s, ubic, c) : { dist: null, margen: 0, ok: false };
     const wifi = mismaRed(s, ip);
-    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, wifi, modo: s.modo || 'cualquiera', pasa: s.modo === 'ambos' ? x.ok && wifi : s.modo === 'wifi' ? wifi : x.ok || wifi };
+    const modo = c.usarUbicacion ? (s.modo || 'cualquiera') : 'wifi';
+    return { id: s.id, nombre: s.nombre, radio: s.radio, dist: x.dist, margen: x.margen, wifi, modo, pasa: modo === 'ambos' ? x.ok && wifi : modo === 'wifi' ? wifi : x.ok || wifi };
   }) };
 }
 // ── Borrar cosas sueltas (Dirección). Se borra de verdad, pero queda anotado en la bitácora qué era ──

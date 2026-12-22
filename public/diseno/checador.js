@@ -267,6 +267,8 @@ function htmlAjustes() {
     <section class="table-card mc-caja"><h3>Sedes y geocerca</h3>
       <p class="mc-suave">Mide las coordenadas estando en la sede y prueba un radio inicial de 30–50 m. GPS impreciso o ubicación dudosa: reintento o revisión, nunca rechazo automático. WhatsApp y el navegador no dan el nombre del WiFi: solo sirve una IP pública fija y exclusiva de la oficina.</p>
       <ol class="mc-pasos"><li>Párate en el centro de la sede (por ejemplo, la entrada principal), con la ubicación <b>precisa</b> activada.</li><li>Toca <b>Medir aquí</b> y no te muevas 20 segundos: toma varias lecturas y promedia las buenas.</li><li>Revisa el punto en el mapa (puedes arrastrarlo) y ajusta el radio para que el círculo cubra todo el local.</li><li>Guarda y prueba con <b>Probar desde aquí</b> en la puerta y en el fondo del local.</li></ol>
+      <label class="mc-chk"><input type="checkbox" name="usarUbicacion"${c.usarUbicacion ? ' checked' : ''}> Usar también la ubicación (GPS)</label>
+      <p class="mc-suave">Apagado: solo se valida con el WiFi registrado de cada sede y la app no pide la ubicación. Préndelo cuando la ubicación funcione bien; entonces cuenta el modo de cada sede.</p>
       <div id="mc-sedes">${(c.sedes.length ? c.sedes : [{}]).map((x, i) => htmlSede(x, i, r.miIp)).join('')}</div>
       <div class="mc-acciones"><button type="button" class="btn btn-secondary" data-mc="probar">${icono('locate', 15)} Probar desde aquí</button></div>
       <div id="mc-prueba"></div>
@@ -382,13 +384,18 @@ async function abrirMapa(i) {
 async function probarAqui(b) {
   const caja = $('#mc-prueba', mod);
   b.disabled = true;
-  caja.innerHTML = '<p class="mc-suave">Tomando lecturas (8 s)…</p>';
+  const conGps = !!(datos.cfg && datos.cfg.config && datos.cfg.config.usarUbicacion);
+  caja.innerHTML = '<p class="mc-suave">' + (conGps ? 'Tomando lecturas (8 s)…' : 'Revisando el WiFi…') + '</p>';
   try {
-    const l = await lecturas(8000);
-    if (!l.length) throw new Error('No llegó ninguna lectura del GPS.');
-    const mejor = l.slice().sort((a, x) => a.precision - x.precision)[0];
-    const r = await api({ accion: 'probar_ubicacion', ubicacion: { lat: mejor.lat, lng: mejor.lng, precision: mejor.precision, edad: Date.now() - mejor.t } });
-    caja.innerHTML = `<ul class="mc-lista">${r.sedes.map(s => `<li><span><b>${esc(s.nombre)}</b>: a ${s.dist} m (radio ${s.radio} m, margen por GPS ${s.margen} m${s.modo === 'ambos' ? ', exige su WiFi' : s.modo === 'wifi' ? ', solo su WiFi' : ''})</span><span>${s.pasa ? '<em class="mc-etq bien">sí se aceptaría</em>' : '<em class="mc-etq mal">no se aceptaría</em>'}${s.wifi ? ' <em class="mc-etq bien">en su WiFi</em>' : ['ambos', 'wifi'].includes(s.modo) ? ' <em class="mc-etq mal">no está en su WiFi</em>' : ''}</span></li>`).join('') || '<li>Primero guarda una sede.</li>'}</ul><p class="mc-suave">Precisión de esta lectura ±${r.precision} m (se acepta hasta ±${r.precisionMax} m). Prueba en la puerta y en el fondo del local; si el fondo no pasa, sube el radio.</p>`;
+    let ubicacion;
+    if (conGps) {
+      const l = await lecturas(8000);
+      if (!l.length) throw new Error('No llegó ninguna lectura del GPS.');
+      const mejor = l.slice().sort((a, x) => a.precision - x.precision)[0];
+      ubicacion = { lat: mejor.lat, lng: mejor.lng, precision: mejor.precision, edad: Date.now() - mejor.t };
+    }
+    const r = await api({ accion: 'probar_ubicacion', ubicacion });
+    caja.innerHTML = `<ul class="mc-lista">${r.sedes.map(s => `<li><span><b>${esc(s.nombre)}</b>: ${s.dist == null ? 'solo WiFi' : 'a ' + s.dist + ' m'} (radio ${s.radio} m, margen por GPS ${s.margen} m${s.modo === 'ambos' ? ', exige su WiFi' : s.modo === 'wifi' ? ', solo su WiFi' : ''})</span><span>${s.pasa ? '<em class="mc-etq bien">sí se aceptaría</em>' : '<em class="mc-etq mal">no se aceptaría</em>'}${s.wifi ? ' <em class="mc-etq bien">en su WiFi</em>' : ['ambos', 'wifi'].includes(s.modo) ? ' <em class="mc-etq mal">no está en su WiFi</em>' : ''}</span></li>`).join('') || '<li>Primero guarda una sede.</li>'}</ul><p class="mc-suave">${r.precision == null ? 'La ubicación está apagada: solo cuenta el WiFi.' : 'Precisión de esta lectura ±' + r.precision + ' m (se acepta hasta ±' + r.precisionMax + ' m).'} Prueba en la puerta y en el fondo del local; si el fondo no pasa, sube el radio.</p>`;
   } catch (e) { caja.innerHTML = `<p class="mc-alerta">${esc(e.message)}</p>`; }
   b.disabled = false;
 }
@@ -403,7 +410,7 @@ function leerAjustes(f) {
     return Object.assign({ id: $('[name="s-id"]', b).value, nombre: $('[name="s-nombre"]', b).value, lat, lng, radio: Number($('[name="s-radio"]', b).value), ip: $('[name="s-ip"]', b).value, modo: $('[name="s-modo"]', b).value }, medida ? { medida } : {});
   }).filter(s => s.nombre || Number.isFinite(s.lat));
   return {
-    accion: 'config_guardar', sedes, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), margenGps: Number(v('margenGps').value), minutosEnlace: Number(v('minutosEnlace').value),
+    accion: 'config_guardar', sedes, usarUbicacion: f.elements.usarUbicacion.checked, tolerancia: Number(v('tolerancia').value), limiteRetardo: Number(v('limiteRetardo').value), precisionMax: Number(v('precisionMax').value), margenGps: Number(v('margenGps').value), minutosEnlace: Number(v('minutosEnlace').value),
     feriados: v('feriados').value.split(/\s+/).filter(Boolean),
     alertas: { a1: v('al-a1').checked, a16: v('al-a16').checked, a41: v('al-a41').checked, semanal: v('al-semanal').checked, faltan: v('al-faltan').checked }, horaFaltan: v('horaFaltan').value || '08:40',
     bono: { diasSueldo: Number(v('bonoDias').value), aprobada: v('bonoAprobada').checked },

@@ -235,7 +235,10 @@
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) { var e = new Error(j.error || 'No se pudo conectar. Revisa tu internet y reintenta.'); e.datos = j; e.status = r.status; throw e; } return j; }); },
         function () { var e = new Error('No hay conexión. Revisa tu internet y reintenta.'); e.datos = {}; throw e; });
   }
-  function mostrar(id) { ['cargando', 'activar', 'app', 'listo', 'hecho', 'fallo'].forEach(function (s) { $(s).hidden = s !== id; }); limpiarError(); if (id !== 'app') $('semana').hidden = true; $('privacidad').hidden = !(id === 'app' || id === 'listo'); }
+  // ¿Esta sede usa la ubicación? (si no, la app no la pide ni habla de ella)
+  var conUbicacion = true;
+  function pideUbicacion() { return conUbicacion; }
+  function mostrar(id) { ['cargando', 'activar', 'app', 'listo', 'hecho', 'fallo'].forEach(function (s) { $(s).hidden = s !== id; }); limpiarError(); if (id !== 'app') $('semana').hidden = true; $('privacidad').hidden = !conUbicacion || !(id === 'app' || id === 'listo'); }
   function fallo(msg, ayuda) { $('falloTexto').textContent = msg; if (ayuda !== undefined) $('falloAyuda').textContent = ayuda; mostrar('fallo'); }
   function mostrarError(msg) { var e = $('error'); e.textContent = msg; e.hidden = false; }
   function limpiarError() { $('error').hidden = true; $('reintentar').hidden = true; $('revision').hidden = true; }
@@ -329,12 +332,13 @@
     trabajando = true;
     [$('validar'), $('btnEntrada'), $('btnSalida'), $('mandarRevision'), $('reintentar')].forEach(function (b) { b.disabled = true; });
     limpiarError();
-    boton.textContent = 'Obteniendo ubicación…';
     boton.classList.add('buscando');
-    ubicacion(boton).then(function (u) {
+    var conGps = pideUbicacion();
+    boton.textContent = conGps ? 'Obteniendo ubicación…' : 'Validando…';
+    (conGps ? ubicacion(boton) : new Promise(function (ok) { setTimeout(function () { ok({ apagada: true }); }, 900); })).then(function (u) {
       boton.textContent = 'Validando…';
       var datos = { revision: !!revision, motivo: revision ? $('motivo').value : '' };
-      if (!u.error) datos.ubicacion = u;
+      if (!u.error && !u.apagada) datos.ubicacion = u;
       var envio;
       if (modo === 'whatsapp') envio = api(Object.assign({ accion: 'validar', token: token }, datos));
       else envio = api({ accion: 'app_reto', dispositivo: llave.dispositivo }).then(function (r) {
@@ -399,6 +403,7 @@
   function cargarApp() {
     mostrar('cargando');
     return api({ accion: 'app_estado', dispositivo: llave.dispositivo }).then(function (r) {
+      conUbicacion = r.pideUbicacion !== false;
       $('appNombre').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
       $('appSede').textContent = (r.sede ? r.sede + ' · ' : '') + 'entrada ' + (r.entrada12 || r.entrada);
       $('hoyEntrada').textContent = r.hoyEntrada ? (r.hoyEntrada.hora12 || r.hoyEntrada.hora) : '—';
@@ -475,6 +480,7 @@
   if (modo === 'whatsapp') {
     api({ accion: 'token_info', token: token }).then(function (r) {
       info = r; desfase = r.ahora - Date.now();
+      conUbicacion = r.pideUbicacion !== false;
       $('saludo').textContent = 'Hola, ' + String(r.nombre).split(' ')[0];
       $('que').textContent = 'Vas a registrar tu ' + r.tipo.toUpperCase() + (r.sede ? ' en ' + r.sede : '') + '.';
       $('validar').textContent = 'Validar ' + r.tipo;
