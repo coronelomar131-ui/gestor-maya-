@@ -54,7 +54,7 @@ beforeEach(async () => {
   db = crearBase(); usar(db); enviados.length = 0;
   aLas('07:00'); mc.usarReloj(() => ahora);
   [['dir', 'Omar Dirección', 'admin'], ['enc', 'Elena Encargada', 'almacen'], ['ven', 'Víctor Ventas', 'vendedor']].forEach(([uid, nombre, rol], i) => db.col('usuarios').set('u' + i, { uid, nombre, rol, whatsapp10: '55000000' + String(i).padStart(2, '0') }));
-  await ok('dir', { accion: 'config_guardar', sedes: [{ nombre: 'Bodega Centro', lat: SEDE.lat, lng: SEDE.lng, radio: 50, ip: '200.10.10.10' }], encargados: ['enc'] });
+  await ok('dir', { accion: 'config_guardar', sedes: [{ nombre: 'Bodega Centro', lat: SEDE.lat, lng: SEDE.lng, radio: 50, ip: '200.10.10.10' }], encargados: ['enc'], usarUbicacion: true }); // las pruebas de GPS necesitan la ubicación prendida (por omisión va apagada: solo WiFi)
   const sede = (await ok('dir', { accion: 'config' })).config.sedes[0].id;
   for (const [nombre, tel, entrada, sueldo] of [['Ana López', '5511111111', '08:00', 400], ['Beto Ruiz', '5522222222', '08:00', 350], ['Carla Díaz', '5533333333', '09:00', 500]]) {
     await ok('dir', { accion: 'empleado_guardar', nombre, telefono: tel, area: 'Almacén', puesto: 'Auxiliar', sede, entrada, dias: [1, 2, 3, 4, 5, 6], sueldoDiario: sueldo, desde: '2026-01-01' });
@@ -532,4 +532,24 @@ test('Modo "Solo su WiFi": entra solo conectado al WiFi de la sede, sin importar
   assert.equal(db.col('mc_registros').get('2026-12-14_EMP-002_entrada').metodo, 'wifi');
   const p = await ok('dir', { accion: 'probar_ubicacion', ubicacion: { lat: SEDE.lat, lng: SEDE.lng + 0.001, precision: 10 } });
   assert.equal(p.sedes[0].pasa, false, 'Probar desde aquí sin estar en su WiFi');
+});
+
+test('Ubicación apagada (por omisión): solo cuenta el WiFi registrado y la app no la pide', async () => {
+  await ok('dir', { accion: 'config_guardar', usarUbicacion: false });
+  // Dentro de la sede por GPS pero con datos: no entra (el GPS ya no cuenta)
+  let r = await registrar('5511111111', 'ENTRADA', '07:55', undefined, enSede(), '187.1.1.1');
+  assert.equal(r.c.motivo, 'red');
+  assert.equal(r.info.pideUbicacion, false, 'la página no pide la ubicación');
+  // En el WiFi, sin mandar ubicación: entra
+  r = await registrar('5522222222', 'ENTRADA', '07:56', undefined, null, '200.10.10.10');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.equal(db.col('mc_registros').get('2026-12-14_EMP-002_entrada').metodo, 'wifi');
+  // La app también lo sabe, y Probar desde aquí funciona sin GPS
+  const p = await ok('dir', { accion: 'probar_ubicacion' });
+  assert.equal(p.usarUbicacion, false);
+  assert.equal(p.sedes[0].modo, 'wifi');
+  // Se vuelve a prender en Ajustes
+  await ok('dir', { accion: 'config_guardar', usarUbicacion: true });
+  r = await registrar('5533333333', 'ENTRADA', '08:55', undefined, enSede(), '187.1.1.1');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
 });
