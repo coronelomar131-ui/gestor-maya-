@@ -255,8 +255,9 @@ function htmlSede(s, i, miIp) {
     <label>WiFi de la oficina: su IP (opcional)<input name="s-ip" value="${esc(s.ip || '')}" placeholder="vacío = solo ubicación"></label>
     <input type="hidden" name="s-medida" value="${esc(s.medida ? JSON.stringify(s.medida) : '')}">
     <p class="mc-suave mc-ancho mc-medida">${s.medida ? 'Medida con ' + s.medida.muestras + ' lecturas, precisión ±' + s.medida.precision + ' m, el ' + esc(new Date(s.medida.en).toLocaleDateString('es-MX')) + '.' : s.lat != null ? 'Ubicación puesta a mano: revísala en el mapa.' : 'Sin ubicación todavía.'}</p>
+    <div class="mc-calibrar mc-ancho" hidden></div>
     <div class="mc-mapa mc-ancho" hidden></div>
-    <div class="mc-acciones mc-ancho"><button type="button" class="btn btn-sm btn-primary" data-aqui="${i}">${icono('map-pin', 14)} Medir aquí (20 s)</button><button type="button" class="btn btn-sm btn-secondary" data-mapa="${i}">${icono('map-pin', 14)} Ver y ajustar en el mapa</button><button type="button" class="btn btn-sm btn-secondary" data-ip="${i}">${icono('radio', 14)} Usar la IP de esta conexión (${esc(miIp || '—')})</button><button type="button" class="btn btn-sm btn-secondary" data-quitar-sede="${i}">Quitar</button></div></fieldset>`;
+    <div class="mc-acciones mc-ancho"><button type="button" class="btn btn-sm btn-primary" data-calibrar="${i}">${icono('locate', 14)} Calibrar paso a paso</button><button type="button" class="btn btn-sm btn-secondary" data-aqui="${i}">${icono('map-pin', 14)} Medir aquí (20 s)</button><button type="button" class="btn btn-sm btn-secondary" data-mapa="${i}">${icono('map-pin', 14)} Ver y ajustar en el mapa</button><button type="button" class="btn btn-sm btn-secondary" data-ip="${i}">${icono('radio', 14)} Usar la IP de esta conexión (${esc(miIp || '—')})</button><button type="button" class="btn btn-sm btn-secondary" data-quitar-sede="${i}">Quitar</button></div></fieldset>`;
 }
 // Ajustes: sedes y geocerca, WiFi (IP fija), reglas, feriados, alertas, bono, encargados y bitácora
 function htmlAjustes() {
@@ -266,7 +267,7 @@ function htmlAjustes() {
   return `<form class="mc-ajustes" data-form="ajustes">
     <section class="table-card mc-caja"><h3>Sedes y geocerca</h3>
       <p class="mc-suave">Mide las coordenadas estando en la sede y prueba un radio inicial de 30–50 m. GPS impreciso o ubicación dudosa: reintento o revisión, nunca rechazo automático. WhatsApp y el navegador no dan el nombre del WiFi: solo sirve una IP pública fija y exclusiva de la oficina.</p>
-      <ol class="mc-pasos"><li>Párate en el centro de la sede (por ejemplo, la entrada principal), con la ubicación <b>precisa</b> activada.</li><li>Toca <b>Medir aquí</b> y no te muevas 20 segundos: toma varias lecturas y promedia las buenas.</li><li>Revisa el punto en el mapa (puedes arrastrarlo) y ajusta el radio para que el círculo cubra todo el local.</li><li>Guarda y prueba con <b>Probar desde aquí</b> en la puerta y en el fondo del local.</li></ol>
+      <p class="mc-suave"><b>Lo fácil:</b> abre el gestor en tu teléfono, ve a la sede y toca <b>Calibrar paso a paso</b>. Te pide pararte en 3 lugares (centro, el punto más lejano de adentro y un lugar de afuera donde no debe dejar checar) y él calcula todo.</p>
       <label class="mc-chk"><input type="checkbox" name="usarUbicacion"${c.usarUbicacion ? ' checked' : ''}> Usar también la ubicación (GPS)</label>
       <p class="mc-suave">Apagado: solo se valida con el WiFi registrado de cada sede y la app no pide la ubicación. Préndelo cuando la ubicación funcione bien; entonces cuenta el modo de cada sede.</p>
       <div id="mc-sedes">${(c.sedes.length ? c.sedes : [{}]).map((x, i) => htmlSede(x, i, r.miIp)).join('')}</div>
@@ -384,6 +385,80 @@ async function abrirMapa(i) {
   coord.onchange = () => { const [a, o] = String(coord.value).split(/[,\s]+/).filter(Boolean).map(Number); if (Number.isFinite(a) && Number.isFinite(o)) { pin.setLatLng([a, o]); circulo.setLatLng([a, o]); mapa.setView([a, o], 19); } };
   setTimeout(() => mapa.invalidateSize(), 50);
 }
+// ── Calibrar paso a paso: centro, lo más lejano de adentro y un lugar de afuera. Calcula radio, precisión y modo ──
+const cal = {};
+function metrosEntre(a, b) {
+  const R = 6371000, r = x => x * Math.PI / 180;
+  const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+const PASOS = [
+  { k: 'centro', t: 'Paso 1 de 3 · El centro', d: 'Párate en el <b>centro de la bodega</b> con la ubicación precisa prendida. Toca el botón y no te muevas 15 segundos.', ms: 15000 },
+  { k: 'lejos', t: 'Paso 2 de 3 · Lo más lejano de adentro', d: 'Camina al <b>punto más lejano de adentro</b> donde alguien checaría (el fondo, la esquina o la oficina). Toca el botón y no te muevas 10 segundos.', ms: 10000 },
+  { k: 'fuera', t: 'Paso 3 de 3 · Un lugar de afuera', d: 'Ve a un lugar cercano donde <b>NO</b> debe dejar checar (por ejemplo, la tienda de la esquina). Toca el botón y no te muevas 10 segundos.', ms: 10000 }
+];
+function pintarCal(i) {
+  const caja = $$('.mc-sede', mod)[i], div = caja && $('.mc-calibrar', caja), c = cal[i];
+  if (!div || !c) return;
+  div.hidden = false;
+  if (c.paso < PASOS.length) {
+    const p = PASOS[c.paso];
+    div.innerHTML = `<h4>${p.t}</h4><p>${p.d}</p>${c.nota ? `<p class="mc-suave">${c.nota}</p>` : ''}
+      <div class="mc-acciones"><button type="button" class="btn btn-primary" data-cal-medir="${i}"${c.midiendo ? ' disabled' : ''}>${c.midiendo ? esc(c.midiendo) : 'Ya estoy aquí, medir'}</button>${c.paso === 2 ? `<button type="button" class="btn btn-secondary" data-cal-saltar="${i}">Saltar este paso</button>` : ''}<button type="button" class="btn btn-secondary" data-cal-cancelar="${i}">Cancelar</button></div>`;
+    return;
+  }
+  const r = resultadoCal(c, caja);
+  div.innerHTML = `<h4>${r.sirve ? '✅ La ubicación sí distingue tu bodega' : '⚠️ La ubicación no alcanza a distinguir tu bodega'}</h4>
+    <ul class="mc-lista"><li>Centro medido con precisión ±${c.centro.precision} m</li><li>Lo más lejano de adentro: a ${Math.round(c.lejos.dist)} m del centro (±${c.lejos.precision} m)</li>${c.fuera ? `<li>El lugar de afuera: a ${Math.round(c.fuera.dist)} m del centro (±${c.fuera.precision} m)</li>` : '<li>Sin medir un lugar de afuera</li>'}</ul>
+    <p>${r.texto}</p>
+    <p class="mc-suave">${r.sirve ? `Quedaría: radio <b>${r.radio} m</b>, margen <b>${r.margen} m</b>, precisión máxima <b>±${r.precisionMax} m</b>, modo <b>${r.modoTexto}</b>.` : 'No se cambia nada: la asistencia sigue validándose con su WiFi.'}</p>
+    <div class="mc-acciones">${r.sirve ? `<button type="button" class="btn btn-primary" data-cal-guardar="${i}">Guardar y prender la ubicación</button><button type="button" class="btn btn-secondary" data-cal-cancelar="${i}">Dejar solo WiFi</button>` : `<button type="button" class="btn btn-primary" data-cal-cancelar="${i}">Dejar solo WiFi (recomendado)</button><button type="button" class="btn btn-secondary" data-cal-repetir="${i}">Repetir la calibración</button>`}</div>`;
+}
+function resultadoCal(c, caja) {
+  const conWifi = !!$('[name="s-ip"]', caja).value.trim();
+  const margen = 5;
+  const radio = Math.min(300, Math.max(10, Math.ceil(c.lejos.dist + 5)));
+  const precisionMax = Math.min(100, Math.max(25, Math.ceil(Math.max(c.centro.precision, c.lejos.precision) * 2)));
+  // ¿El lugar de afuera quedaría dentro? Con su error de GPS, cuenta lo que le podría tocar de margen
+  const holgura = c.fuera ? c.fuera.dist - radio - margen - Math.min(c.fuera.precision, 20) : null;
+  const imprecisa = Math.max(c.centro.precision, c.lejos.precision) > 30;
+  let sirve = true, texto, modo;
+  if (imprecisa) { sirve = false; texto = 'Adentro de la bodega el GPS es muy impreciso (±' + Math.max(c.centro.precision, c.lejos.precision) + ' m): pasa mucho bajo techo de lámina o concreto. Con eso podría rechazar a gente que sí está o aceptar a quien está afuera. Lo seguro es seguir solo con el WiFi.'; }
+  else if (holgura !== null && holgura < 0) { sirve = false; texto = 'El lugar de afuera está demasiado cerca (' + Math.round(c.fuera.dist) + ' m): con el error normal del GPS lo aceptaría como si fuera la bodega. Lo seguro es seguir solo con el WiFi.'; }
+  else {
+    modo = conWifi ? 'ambos' : 'cualquiera';
+    texto = (c.fuera ? 'El lugar de afuera queda ' + Math.round(holgura) + ' m fuera del círculo aunque el GPS se equivoque. ' : 'Te recomiendo medir también un lugar de afuera para confirmar. ') +
+      (conWifi ? 'Va en modo estricto: tiene que estar en su WiFi <b>y</b> dentro del círculo.' : 'Esta sede no tiene WiFi registrado, así que basta con la ubicación.');
+  }
+  return { sirve, texto, radio, margen, precisionMax, modo, modoTexto: modo === 'ambos' ? 'Ubicación Y su WiFi' : modo === 'cualquiera' ? 'Solo ubicación' : 'Solo su WiFi' };
+}
+async function calMedir(i, b) {
+  const c = cal[i], p = PASOS[c.paso];
+  c.midiendo = 'Midiendo… no te muevas'; c.nota = ''; pintarCal(i);
+  try {
+    const l = await lecturas(p.ms, x => { const t = Math.round(Math.min(...x.map(y => y.precision))); const btn = $('[data-cal-medir]', $$('.mc-sede', mod)[i]); if (btn) btn.textContent = 'Midiendo… ' + x.length + ' lecturas (±' + t + ' m)'; });
+    if (!l.length) throw new Error('No llegó ninguna lectura del GPS. Prende la ubicación precisa del teléfono y dale permiso a esta página.');
+    const m = promedio(l);
+    if (p.k !== 'centro') m.dist = metrosEntre(c.centro, m);
+    c[p.k] = m; c.paso++;
+  } catch (e) { c.nota = esc(e.message); }
+  c.midiendo = '';
+  pintarCal(i);
+}
+function calGuardar(i) {
+  const caja = $$('.mc-sede', mod)[i], c = cal[i], r = resultadoCal(c, caja), f = caja.closest('form');
+  $('[name="s-coord"]', caja).value = c.centro.lat.toFixed(7) + ', ' + c.centro.lng.toFixed(7);
+  $('[name="s-medida"]', caja).value = JSON.stringify({ precision: c.centro.precision, muestras: c.centro.muestras, en: Date.now() });
+  $('[name="s-radio"]', caja).value = r.radio;
+  $('[name="s-modo"]', caja).value = r.modo;
+  f.elements.precisionMax.value = r.precisionMax;
+  f.elements.margenGps.value = r.margen;
+  f.elements.usarUbicacion.checked = true;
+  delete cal[i];
+  $('.mc-calibrar', caja).hidden = true;
+  f.requestSubmit();
+}
 async function probarAqui(b) {
   const caja = $('#mc-prueba', mod);
   b.disabled = true;
@@ -497,6 +572,12 @@ mod.addEventListener('click', async e => {
     return hacer({ accion: 'quitar_telefono', emp: d.quitarTel }, 'Teléfono quitado', () => irA('empleados'));
   }
   if (d.editar) { editando = ((datos.emps && datos.emps.empleados) || []).find(x => x.id === d.editar) || null; return pintar(); }
+  if (d.calibrar !== undefined) { cal[d.calibrar] = { paso: 0 }; return pintarCal(Number(d.calibrar)); }
+  if (d.calRepetir !== undefined) { cal[d.calRepetir] = { paso: 0 }; return pintarCal(Number(d.calRepetir)); }
+  if (d.calMedir !== undefined) return calMedir(Number(d.calMedir), b);
+  if (d.calSaltar !== undefined) { cal[d.calSaltar].paso = 3; return pintarCal(Number(d.calSaltar)); }
+  if (d.calGuardar !== undefined) return calGuardar(Number(d.calGuardar));
+  if (d.calCancelar !== undefined) { delete cal[d.calCancelar]; const x = $$('.mc-sede', mod)[Number(d.calCancelar)]; if (x) $('.mc-calibrar', x).hidden = true; return aviso('Listo: sigue solo con el WiFi', 'info'); }
   if (d.aqui !== undefined) return medirSede(Number(d.aqui), b);
   if (d.mapa !== undefined) return abrirMapa(Number(d.mapa));
   if (d.ip !== undefined) {

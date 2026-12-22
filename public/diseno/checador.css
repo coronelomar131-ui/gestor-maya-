@@ -63,3 +63,9 @@ fieldset.mc-ancho, .mc-sede { border: 1px solid rgba(127, 150, 175, .3); border-
 .mc-codigo-num { font: 700 34px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .12em; margin: 6px 0; }
 .mc-tabla td.mc-app { white-space: normal; min-width: 170px; }
 .mc-tabla td.mc-app .btn { margin: 4px 4px 0 0; }
+
+/* Calibrar paso a paso */
+.mc-calibrar { border: 1px solid rgba(15, 138, 108, .45); background: rgba(15, 138, 108, .07); border-radius: 12px; padding: 12px 14px; }
+.mc-calibrar h4 { margin: 0 0 6px; font-size: 15px; }
+.mc-calibrar p { margin: 6px 0; }
+.mc-calibrar .mc-acciones { margin-top: 10px; }
