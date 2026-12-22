@@ -553,3 +553,22 @@ test('Ubicación apagada (por omisión): solo cuenta el WiFi registrado y la app
   r = await registrar('5533333333', 'ENTRADA', '08:55', undefined, enSede(), '187.1.1.1');
   assert.equal(r.status, 200, JSON.stringify(r.c));
 });
+
+test('Intentos rechazados por WiFi: Dirección ve la red (IPv6 de otro teléfono) y la agrega a la sede con un botón', async () => {
+  await ok('dir', { accion: 'config_guardar', usarUbicacion: false });
+  // Un teléfono en el mismo WiFi pero que sale por IPv6: lo rechaza y queda anotado
+  let r = await registrar('5511111111', 'ENTRADA', '07:55', undefined, null, '2806:2f0:9c41:7a10:1234:5678:9abc:def0');
+  assert.equal(r.c.motivo, 'red');
+  let cfg = await ok('dir', { accion: 'config' });
+  assert.equal(cfg.redesVistas.length, 1);
+  assert.deepEqual([cfg.redesVistas[0].nombre, cfg.redesVistas[0].tipo, cfg.redesVistas[0].red], ['Ana López', 'IPv6', '2806:2f0:9c41:7a10::/64']);
+  assert.equal((await ok('enc', { accion: 'config' })).redesVistas.length, 0, 'solo Dirección la ve');
+  assert.equal((await pedir('enc', { accion: 'agregar_red', sede: cfg.config.sedes[0].id, ip: cfg.redesVistas[0].ip })).status, 403);
+  await ok('dir', { accion: 'agregar_red', sede: cfg.config.sedes[0].id, ip: cfg.redesVistas[0].ip });
+  cfg = await ok('dir', { accion: 'config' });
+  assert.equal(cfg.redesVistas.length, 0, 'ya agregada, ya no sale');
+  // Ahora otro teléfono de la misma red IPv6 entra
+  r = await registrar('5522222222', 'ENTRADA', '07:56', undefined, null, '2806:2f0:9c41:7a10:aaaa::7');
+  assert.equal(r.status, 200, JSON.stringify(r.c));
+  assert.match(cfg.config.sedes[0].ip, /200\.10\.10\.10, 2806:2f0:9c41:7a10:1234/);
+});

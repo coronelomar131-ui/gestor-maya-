@@ -321,6 +321,7 @@ async function registrar(o) {
   const sede = sedeDe(c, e.sede);
   const pr = presencia(c, sede, ubic, ip);
   if (!pr.ok && !revision) {
+    if ((pr.motivo === 'red' || pr.motivo === 'sin_red') && ip) await anotarRedVista(ip, e, sede, ahora).catch(() => {});
     const puede = await o.alFallar(pr);
     throw falla(422, pr.mensaje, pr.motivo, { puedeRevision: puede, distancia: pr.dist });
   }
@@ -709,7 +710,7 @@ function vistaConfig(c) {
 async function verConfig(quien, req) {
   const { c, direccion } = await exigir(quien, 'encargado');
   const bit = direccion ? (await fb().rango(C.BIT, 't', 0, reloj() + 1, 40)) : [];
-  return { ok: true, config: vistaConfig(c), direccion, miIp: direccion ? ipDe(req) : '', bitacora: bit, incidencias: INCIDENCIAS };
+  return { ok: true, config: vistaConfig(c), direccion, miIp: direccion ? ipDe(req) : '', bitacora: bit, incidencias: INCIDENCIAS, redesVistas: direccion ? await redesVistas() : [] };
 }
 async function guardarConfig(quien, d) {
   const { c } = await exigir(quien, 'direccion');
@@ -824,6 +825,35 @@ async function borrarRegistros(quien, d) {
   await anotar(quien, 'Empezó de cero: borró ' + total + ' documentos de prueba (' + Object.entries(borrados).filter(([, n]) => n).map(([k, n]) => k.replace('mc_', '') + ' ' + n).join(', ') + ')', 'empezar_de_cero');
   return { ok: true, borrados, total };
 }
+// ── Redes vistas en intentos rechazados por WiFi: Dirección las revisa y, si eran de la sede, las agrega ──
+// Sirve para teléfonos que salen por otra dirección (por ejemplo IPv6) aunque estén en el mismo WiFi.
+const redDeIp = ip => (ip.includes(':') ? red64(ip) + '::/64' : ip);
+async function anotarRedVista(ip, e, sede, t) {
+  const doc = (await fb().obtener(C.ALE, 'redes')) || {};
+  const red = redDeIp(ip);
+  const lista = (doc.lista || []).filter(x => !(x.red === red && x.emp === e.id));
+  lista.unshift({ ip, red, tipo: ip.includes(':') ? 'IPv6' : 'IPv4', emp: e.id, nombre: e.nombre, sede: sede ? sede.id : '', sedeNombre: sede ? sede.nombre : '', t });
+  await fb().guardar(C.ALE, 'redes', { lista: lista.slice(0, 15) });
+}
+async function redesVistas() {
+  const c = await leerConfig();
+  const doc = (await fb().obtener(C.ALE, 'redes')) || {};
+  // Las que ya quedaron agregadas a su sede ya no se enseñan
+  return (doc.lista || []).filter(x => { const s = sedeDe(c, x.sede); return !s || !mismaRed(s, x.ip); });
+}
+async function agregarRed(quien, d) {
+  const { c } = await exigir(quien, 'direccion');
+  const sede = sedeDe(c, texto(d.sede, 20));
+  if (!sede) throw falla(404, 'Esa sede ya no existe');
+  const ip = texto(d.ip, 45).toLowerCase();
+  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip) && !/^[0-9a-f:]{2,45}$/.test(ip)) throw falla(400, 'Esa dirección no es válida');
+  if (!mismaRed(sede, ip)) {
+    const ips = ipsDe(sede).concat(ip).slice(-6);
+    await fb().guardar(C.CONFIG, 'general', Object.assign({}, c, { sedes: c.sedes.map(s => (s.id === sede.id ? Object.assign({}, s, { ip: ips.join(', ') }) : s)) }));
+    await anotar(quien, 'Agregó la red ' + redDeIp(ip) + ' al WiFi de ' + sede.nombre, C.CONFIG + '/general');
+  }
+  return { ok: true };
+}
 async function purgarAnterior(quien, d) {
   await exigir(quien, 'direccion');
   if (d.confirmar !== 'BORRAR') throw falla(400, 'Escribe BORRAR para confirmar');
@@ -928,5 +958,5 @@ async function textoMensual(quien, d) {
 module.exports = {
   h12, mismaRed, red64, C, TIPOS, RESULTADOS, INCIDENCIAS, ANTERIOR, usarReloj, local, clasificar, comando, folioDe, textoRecibo, ipDe, metros,
   atenderWhatsApp, miAsistencia, infoToken, validar, crearAlta, quitarTelefono, ligarTelefono, appEstado, appReto, appChecar, mensajeApp, tablero, reporte, cerrarMes, listarIncidencias, crearIncidencia, resolverIncidencia,
-  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, borrarRegistros, borrarRegistro, borrarIncidencia, borrarEmpleado, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
+  listarEmpleados, guardarEmpleado, verConfig, guardarConfig, purgarAnterior, agregarRed, borrarRegistros, borrarRegistro, borrarIncidencia, borrarEmpleado, probarUbicacion, MARGEN_MAX, mio, alertas, destinatarios, textoMensual, leerConfig
 };
